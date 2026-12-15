@@ -4,8 +4,8 @@
 #   ./build.sh          configure and build into build/linux
 #   ./build.sh test     build, then render the fur tests into build/linux/out
 #
-# Needs podman or docker. The binaries are tuned to this machine's CPU and
-# built without OpenColorIO: they are for local testing, not for the farm.
+# Needs podman or docker. The binaries are tuned to this machine's CPU: they
+# are for local testing, not for the farm.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,7 +15,7 @@ if [ -z "$ENGINE" ]; then
   exit 1
 fi
 
-IMAGE=bicycles-dev:ubuntu24.04
+IMAGE=bicycles-dev:ubuntu24.04-ocio2.5.0
 if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
   "$ENGINE" build -t "$IMAGE" -f tools/bicycles/Containerfile tools/bicycles
 fi
@@ -29,13 +29,13 @@ fi
 
 "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -w /src "$IMAGE" bash -euo pipefail -c '
 cmake -G Ninja -S /src -B /src/build/linux \
-  -DCMAKE_BUILD_TYPE=Release -DWITH_LIBS_PRECOMPILED=OFF -DBICYCLES_NO_OCIO=ON \
+  -DCMAKE_BUILD_TYPE=Release -DWITH_LIBS_PRECOMPILED=OFF -DCMAKE_PREFIX_PATH=/opt/ocio \
   -DWITH_CYCLES_ALEMBIC=OFF -DWITH_CYCLES_OPENIMAGEDENOISE=OFF -DWITH_CYCLES_OPENSUBDIV=OFF \
   -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_USD=OFF \
   -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
   -DWITH_CYCLES_DEVICE_HIP=OFF -DWITH_CYCLES_DEVICE_HIPRT=OFF -DWITH_CYCLES_DEVICE_METAL=OFF \
   -DWITH_CYCLES_DEVICE_ONEAPI=OFF -DWITH_CYCLES_NATIVE_ONLY=ON -DWITH_CYCLES_PATH_GUIDING=OFF \
-  -DWITH_GTESTS=OFF -DOpenColorIO_DIR=/usr/share/cmake
+  -DWITH_GTESTS=OFF
 cmake --build /src/build/linux
 '
 

@@ -25,7 +25,7 @@ Environment variables, read once per process:
 
 ## Local build and test
 
-`./build.sh` builds in an Ubuntu 24.04 container (podman or docker) into `build/linux`. `./build.sh test` also renders the fur tests into `build/linux/out`. These builds are tuned to the local CPU and have no OpenColorIO: local testing only.
+`./build.sh` builds in an Ubuntu 24.04 container (podman or docker) into `build/linux`. `./build.sh test` also renders the fur tests into `build/linux/out`. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. These builds are tuned to the local CPU: local testing only.
 
 `bicycles_furtest` renders a deforming furred sphere through `FurProcedural`:
 

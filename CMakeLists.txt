@@ -235,7 +235,6 @@ option(WITH_CYCLES_HYDRA_RENDER_DELEGATE "Build Cycles Hydra render delegate" ON
 # Bicycles: C++ namespace of the library. Use a name other than ccl, for example
 # bcl, to link Bicycles into a process that also holds stock Cycles.
 set(CYCLES_NAMESPACE "ccl" CACHE STRING "C++ namespace for Bicycles")
-option(BICYCLES_NO_OCIO "Build without OpenColorIO, for local test builds only" OFF)
 
 option(WITH_CYCLES_PARALLEL_DEVICE_KERNEL_BUILD
        "Build Cycles kernels of difference devices in parallel (faster, but uses more memory)" OFF)

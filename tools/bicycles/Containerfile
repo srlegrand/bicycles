@@ -10,3 +10,16 @@ RUN apt-get update && apt-get install -y \
     && mkdir -p /include /usr/include/opencv4
 # The last line: Ubuntu's OpenImageIO CMake config lists these include
 # directories even though the packages do not create them.
+
+# OpenColorIO from source, at the version Blender 5.2.0 uses. Ubuntu's 2.1 is
+# too old for Cycles 5.2. Its own dependencies are fetched and built with it.
+ARG OCIO_VERSION=2.5.0
+RUN git clone --depth 1 --branch v${OCIO_VERSION} \
+      https://github.com/AcademySoftwareFoundation/OpenColorIO.git /tmp/ocio \
+    && cmake -G Ninja -S /tmp/ocio -B /tmp/ocio/build -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/opt/ocio -DBUILD_SHARED_LIBS=ON -DOCIO_INSTALL_EXT_PACKAGES=ALL \
+      -DOCIO_BUILD_APPS=OFF -DOCIO_BUILD_TESTS=OFF -DOCIO_BUILD_GPU_TESTS=OFF \
+      -DOCIO_BUILD_PYTHON=OFF -DOCIO_BUILD_DOCS=OFF -DOCIO_BUILD_OPENFX=OFF \
+    && cmake --build /tmp/ocio/build \
+    && cmake --install /tmp/ocio/build \
+    && rm -rf /tmp/ocio

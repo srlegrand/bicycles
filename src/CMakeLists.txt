@@ -327,11 +327,7 @@ if(WITH_OPENSUBDIV)
   add_definitions(-DWITH_OPENSUBDIV)
 endif()
 
-# Bicycles: build.sh test builds run on distribution packages, where
-# OpenColorIO can be older than Cycles needs. Farm builds keep OCIO on.
-if(NOT BICYCLES_NO_OCIO)
-  add_definitions(-DWITH_OCIO)
-endif()
+add_definitions(-DWITH_OCIO)
 
 if(WITH_CYCLES_PATH_GUIDING)
   add_definitions(-DWITH_PATH_GUIDING)
