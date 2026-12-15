@@ -69,3 +69,12 @@ if(WITH_GTESTS)
   set(INC_SYS "")
   blender_add_test_suite_executable(cycles "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 endif()
+
+# Bicycles tests without GTests, built in every configuration.
+if(NOT WITH_BLENDER)
+  add_executable(bicycles_spilltest bicycles_spill_test.cpp)
+  target_link_libraries(bicycles_spilltest PRIVATE cycles_util)
+  set(_bicycles_test_libs)
+  cycles_external_libraries_append(_bicycles_test_libs)
+  target_link_libraries(bicycles_spilltest PRIVATE ${_bicycles_test_libs})
+endif()

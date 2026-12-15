@@ -1,0 +1,299 @@
+/* SPDX-FileCopyrightText: 2026 Bicycles authors
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* bicycles_spilltest: checks movable allocations and moving them to disk.
+ *
+ * Runs without a test framework, so it builds whether or not GTests are on.
+ * Exit code 0 when every check passes, 1 otherwise. Scratch files go to the
+ * directory given as the first argument, default the current directory. */
+
+#include <atomic>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+
+#ifndef _WIN32
+#  include <sys/resource.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+
+#include "util/guarded_allocator.h"
+#include "util/log.h"
+#include "util/memory_governor.h"
+#include "util/spill_alloc.h"
+#include "util/vector.h"
+
+using namespace ccl;
+
+static int failures = 0;
+
+#define SPILL_CHECK(cond) \
+  do { \
+    if (!(cond)) { \
+      fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      failures++; \
+    } \
+  } while (0)
+
+static constexpr size_t MiB = size_t(1) << 20;
+
+static void fill(void *ptr, const size_t size, const unsigned seed)
+{
+  unsigned *p = static_cast<unsigned *>(ptr);
+  for (size_t i = 0; i < size / sizeof(unsigned); i++) {
+    p[i] = unsigned(i) * 2654435761u + seed;
+  }
+}
+
+static bool intact(const void *ptr, const size_t size, const unsigned seed)
+{
+  const unsigned *p = static_cast<const unsigned *>(ptr);
+  for (size_t i = 0; i < size / sizeof(unsigned); i++) {
+    if (p[i] != unsigned(i) * 2654435761u + seed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void test_movable(const std::string &scratch)
+{
+  printf("movable allocation and migration\n");
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  governor.set_scratch_dir(scratch);
+
+  const size_t size = 96 * MiB + 123;
+  void *ptr = spill_alloc_movable(size);
+  SPILL_CHECK(ptr != nullptr);
+  if (ptr == nullptr) {
+    return;
+  }
+  SPILL_CHECK(spill_owns(ptr));
+  SPILL_CHECK(spill_owns_sized(ptr, size));
+  SPILL_CHECK(spill_movable_bytes() >= size);
+  fill(ptr, size, 1);
+
+  /* Outside a window nothing moves. */
+  std::string reason;
+  SPILL_CHECK(spill_migrate(size, &reason) == 0);
+  SPILL_CHECK(!reason.empty());
+  SPILL_CHECK(intact(ptr, size, 1));
+
+  const size_t rss_before = memory_read_process_rss();
+  const size_t spilled_before = governor.spilled_bytes();
+  size_t moved = 0;
+  {
+    SpillMigrationWindow window;
+    moved = spill_migrate(size, &reason);
+  }
+  if (moved == 0) {
+    fprintf(stderr, "  not moved: %s\n", reason.c_str());
+  }
+  SPILL_CHECK(moved >= size);
+  const size_t rss_after = memory_read_process_rss();
+  printf("  moved %zu MiB, anonymous RSS %zu -> %zu MiB\n",
+         moved / MiB,
+         rss_before / MiB,
+         rss_after / MiB);
+  /* The anonymous pages are gone from the process. */
+  SPILL_CHECK(rss_after + 64 * MiB < rss_before);
+  SPILL_CHECK(governor.spilled_bytes() >= spilled_before + size);
+  SPILL_CHECK(spill_movable_bytes() == 0);
+
+  /* Same address, same data, still writable. */
+  SPILL_CHECK(intact(ptr, size, 1));
+  fill(ptr, size, 2);
+  SPILL_CHECK(intact(ptr, size, 2));
+
+  /* Moving again finds nothing left in RAM from this buffer. */
+  {
+    SpillMigrationWindow window;
+    const size_t again = spill_migrate(size, &reason);
+    SPILL_CHECK(again == 0);
+  }
+  SPILL_CHECK(intact(ptr, size, 2));
+
+  spill_free(ptr);
+  SPILL_CHECK(!spill_owns(ptr));
+  SPILL_CHECK(governor.spilled_bytes() == spilled_before);
+}
+
+static void test_bad_scratch(const std::string &dir, const char *what)
+{
+  printf("migration with %s\n", what);
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  const std::string old_dir = governor.scratch_dir();
+  governor.set_scratch_dir(dir);
+
+  const size_t size = 80 * MiB;
+  void *ptr = spill_alloc_movable(size);
+  SPILL_CHECK(ptr != nullptr);
+  if (ptr == nullptr) {
+    governor.set_scratch_dir(old_dir);
+    return;
+  }
+  fill(ptr, size, 3);
+  std::string reason;
+  {
+    SpillMigrationWindow window;
+    SPILL_CHECK(spill_migrate(size, &reason) == 0);
+  }
+  printf("  refused: %s\n", reason.c_str());
+  SPILL_CHECK(!reason.empty());
+  SPILL_CHECK(intact(ptr, size, 3));
+  SPILL_CHECK(spill_alloc(size) == nullptr);
+  spill_free(ptr);
+  SPILL_CHECK(!spill_owns(ptr));
+  governor.set_scratch_dir(old_dir);
+}
+
+#ifndef _WIN32
+/* A full disk: the file size limit makes the reservation fail like ENOSPC does. */
+static void test_disk_full(const std::string &scratch)
+{
+  printf("migration onto a full disk\n");
+  MemoryGovernor::instance().set_scratch_dir(scratch);
+  struct rlimit old_limit;
+  getrlimit(RLIMIT_FSIZE, &old_limit);
+  signal(SIGXFSZ, SIG_IGN);
+  struct rlimit limit = old_limit;
+  limit.rlim_cur = 16 * MiB;
+  SPILL_CHECK(setrlimit(RLIMIT_FSIZE, &limit) == 0);
+
+  const size_t size = 72 * MiB;
+  void *ptr = spill_alloc_movable(size);
+  SPILL_CHECK(ptr != nullptr);
+  if (ptr != nullptr) {
+    fill(ptr, size, 4);
+    std::string reason;
+    {
+      SpillMigrationWindow window;
+      SPILL_CHECK(spill_migrate(size, &reason) == 0);
+    }
+    printf("  refused: %s\n", reason.c_str());
+    SPILL_CHECK(intact(ptr, size, 4));
+    SPILL_CHECK(spill_alloc(size) == nullptr);
+    spill_free(ptr);
+  }
+  setrlimit(RLIMIT_FSIZE, &old_limit);
+  signal(SIGXFSZ, SIG_DFL);
+}
+#endif
+
+static void test_guarded_allocator(const std::string &scratch)
+{
+  printf("guarded allocator routing\n");
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  governor.set_scratch_dir(scratch);
+  governor.set_spill_min_size(64 * MiB);
+
+  {
+    vector<char> small(1 * MiB);
+    SPILL_CHECK(!spill_owns(small.data()));
+    /* Just over the spill size and not a whole number of pages. */
+    vector<char> big(64 * MiB + 1);
+    SPILL_CHECK(spill_owns(big.data()));
+    big[0] = 1;
+    big[big.size() - 1] = 2;
+    big.resize(130 * MiB);
+    SPILL_CHECK(spill_owns(big.data()));
+    SPILL_CHECK(big[0] == 1);
+  }
+  SPILL_CHECK(spill_movable_bytes() == 0);
+
+  /* Over the budget the allocation goes straight to a scratch file. */
+  const size_t spilled_before = governor.spilled_bytes();
+  governor.set_user_cap(1);
+  {
+    vector<char> big(70 * MiB);
+    SPILL_CHECK(spill_owns(big.data()));
+    SPILL_CHECK(governor.spilled_bytes() >= spilled_before + 70 * MiB);
+    big[big.size() - 1] = 3;
+  }
+  governor.set_user_cap(0);
+  SPILL_CHECK(governor.spilled_bytes() == spilled_before);
+}
+
+/* Threads allocate and free large vectors while another thread moves an idle
+ * buffer to disk. Nothing may crash and the idle buffer must stay intact. */
+static void test_concurrent(const std::string &scratch)
+{
+  printf("allocation and free during migration\n");
+  MemoryGovernor::instance().set_scratch_dir(scratch);
+  const size_t size = 200 * MiB;
+  void *idle = spill_alloc_movable(size);
+  SPILL_CHECK(idle != nullptr);
+  if (idle == nullptr) {
+    return;
+  }
+  fill(idle, size, 5);
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> rounds{0};
+  auto churn = [&]() {
+    while (!stop.load()) {
+      vector<unsigned> v(20 * MiB);
+      v[0] = 1;
+      v[v.size() - 1] = 2;
+      rounds++;
+    }
+  };
+  std::thread a(churn), b(churn);
+  while (rounds.load() < 4) {
+    std::this_thread::yield();
+  }
+  size_t moved = 0;
+  {
+    SpillMigrationWindow window;
+    /* Churn vectors are movable too, so only the idle buffer is asked for:
+     * migration takes the largest first. */
+    moved = spill_migrate(size);
+  }
+  const int rounds_at_migration_end = rounds.load();
+  while (rounds.load() < rounds_at_migration_end + 4) {
+    std::this_thread::yield();
+  }
+  stop = true;
+  a.join();
+  b.join();
+  printf("  moved %zu MiB during %d allocations\n", moved / MiB, rounds.load());
+  SPILL_CHECK(moved >= size);
+  SPILL_CHECK(intact(idle, size, 5));
+  spill_free(idle);
+  SPILL_CHECK(spill_movable_bytes() == 0);
+}
+
+int main(int argc, const char **argv)
+{
+  log_init(nullptr);
+  std::string scratch = (argc > 1) ? argv[1] : ".";
+#ifndef _WIN32
+  mkdir(scratch.c_str(), 0755);
+#endif
+  MemoryGovernor::instance().set_headroom(0);
+
+  test_movable(scratch);
+  test_bad_scratch(scratch + "/does-not-exist", "a missing scratch directory");
+  test_bad_scratch("", "spill disabled");
+#ifndef _WIN32
+  struct stat st;
+  if (stat("/dev/shm", &st) == 0) {
+    test_bad_scratch("/dev/shm", "a scratch directory in RAM");
+  }
+  test_disk_full(scratch);
+#endif
+  test_guarded_allocator(scratch);
+  test_concurrent(scratch);
+
+  if (failures) {
+    printf("%d checks failed\n", failures);
+    return 1;
+  }
+  printf("All spill checks passed\n");
+  return 0;
+}

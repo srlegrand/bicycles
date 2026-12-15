@@ -4,27 +4,70 @@
 
 /* File-backed allocations for large host buffers that do not fit the RAM budget.
  *
- * Each allocation is a shared mapping of an unlinked file in the governor's
- * scratch directory. Under memory pressure the kernel writes its pages back to
- * that file instead of killing the process. The file disappears when the
- * mapping is released or the process exits. */
+ * Two kinds of allocation are tracked here:
+ * - Spilled: a shared mapping of an unlinked file in the governor's scratch
+ *   directory. Under memory pressure the kernel writes its pages back to that
+ *   file instead of killing the process.
+ * - Movable: an anonymous mapping in RAM that can later be moved to a scratch
+ *   file at the same address (spill_migrate), so its owner never sees the
+ *   pointer change.
+ *
+ * Files disappear when the mapping is released or the process exits. */
 
 #pragma once
 
 #include <cstddef>
+#include <string>
 
 #include "util/defines.h"
 
 CCL_NAMESPACE_BEGIN
 
-/* Returns nullptr when spilling is disabled, the scratch directory is missing,
- * or the scratch disk does not have `size` plus a safety margin free. */
+/* File-backed allocation. Returns nullptr when spilling is disabled, the scratch
+ * directory is missing or on a RAM file system, or the scratch disk does not
+ * have `size` plus a safety margin free. */
 void *spill_alloc(size_t size);
 
-/* True when `ptr` was returned by spill_alloc and is still live. */
+/* Anonymous allocation in RAM that spill_migrate may later move to disk.
+ * Page aligned. Returns nullptr when the mapping fails. */
+void *spill_alloc_movable(size_t size);
+
+/* True when `ptr` was returned by spill_alloc or spill_alloc_movable and is
+ * still live. */
 bool spill_owns(const void *ptr);
 
-/* Release a spill allocation. Does nothing for pointers it does not own. */
+/* Same, but skips the registry lookup when no live allocation is as small as
+ * `size`. For hot free paths that know the allocation size. */
+bool spill_owns_sized(const void *ptr, size_t size);
+
+/* Release an allocation of either kind. Does nothing for pointers it does not own. */
 void spill_free(void *ptr);
+
+/* Bytes of movable allocations still in RAM. */
+size_t spill_movable_bytes();
+
+/* Moves movable allocations from RAM to scratch files, largest first, until at
+ * least `want` bytes have moved or nothing more can move. Addresses do not
+ * change. Returns the bytes moved, 0 outside a migration window or when nothing
+ * could move; `r_reason` then says why.
+ *
+ * Moving copies a buffer to disk and then replaces its pages, so a write made
+ * to the buffer by another thread during the copy would be lost. It is therefore
+ * only allowed inside a SpillMigrationWindow, opened by code that knows no
+ * thread writes movable buffers meanwhile (the object BVH builds). */
+size_t spill_migrate(size_t want, std::string *r_reason = nullptr);
+
+/* While one of these is alive, spill_migrate may move buffers. */
+class SpillMigrationWindow {
+ public:
+  SpillMigrationWindow();
+  ~SpillMigrationWindow();
+  SpillMigrationWindow(const SpillMigrationWindow &) = delete;
+  SpillMigrationWindow &operator=(const SpillMigrationWindow &) = delete;
+};
+
+/* Checks that `dir` can hold `size` more bytes of spill: it exists, is not a RAM
+ * file system and keeps the safety margin free. Sets `r_reason` when not. */
+bool spill_scratch_usable(const std::string &dir, size_t size, std::string *r_reason);
 
 CCL_NAMESPACE_END

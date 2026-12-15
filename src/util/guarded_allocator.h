@@ -19,12 +19,13 @@ CCL_NAMESPACE_BEGIN
 void util_guarded_mem_alloc(const size_t n);
 void util_guarded_mem_free(const size_t n);
 
-/* Bicycles: large allocations that do not fit the RAM budget go to file-backed
- * spill (util/spill_alloc.h). Returns nullptr when the allocation should use
- * RAM. */
+/* Bicycles: large allocations go through util/spill_alloc.h. Those that do not
+ * fit the RAM budget are file-backed, the others stay in RAM but can be moved
+ * to disk when a BVH build runs out of budget. Returns nullptr for allocations
+ * below the spill size, which use the normal allocator. */
 void *util_spill_try_alloc(const size_t size);
-/* Frees `ptr` when it is a spill allocation and returns true. */
-bool util_spill_free_if_owned(void *ptr);
+/* Frees `ptr` when it came from util_spill_try_alloc and returns true. */
+bool util_spill_free_if_owned(void *ptr, const size_t size);
 
 /* Guarded allocator for the use with STL. */
 template<typename T> class GuardedAllocator {
@@ -71,7 +72,7 @@ template<typename T> class GuardedAllocator {
   void deallocate(T *p, const size_t n)
   {
     util_guarded_mem_free(n * sizeof(T));
-    if (p != nullptr && util_spill_free_if_owned(p)) {
+    if (p != nullptr && util_spill_free_if_owned(p, n * sizeof(T))) {
       return;
     }
     if (p != nullptr) {

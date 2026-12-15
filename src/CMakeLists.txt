@@ -400,9 +400,8 @@ add_subdirectory(subd)
 add_subdirectory(util)
 
 # TODO(sergey): Make this to work with standalone repository.
-if(WITH_GTESTS)
-  add_subdirectory(test)
-endif()
+# Bicycles: always added, for its own tests that need no GTests.
+add_subdirectory(test)
 
 if(WITH_CYCLES_HYDRA_RENDER_DELEGATE OR (WITH_CYCLES_STANDALONE AND WITH_USD))
   add_subdirectory(hydra)

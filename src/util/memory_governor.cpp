@@ -16,6 +16,7 @@
 #endif
 
 #include "util/log.h"
+#include "util/spill_alloc.h"
 #include "util/string.h"
 #include "util/system.h"
 #include "util/time.h"
@@ -337,6 +338,23 @@ bool MemoryGovernor::fits_in_ram(const size_t bytes) const
   return true;
 }
 
+size_t MemoryGovernor::ram_shortfall(const size_t bytes) const
+{
+  const MemorySnapshot s = snapshot();
+  const size_t pending = size_t(std::max<int64_t>(0, embree_since_refresh_.load()));
+  const size_t head = headroom();
+  size_t shortfall = 0;
+  const size_t need = s.process_rss + pending + bytes + head;
+  const size_t limit = budget();
+  if (need > limit) {
+    shortfall = need - limit;
+  }
+  if (s.system_available > 0 && s.system_available < pending + bytes + head) {
+    shortfall = std::max(shortfall, pending + bytes + head - s.system_available);
+  }
+  return shortfall;
+}
+
 bool MemoryGovernor::embree_monitor(const int64_t bytes)
 {
   if (bytes <= 0) {
@@ -346,6 +364,7 @@ bool MemoryGovernor::embree_monitor(const int64_t bytes)
   }
   /* Small blocks are cheap to grant and frequent, only check large ones. */
   if (size_t(bytes) >= (size_t(16) << 20) && !fits_in_ram(size_t(bytes))) {
+    embree_last_refused_ = bytes;
     if (!embree_refused_.exchange(true)) {
       LOG_WARNING << "Bicycles: refused Embree allocation of "
                   << string_human_readable_size(size_t(bytes)) << ". " << describe();
@@ -372,6 +391,11 @@ void MemoryGovernor::reset_embree_refused()
   embree_refused_ = false;
 }
 
+size_t MemoryGovernor::embree_last_refused_bytes() const
+{
+  return size_t(std::max<int64_t>(0, embree_last_refused_.load()));
+}
+
 size_t MemoryGovernor::spilled_bytes() const
 {
   return size_t(std::max<int64_t>(0, spilled_bytes_.load()));
@@ -392,7 +416,8 @@ std::string MemoryGovernor::describe() const
      << ((s.cgroup_limit == SIZE_MAX) ? std::string("none") :
                                          string_human_readable_size(s.cgroup_limit))
      << ", headroom " << string_human_readable_size(headroom()) << ", spilled "
-     << string_human_readable_size(spilled_bytes()) << ", embree "
+     << string_human_readable_size(spilled_bytes()) << ", movable "
+     << string_human_readable_size(spill_movable_bytes()) << ", embree "
      << string_human_readable_size(embree_bytes());
   return ss.str();
 }

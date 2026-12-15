@@ -65,6 +65,8 @@ class MemoryGovernor {
 
   /* True when `bytes` more of RAM fits inside the budget and leaves the headroom. */
   bool fits_in_ram(size_t bytes) const;
+  /* RAM that would have to be freed for `bytes` more to fit, 0 when it fits. */
+  size_t ram_shortfall(size_t bytes) const;
 
   /* Embree memory monitor hook. Returns false to make Embree fail the allocation. */
   bool embree_monitor(int64_t bytes);
@@ -73,6 +75,8 @@ class MemoryGovernor {
   /* Set when the monitor refused an allocation since the last reset. */
   bool embree_refused() const;
   void reset_embree_refused();
+  /* Size of the last allocation the monitor refused. */
+  size_t embree_last_refused_bytes() const;
 
   /* Bytes currently placed in file-backed spill. */
   size_t spilled_bytes() const;
@@ -98,6 +102,7 @@ class MemoryGovernor {
   std::atomic<int64_t> embree_bytes_{0};
   mutable std::atomic<int64_t> embree_since_refresh_{0};
   std::atomic<bool> embree_refused_{false};
+  std::atomic<int64_t> embree_last_refused_{0};
   std::atomic<int64_t> spilled_bytes_{0};
 };
 
