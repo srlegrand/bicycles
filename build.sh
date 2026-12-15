@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Bicycles for local testing on Linux: ./build.sh [--deps] [--test]
 #   --deps  install what the build itself needs first: podman, through apt (Ubuntu 26.04) or dnf (Rocky Linux 9)
-#   --test  render the fur tests into build/linux/out when the build is done
+#   --test  render the fur tests into build/linux/out and run the spill test when the build is done
 # The build runs in an Ubuntu 24.04 container (podman, or docker if that is what is installed), so nothing else is
 # needed on this machine. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. The
 # binaries are tuned to this machine's CPU: they are for local testing, not for the farm.
@@ -65,6 +65,11 @@ mkdir -p out
 BICYCLES_MEMORY_CAP_GB=0.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 BICYCLES_SCRATCH=out \
   ./bin/bicycles_furtest --strands 200000 --cvs 16 --samples 8 --motion 1 --output out/fur_capped.png
 echo "Capped run exit code $? (2 means it stopped cleanly at the cap)."
+BICYCLES_MEMORY_CAP_GB=1.9 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 BICYCLES_SCRATCH=out \
+  ./bin/bicycles_furtest --strands 400000 --cvs 16 --samples 4 --width 320 --height 240 --motion 1 --chunk 100000 --output out/fur_retry.png
+echo "Retry run exit code $? (0 means the BVH fitted after moving buffers to disk, 2 means it stopped cleanly at the cap)."
+./bin/bicycles_spilltest out/spilltest
+echo "Spill test exit code $? (0 means every check passed)."
 '
   echo "Renders in build/linux/out"
 fi
