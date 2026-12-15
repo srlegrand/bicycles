@@ -1,19 +1,37 @@
-#!/bin/bash
-# Build Bicycles for local testing in an Ubuntu 24.04 container.
-#
-#   ./build.sh          configure and build into build/linux
-#   ./build.sh test     build, then render the fur tests into build/linux/out
-#
-# Needs podman or docker. The binaries are tuned to this machine's CPU: they
-# are for local testing, not for the farm.
+#!/usr/bin/env bash
+# Builds Bicycles for local testing on Linux: ./build.sh [--deps] [--test]
+#   --deps  install what the build itself needs first: podman, through apt (Ubuntu 26.04) or dnf (Rocky Linux 9)
+#   --test  render the fur tests into build/linux/out when the build is done
+# The build runs in an Ubuntu 24.04 container (podman, or docker if that is what is installed), so nothing else is
+# needed on this machine. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. The
+# binaries are tuned to this machine's CPU: they are for local testing, not for the farm.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-ENGINE=$(command -v podman || command -v docker || true)
-if [ -z "$ENGINE" ]; then
-  echo "build.sh needs podman or docker." >&2
-  exit 1
+[ "$(uname -s)" = Linux ] || { echo "This is the Linux build."; exit 1; }
+
+DEPS=0 TEST=0
+for a in "$@"; do
+  case "$a" in
+    --deps) DEPS=1 ;;
+    --test) TEST=1 ;;
+    \#*) break ;; # the rest of a line pasted with its comment: zsh passes "# ..." on as arguments
+    *) echo "unknown option $a"; exit 1 ;;
+  esac
+done
+
+if [ "$DEPS" = 1 ]; then
+  if command -v apt >/dev/null; then
+    sudo apt install -y podman
+  elif command -v dnf >/dev/null; then
+    sudo dnf install -y podman
+  else
+    echo "--deps covers Ubuntu 26.04 and Rocky Linux 9. Install podman or docker by hand."
+  fi
 fi
+
+ENGINE=$(command -v podman || command -v docker || true)
+[ -n "$ENGINE" ] || { echo "podman or docker is missing (./build.sh --deps installs podman)"; exit 1; }
 
 IMAGE=bicycles-dev:ubuntu24.04-ocio2.5.0
 if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -39,7 +57,7 @@ cmake -G Ninja -S /src -B /src/build/linux \
 cmake --build /src/build/linux
 '
 
-if [ "${1:-}" = test ]; then
+if [ "$TEST" = 1 ]; then
   "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -w /src/build/linux "$IMAGE" bash -uo pipefail -c '
 mkdir -p out
 ./bin/bicycles_furtest --strands 20000 --cvs 8 --samples 8 --width 480 --height 360 --motion 1 --output out/fur_20k.png
