@@ -361,13 +361,20 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   if (skin_object == nullptr || skin_object->get_geometry() == nullptr ||
       !skin_object->get_geometry()->is_mesh())
   {
-    LOG_WARNING << "Fur " << name << ": no skin mesh, nothing to render.";
+    /* Bicycles: a furred character rendered bald is a wrong frame, so stop
+     * the render instead of carrying on without fur. */
+    progress.set_error("Fur " + string(name.c_str()) + ": no skin mesh to bind the groom to");
     clear_chunks(scene);
     return;
   }
   const Mesh *skin = static_cast<const Mesh *>(skin_object->get_geometry());
 
   if (!load_groom(progress)) {
+    clear_chunks(scene);
+    return;
+  }
+  if (groom_.num_strands() == 0) {
+    progress.set_error("Fur " + string(name.c_str()) + ": the groom has no strands");
     clear_chunks(scene);
     return;
   }
