@@ -11,7 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <random>
+#include <thread>
 
 #ifndef _WIN32
 #  include <sys/resource.h>
@@ -52,6 +54,10 @@ struct Args {
   int height = 480;
   int chunk = 1000000;
   bool motion = true;
+  /* Leave the fur without a skin object. */
+  bool no_skin = false;
+  /* Cancel the render this many seconds after it starts, 0 for never. */
+  double cancel_after = 0.0;
   string output = "furtest.png";
 };
 
@@ -84,6 +90,16 @@ static Args parse(int argc, const char **argv)
     }
     else if (k == "--output") {
       a.output = v;
+    }
+    else if (k == "--no-skin") {
+      a.no_skin = atoi(v) != 0;
+    }
+    else if (k == "--cancel-after") {
+      a.cancel_after = atof(v);
+    }
+    else {
+      fprintf(stderr, "Unknown option %s\n", k.c_str());
+      exit(1);
     }
   }
   return a;
@@ -176,8 +192,8 @@ static FurGroom build_groom(const Mesh *mesh, const int strands, const int cvs)
   std::uniform_int_distribution<int> utri(0, ntris - 1);
 
   g.strand_num_cvs.assign(strands, cvs);
-  g.cvs.reserve(size_t(strands) * cvs);
-  g.radius.reserve(size_t(strands) * cvs);
+  g.cvs.reserve(size_t(strands) * size_t(std::max(cvs, 0)));
+  g.radius.reserve(size_t(strands) * size_t(std::max(cvs, 0)));
   g.root_triangle.resize(strands);
   g.root_bary.resize(strands);
   for (int s = 0; s < strands; s++) {
@@ -194,7 +210,7 @@ static FurGroom build_groom(const Mesh *mesh, const int strands, const int cvs)
     const float3 n = normalize(root);
     const float length = 0.18f + 0.08f * u01(rng);
     for (int k = 0; k < cvs; k++) {
-      const float f = float(k) / float(cvs - 1);
+      const float f = (cvs > 1) ? float(k) / float(cvs - 1) : 0.0f;
       /* Grows out along the normal and droops under gravity. */
       const float3 p = root + n * (length * f) + make_float3(0.0f, -0.12f * f * f, 0.0f);
       g.cvs.push_back(p);
@@ -293,7 +309,9 @@ int main(const int argc, const char **argv)
   /* Fur. */
   FurProcedural *fur = scene->create_node<FurProcedural>();
   fur->name = ustring("fur");
-  fur->set_skin_object(skin_object);
+  if (!args.no_skin) {
+    fur->set_skin_object(skin_object);
+  }
   fur->set_shader(fur_shader);
   fur->set_strands_per_chunk(args.chunk);
   FurGroom groom_copy = groom;
@@ -319,8 +337,25 @@ int main(const int argc, const char **argv)
   const double t0 = time_dt();
   session->reset(session_params, buffer_params);
   session->start();
-  session->wait();
+  if (args.cancel_after > 0.0) {
+    /* Cancel from another thread, the way a host stops a render. */
+    std::thread canceller([&]() {
+      while (time_dt() - t0 < args.cancel_after) {
+        if (session->progress.get_cancel() || !session->progress.get_error_message().empty()) {
+          return;
+        }
+        time_sleep(0.01);
+      }
+      session->progress.set_cancel("Cancelled by --cancel-after");
+    });
+    session->wait();
+    canceller.join();
+  }
+  else {
+    session->wait();
+  }
   const double t1 = time_dt();
+  const bool cancelled = session->progress.get_cancel();
 
   string status, substatus;
   session->progress.get_status(status, substatus);
@@ -341,5 +376,12 @@ int main(const int argc, const char **argv)
 #endif
 
   session.reset();
-  return error.empty() ? 0 : 2;
+  if (!error.empty()) {
+    return 2;
+  }
+  if (cancelled) {
+    printf("Cancelled\n");
+    return 3;
+  }
+  return 0;
 }
