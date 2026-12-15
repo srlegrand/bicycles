@@ -93,6 +93,10 @@ if(WITH_CYCLES_STANDALONE)
 
   target_link_libraries(cycles PRIVATE ${LIB})
 
+  # Bicycles: fur procedural test renderer.
+  add_executable(bicycles_furtest bicycles_furtest.cpp oiio_output_driver.cpp oiio_output_driver.h)
+  target_link_libraries(bicycles_furtest PRIVATE ${LIB})
+
   if(APPLE)
     if(WITH_CYCLES_STANDALONE_GUI)
       # Frameworks used by SDL.

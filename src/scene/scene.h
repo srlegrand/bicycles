@@ -46,6 +46,7 @@ class ParticleSystemManager;
 class ParticleSystem;
 class PointCloud;
 class Procedural;
+class FurProcedural;
 class ProceduralManager;
 class CurveSystemManager;
 class Shader;
@@ -305,6 +306,7 @@ template<> Background *Scene::create_node<Background>();
 template<> Film *Scene::create_node<Film>();
 template<> Integrator *Scene::create_node<Integrator>();
 template<> SceneAttributes *Scene::create_node<SceneAttributes>();
+template<> FurProcedural *Scene::create_node<FurProcedural>();
 
 template<> void Scene::delete_node(Light *node);
 template<> void Scene::delete_node(Mesh *node);

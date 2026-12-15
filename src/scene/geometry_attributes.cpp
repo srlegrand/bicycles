@@ -18,6 +18,7 @@
 #include "scene/shader_nodes.h"
 
 #include "util/progress.h"
+#include "util/tbb.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -483,23 +484,34 @@ class AttributeTableBuilder {
     const int steps = attr_P->has_motion() ? geom->get_motion_steps() : 1;
     const size_t total_size = base_size * steps;
 
-    vector<float4> combined(total_size);
-    for (int step = 0; step < steps; step++) {
-      const packed_float3 *P = attr_P->data<packed_float3>(step);
-      const float *R = attr_R->data<float>(step);
-      const size_t dst_offset = size_t(step) * base_size;
-      for (size_t i = 0; i < base_size; i++) {
-        combined[dst_offset + i] = make_float4(P[i], R[i]);
-      }
-    }
-
     desc.element = attr_P->element;
     type = TypeFloat4;
 
     int &offset = desc.offset;
     const bool modified = attr_P->modified || attr_R->modified;
     AttributeTableEntry<float4> &table = geom->is_hair() ? curve_keys : points;
-    offset = table.add(combined.data(), total_size, modified);
+
+    /* Bicycles: pack position and radius straight into the device table. The
+     * previous code built a temporary copy of every key at every motion step
+     * first, and did so even when nothing had changed. */
+    assert(table.data.size() >= table.offset + total_size);
+    offset = table.offset;
+    if (modified) {
+      float4 *dst = table.data.data() + table.offset;
+      for (int step = 0; step < steps; step++) {
+        const packed_float3 *P = attr_P->data<packed_float3>(step);
+        const float *R = attr_R->data<float>(step);
+        float4 *dst_step = dst + size_t(step) * base_size;
+        parallel_for(blocked_range<size_t>(0, base_size, 65536),
+                     [&](const blocked_range<size_t> &range) {
+                       for (size_t i = range.begin(); i < range.end(); i++) {
+                         dst_step[i] = make_float4(P[i], R[i]);
+                       }
+                     });
+      }
+      table.data.tag_modified();
+    }
+    table.offset += total_size;
 
     /* Pointcloud uses global primitive index. */
     if (geom->is_pointcloud()) {

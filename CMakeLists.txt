@@ -124,7 +124,7 @@ option(WITH_LIBS_PRECOMPILED        "Use precompiled library dependencies" ON)
 option(WITH_CYCLES_ALEMBIC          "Build with Alembic procedural support" ON)
 option(WITH_CYCLES_EMBREE           "Build with Embree support" ON)
 option(WITH_CYCLES_LOGGING          "Build with logging support (using glog)" OFF)
-option(WITH_CYCLES_OPENIMAGEDENOISE "Build with OpenImageDenoise support" ON)
+option(WITH_CYCLES_OPENIMAGEDENOISE "Build with OpenImageDenoise support" OFF)
 option(WITH_CYCLES_OPENSUBDIV       "Build with OpenSubdiv support" ON)
 option(WITH_CYCLES_OPENVDB          "Build with OpenVDB support" ON)
 option(WITH_CYCLES_PUGIXML          "Build with XML support" ON)
@@ -142,8 +142,8 @@ option(WITH_CYCLES_STANDALONE_GUI    "Build Cycles standalone with GUI" OFF)
 
 # NVIDIA CUDA & OptiX
 if(NOT APPLE AND NOT (WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64"))
-  option(WITH_CYCLES_DEVICE_CUDA "Enable Cycles NVIDIA CUDA compute support" ON)
-  option(WITH_CYCLES_DEVICE_OPTIX "Enable Cycles NVIDIA OptiX support" ON)
+  option(WITH_CYCLES_DEVICE_CUDA "Enable Cycles NVIDIA CUDA compute support" OFF)
+  option(WITH_CYCLES_DEVICE_OPTIX "Enable Cycles NVIDIA OptiX support" OFF)
   mark_as_advanced(WITH_CYCLES_DEVICE_CUDA)
 
   option(WITH_CYCLES_CUDA_BINARIES "Build Cycles NVIDIA CUDA binaries" OFF)
@@ -177,7 +177,7 @@ endif()
 
 # AMD HIP
 if(NOT APPLE AND NOT (WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64"))
-  option(WITH_CYCLES_DEVICE_HIP "Enable Cycles AMD HIP support" ON)
+  option(WITH_CYCLES_DEVICE_HIP "Enable Cycles AMD HIP support" OFF)
   option(WITH_CYCLES_HIP_BINARIES "Build Cycles AMD HIP binaries" OFF)
   # Radeon VII (gfx906) not currently working with HIP SDK, so left out of the list.
   set(CYCLES_HIP_BINARIES_ARCH
@@ -197,7 +197,7 @@ endif()
 
 # Apple Metal
 if(APPLE)
-  option(WITH_CYCLES_DEVICE_METAL "Enable Cycles Apple Metal compute support" ON)
+  option(WITH_CYCLES_DEVICE_METAL "Enable Cycles Apple Metal compute support" OFF)
 endif()
 
 # oneAPI
@@ -231,6 +231,11 @@ endif()
 
 # Hydra Render Delegate
 option(WITH_CYCLES_HYDRA_RENDER_DELEGATE "Build Cycles Hydra render delegate" ON)
+
+# Bicycles: C++ namespace of the library. Use a name other than ccl, for example
+# bcl, to link Bicycles into a process that also holds stock Cycles.
+set(CYCLES_NAMESPACE "ccl" CACHE STRING "C++ namespace for Bicycles")
+option(BICYCLES_NO_OCIO "Build without OpenColorIO, for local test builds only" OFF)
 
 option(WITH_CYCLES_PARALLEL_DEVICE_KERNEL_BUILD
        "Build Cycles kernels of difference devices in parallel (faster, but uses more memory)" OFF)

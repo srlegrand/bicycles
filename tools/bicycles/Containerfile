@@ -1,0 +1,12 @@
+# Bicycles test build environment: Ubuntu 24.04 with distribution packages.
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y \
+      build-essential cmake ninja-build git ca-certificates \
+      libopenimageio-dev openimageio-tools libembree-dev libtbb-dev libpugixml-dev \
+      libzstd-dev libopenexr-dev libimath-dev libepoxy-dev libsdl2-dev \
+      libopencolorio-dev libgflags-dev libgoogle-glog-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /include /usr/include/opencv4
+# The last line: Ubuntu's OpenImageIO CMake config lists these include
+# directories even though the packages do not create them.

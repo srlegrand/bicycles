@@ -1,0 +1,134 @@
+/* SPDX-FileCopyrightText: 2026 Bicycles authors
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* Render-time fur binding.
+ *
+ * FurProcedural takes a groom in rest pose (strands plus a binding of each
+ * strand root to a skin triangle) and a skin object synced by the host, and
+ * writes deformed strands into chunked Hair nodes at every motion step of the
+ * skin. All fur logic lives here, so every host (Gaffer, Blender addon,
+ * standalone) renders the same result. Hosts only set the groom source and the
+ * skin object. */
+
+#pragma once
+
+#include "scene/object.h"
+#include "scene/procedural.h"
+#include "scene/shader.h"
+
+#include "util/string.h"
+#include "util/types.h"
+#include "util/vector.h"
+
+CCL_NAMESPACE_BEGIN
+
+/* Object and Shader must be complete here: the socket setters below convert
+ * them to Node pointers. */
+class Hair;
+class Mesh;
+
+/* Groom in rest pose, in the skin object's space. */
+struct FurGroom {
+  /* Control points per strand. */
+  vector<int> strand_num_cvs;
+  /* Rest control points of all strands, in order. */
+  vector<float3> cvs;
+  /* Radius per control point. Empty uses `default_radius`. */
+  vector<float> radius;
+  float default_radius = 0.0005f;
+
+  /* Binding: skin triangle of each strand root and its barycentric coordinates
+   * (u, v), so that root = (1 - u - v) * p0 + u * p1 + v * p2. */
+  vector<int> root_triangle;
+  vector<float2> root_bary;
+
+  /* Skin vertex positions in the pose the groom was bound in. Empty uses the
+   * skin's centre motion step on the first render. */
+  vector<float3> skin_rest;
+
+  size_t num_strands() const
+  {
+    return strand_num_cvs.size();
+  }
+
+  /* Checks sizes and indices against a skin with `num_skin_verts` vertices and
+   * `num_skin_triangles` triangles. */
+  bool validate(size_t num_skin_verts, size_t num_skin_triangles, string &r_error) const;
+};
+
+/* Reads a groom from a file. Registered by the USD reader when Bicycles is built
+ * with USD. Returns false and sets `r_error` on failure. */
+using FurGroomLoader = bool (*)(const string &filepath,
+                                const string &prim_path,
+                                FurGroom &r_groom,
+                                string &r_error);
+void fur_register_groom_loader(FurGroomLoader loader);
+
+class FurProcedural : public Procedural {
+ public:
+  NODE_DECLARE
+
+  /* Groom source, read through the registered loader. */
+  NODE_SOCKET_API(ustring, filepath)
+  NODE_SOCKET_API(ustring, prim_path)
+  /* Object whose mesh the fur is bound to. Its transform and motion are used. */
+  NODE_SOCKET_API(Object *, skin_object)
+  /* Surface shader for the fur. */
+  NODE_SOCKET_API(Shader *, shader)
+  /* Strands per Hair node. Each chunk gets its own BVH, which bounds the memory
+   * of a single build. */
+  NODE_SOCKET_API(int, strands_per_chunk)
+  /* Multiplier on all radii. */
+  NODE_SOCKET_API(float, radius_scale)
+
+  FurProcedural();
+  ~FurProcedural() override;
+
+  /* Provide the groom directly instead of through a file. */
+  void set_groom(FurGroom &&groom);
+
+  void generate(Scene *scene, Progress &progress) override;
+
+  /* Statistics of the last generate. */
+  size_t num_strands_rendered() const
+  {
+    return num_strands_rendered_;
+  }
+  size_t num_strands_dropped() const
+  {
+    return num_strands_dropped_;
+  }
+
+ private:
+  struct Chunk {
+    Hair *hair = nullptr;
+    Object *object = nullptr;
+    /* Range in `order_`. */
+    size_t first = 0;
+    size_t count = 0;
+    size_t num_cvs = 0;
+  };
+
+  bool load_groom(Progress &progress);
+  bool bind(const Mesh *skin, Progress &progress);
+  void build_chunks(Scene *scene);
+  void clear_chunks(Scene *scene);
+
+  FurGroom groom_;
+  bool groom_loaded_ = false;
+  bool bound_ = false;
+
+  /* Strands that bound correctly, Morton-sorted by rest root position. */
+  vector<int> order_;
+  /* First control point of each strand in `groom_.cvs`. */
+  vector<size_t> cv_offset_;
+  /* Control points in the root frame of their strand (replaces rest cvs). */
+  vector<float3> local_;
+
+  vector<Chunk> chunks_;
+  size_t num_strands_rendered_ = 0;
+  size_t num_strands_dropped_ = 0;
+};
+
+CCL_NAMESPACE_END

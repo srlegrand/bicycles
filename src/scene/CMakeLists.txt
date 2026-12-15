@@ -19,6 +19,7 @@ set(SRC
   constant_fold.cpp
   devicescene.cpp
   film.cpp
+  fur.cpp
   geometry.cpp
   geometry_attributes.cpp
   geometry_bvh.cpp
@@ -64,6 +65,7 @@ set(SRC_HEADERS
   constant_fold.h
   devicescene.h
   film.h
+  fur.h
   geometry.h
   hair.h
   image.h

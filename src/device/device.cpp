@@ -21,6 +21,8 @@
 #include "device/optix/device.h"
 
 #include "util/log.h"
+#include "util/memory_governor.h"
+#include "util/spill_alloc.h"
 #include "util/math.h"
 #include "util/string.h"
 #include "util/system.h"
@@ -543,11 +545,28 @@ void *Device::get_guiding_device() const
 
 void *Device::host_alloc(const MemoryType /*type*/, const size_t size)
 {
-  return util_aligned_malloc(size, MIN_ALIGNMENT_DEVICE_MEMORY);
+  /* Bicycles: large buffers that do not fit the RAM budget go to file-backed
+   * memory, so the kernel can page them out instead of killing the process. */
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  const bool large = size >= governor.spill_min_size();
+  if (large && !governor.fits_in_ram(size)) {
+    if (void *ptr = spill_alloc(size)) {
+      return ptr;
+    }
+  }
+  void *ptr = util_aligned_malloc(size, MIN_ALIGNMENT_DEVICE_MEMORY);
+  if (ptr == nullptr && large) {
+    ptr = spill_alloc(size);
+  }
+  return ptr;
 }
 
 void Device::host_free(const MemoryType /*type*/, void *host_pointer, const size_t size)
 {
+  if (spill_owns(host_pointer)) {
+    spill_free(host_pointer);
+    return;
+  }
   util_aligned_free(host_pointer, size);
 }
 

@@ -1,0 +1,345 @@
+/* SPDX-FileCopyrightText: 2026 Bicycles authors
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* bicycles_furtest: renders a deforming furred sphere through FurProcedural.
+ *
+ * Exercises render-time binding, motion blur from skin motion, chunking and the
+ * memory governor without a host application. */
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+
+#ifndef _WIN32
+#  include <sys/resource.h>
+#endif
+
+#include "device/device.h"
+#include "scene/background.h"
+#include "scene/camera.h"
+#include "scene/fur.h"
+#include "scene/integrator.h"
+#include "scene/mesh.h"
+#include "scene/object.h"
+#include "scene/pass.h"
+#include "scene/scene.h"
+#include "scene/shader.h"
+#include "scene/shader_graph.h"
+#include "scene/shader_nodes.h"
+#include "session/buffers.h"
+#include "session/session.h"
+
+#include "util/log.h"
+#include "util/memory_governor.h"
+#include "util/path.h"
+#include "util/string.h"
+#include "util/time.h"
+#include "util/transform.h"
+#include "util/unique_ptr.h"
+
+#include "app/oiio_output_driver.h"
+
+using namespace ccl;
+
+struct Args {
+  int strands = 200000;
+  int cvs = 8;
+  int samples = 16;
+  int width = 640;
+  int height = 480;
+  int chunk = 1000000;
+  bool motion = true;
+  string output = "furtest.png";
+};
+
+static Args parse(int argc, const char **argv)
+{
+  Args a;
+  for (int i = 1; i + 1 < argc; i += 2) {
+    const string k = argv[i];
+    const char *v = argv[i + 1];
+    if (k == "--strands") {
+      a.strands = atoi(v);
+    }
+    else if (k == "--cvs") {
+      a.cvs = atoi(v);
+    }
+    else if (k == "--samples") {
+      a.samples = atoi(v);
+    }
+    else if (k == "--width") {
+      a.width = atoi(v);
+    }
+    else if (k == "--height") {
+      a.height = atoi(v);
+    }
+    else if (k == "--chunk") {
+      a.chunk = atoi(v);
+    }
+    else if (k == "--motion") {
+      a.motion = atoi(v) != 0;
+    }
+    else if (k == "--output") {
+      a.output = v;
+    }
+  }
+  return a;
+}
+
+static Shader *make_shader(Scene *scene,
+                           const char *name,
+                           const char *output,
+                           ShaderNode *(*build)(ShaderGraph *))
+{
+  Shader *shader = scene->create_node<Shader>();
+  shader->name = ustring(name);
+  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+  ShaderNode *node = build(graph.get());
+  graph->connect(node->output(output), graph->output()->input("Surface"));
+  shader->set_graph(std::move(graph));
+  shader->tag_update(scene);
+  return shader;
+}
+
+/* UV sphere of radius 1. */
+static void build_sphere(Mesh *mesh, const int rings, const int segments)
+{
+  const int nverts = (rings - 1) * segments + 2;
+  const int ntris = segments * 2 + (rings - 2) * segments * 2;
+  mesh->resize_mesh(nverts, ntris);
+  packed_float3 *P = mesh->get_position_for_write();
+  int v = 0;
+  P[v++] = make_float3(0.0f, 1.0f, 0.0f);
+  for (int r = 1; r < rings; r++) {
+    const float theta = M_PI_F * float(r) / float(rings);
+    for (int s = 0; s < segments; s++) {
+      const float phi = 2.0f * M_PI_F * float(s) / float(segments);
+      P[v++] = make_float3(sinf(theta) * cosf(phi), cosf(theta), sinf(theta) * sinf(phi));
+    }
+  }
+  P[v++] = make_float3(0.0f, -1.0f, 0.0f);
+
+  int *tri = mesh->get_triangles().data();
+  int t = 0;
+  auto add = [&](int a, int b, int c) {
+    tri[t * 3 + 0] = a;
+    tri[t * 3 + 1] = b;
+    tri[t * 3 + 2] = c;
+    t++;
+  };
+  for (int s = 0; s < segments; s++) {
+    add(0, 1 + (s + 1) % segments, 1 + s);
+  }
+  for (int r = 0; r < rings - 2; r++) {
+    for (int s = 0; s < segments; s++) {
+      const int a = 1 + r * segments + s;
+      const int b = 1 + r * segments + (s + 1) % segments;
+      const int c = 1 + (r + 1) * segments + s;
+      const int d = 1 + (r + 1) * segments + (s + 1) % segments;
+      add(a, b, d);
+      add(a, d, c);
+    }
+  }
+  const int last = nverts - 1;
+  const int base = 1 + (rings - 2) * segments;
+  for (int s = 0; s < segments; s++) {
+    add(last, base + s, base + (s + 1) % segments);
+  }
+  std::fill(mesh->get_smooth().begin(), mesh->get_smooth().end(), true);
+  std::fill(mesh->get_shader().begin(), mesh->get_shader().end(), 0);
+  mesh->tag_triangles_modified();
+  mesh->tag_smooth_modified();
+  mesh->tag_shader_modified();
+  mesh->tag_position_modified();
+}
+
+/* Skin deformation at a time in [-1, 1]: squash and twist around Y. */
+static float3 deform(const float3 p, const float t)
+{
+  const float angle = 0.35f * t * p.y;
+  const float squash = 1.0f + 0.15f * t;
+  const float c = cosf(angle), s = sinf(angle);
+  return make_float3((c * p.x - s * p.z) / sqrtf(squash), p.y * squash, (s * p.x + c * p.z) / sqrtf(squash));
+}
+
+static FurGroom build_groom(const Mesh *mesh, const int strands, const int cvs)
+{
+  FurGroom g;
+  const packed_float3 *P = mesh->get_position();
+  const array<int> &tris = mesh->get_triangles();
+  const int ntris = int(tris.size() / 3);
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+  std::uniform_int_distribution<int> utri(0, ntris - 1);
+
+  g.strand_num_cvs.assign(strands, cvs);
+  g.cvs.reserve(size_t(strands) * cvs);
+  g.radius.reserve(size_t(strands) * cvs);
+  g.root_triangle.resize(strands);
+  g.root_bary.resize(strands);
+  for (int s = 0; s < strands; s++) {
+    const int t = utri(rng);
+    float u = u01(rng), v = u01(rng);
+    if (u + v > 1.0f) {
+      u = 1.0f - u;
+      v = 1.0f - v;
+    }
+    g.root_triangle[s] = t;
+    g.root_bary[s] = make_float2(u, v);
+    const float3 a = P[tris[t * 3 + 0]], b = P[tris[t * 3 + 1]], c = P[tris[t * 3 + 2]];
+    const float3 root = (1.0f - u - v) * a + u * b + v * c;
+    const float3 n = normalize(root);
+    const float length = 0.18f + 0.08f * u01(rng);
+    for (int k = 0; k < cvs; k++) {
+      const float f = float(k) / float(cvs - 1);
+      /* Grows out along the normal and droops under gravity. */
+      const float3 p = root + n * (length * f) + make_float3(0.0f, -0.12f * f * f, 0.0f);
+      g.cvs.push_back(p);
+      g.radius.push_back(0.004f * (1.0f - 0.9f * f));
+    }
+  }
+  return g;
+}
+
+int main(const int argc, const char **argv)
+{
+  log_init(nullptr);
+  path_init();
+  const Args args = parse(argc, argv);
+
+  SessionParams session_params;
+  session_params.background = true;
+  session_params.samples = args.samples;
+  vector<DeviceInfo> devices = Device::available_devices(DEVICE_MASK_CPU);
+  if (devices.empty()) {
+    fprintf(stderr, "No CPU device.\n");
+    return 1;
+  }
+  session_params.device = devices.front();
+
+  SceneParams scene_params;
+  scene_params.hair_shape = CURVE_THICK;
+
+  unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
+  session->set_output_driver(make_unique<OIIOOutputDriver>(
+      args.output, "combined", [](const string &s) { printf("%s\n", s.c_str()); }));
+  Scene *scene = session->scene.get();
+
+  /* Camera looking at the origin from -Z. */
+  Camera *camera = scene->camera;
+  camera->set_matrix(transform_translate(0.0f, 0.0f, -4.2f));
+  camera->set_full_width(args.width);
+  camera->set_full_height(args.height);
+  camera->set_fov(0.6f);
+  camera->set_shuttertime(1.0f);
+  camera->compute_auto_viewplane();
+
+  scene->integrator->set_motion_blur(args.motion);
+
+  /* World: replace the default background graph. */
+  {
+    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+    BackgroundNode *bg = graph->create_node<BackgroundNode>();
+    bg->set_color(make_float3(0.85f, 0.9f, 1.0f));
+    bg->set_strength(1.0f);
+    graph->connect(bg->output("Background"), graph->output()->input("Surface"));
+    scene->default_background->set_graph(std::move(graph));
+    scene->default_background->tag_update(scene);
+  }
+
+  Shader *skin_shader = make_shader(scene, "skin", "BSDF", [](ShaderGraph *g) -> ShaderNode * {
+    DiffuseBsdfNode *n = g->create_node<DiffuseBsdfNode>();
+    n->set_color(make_float3(0.6f, 0.45f, 0.35f));
+    return n;
+  });
+  Shader *fur_shader = make_shader(scene, "fur", "BSDF", [](ShaderGraph *g) -> ShaderNode * {
+    return g->create_node<PrincipledHairBsdfNode>();
+  });
+
+  /* Skin. */
+  Mesh *skin = scene->create_node<Mesh>();
+  skin->name = ustring("skin");
+  array<Node *> skin_shaders;
+  skin_shaders.push_back_slow(skin_shader);
+  skin->set_used_shaders(skin_shaders);
+  build_sphere(skin, 48, 96);
+  const FurGroom groom = build_groom(skin, args.strands, args.cvs);
+
+  if (args.motion) {
+    skin->set_use_motion_blur(true);
+    skin->set_motion_steps(3);
+    Attribute *attr_P = skin->attributes.find(ATTR_STD_POSITION);
+    attr_P->add_motion(skin);
+    const packed_float3 *rest = skin->get_position();
+    const size_t nverts = skin->num_verts();
+    /* Attribute step 1 is shutter open, 2 is shutter close. */
+    const float times[2] = {-1.0f, 1.0f};
+    for (int step = 1; step <= 2; step++) {
+      packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
+      for (size_t i = 0; i < nverts; i++) {
+        dst[i] = deform(rest[i], times[step - 1]);
+      }
+    }
+  }
+
+  Object *skin_object = scene->create_node<Object>();
+  skin_object->name = ustring("skin");
+  skin_object->set_geometry(skin);
+  skin_object->set_tfm(transform_identity());
+
+  /* Fur. */
+  FurProcedural *fur = scene->create_node<FurProcedural>();
+  fur->name = ustring("fur");
+  fur->set_skin_object(skin_object);
+  fur->set_shader(fur_shader);
+  fur->set_strands_per_chunk(args.chunk);
+  FurGroom groom_copy = groom;
+  fur->set_groom(std::move(groom_copy));
+
+  Pass *pass = scene->create_node<Pass>();
+  pass->set_name(ustring("combined"));
+  pass->set_type(PASS_COMBINED);
+
+  BufferParams buffer_params;
+  buffer_params.width = args.width;
+  buffer_params.height = args.height;
+  buffer_params.full_width = args.width;
+  buffer_params.full_height = args.height;
+
+  printf("Strands %d, CVs per strand %d, motion %s, chunk %d\n",
+         args.strands,
+         args.cvs,
+         args.motion ? "on" : "off",
+         args.chunk);
+  printf("%s\n", MemoryGovernor::instance().describe().c_str());
+
+  const double t0 = time_dt();
+  session->reset(session_params, buffer_params);
+  session->start();
+  session->wait();
+  const double t1 = time_dt();
+
+  string status, substatus;
+  session->progress.get_status(status, substatus);
+  const string error = session->progress.get_error_message();
+  printf("Status: %s %s\n", status.c_str(), substatus.c_str());
+  if (!error.empty()) {
+    printf("Error: %s\n", error.c_str());
+  }
+  printf("Fur: %zu strands rendered, %zu dropped\n",
+         fur->num_strands_rendered(),
+         fur->num_strands_dropped());
+  printf("Time %.2f s\n", t1 - t0);
+  printf("%s\n", MemoryGovernor::instance().describe().c_str());
+#ifndef _WIN32
+  struct rusage usage;
+  getrusage(RUSAGE_SELF, &usage);
+  printf("Peak RSS %.1f MiB\n", double(usage.ru_maxrss) / 1024.0);
+#endif
+
+  session.reset();
+  return error.empty() ? 0 : 2;
+}

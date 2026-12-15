@@ -205,9 +205,13 @@ endif()
 # Definitions and Includes
 
 add_definitions(
-  -DCCL_NAMESPACE_BEGIN=namespace\ ccl\ {
+  -DCCL_NAMESPACE_BEGIN=namespace\ ${CYCLES_NAMESPACE}\ {
   -DCCL_NAMESPACE_END=}
 )
+if(NOT CYCLES_NAMESPACE STREQUAL "ccl")
+  # Code that spells ccl:: explicitly keeps working through an alias.
+  add_definitions(-DCYCLES_NAMESPACE_ALIAS=${CYCLES_NAMESPACE})
+endif()
 
 if(WITH_CYCLES_DEBUG)
   add_definitions(-DWITH_CYCLES_DEBUG)
@@ -323,7 +327,11 @@ if(WITH_OPENSUBDIV)
   add_definitions(-DWITH_OPENSUBDIV)
 endif()
 
-add_definitions(-DWITH_OCIO)
+# Bicycles: build.sh test builds run on distribution packages, where
+# OpenColorIO can be older than Cycles needs. Farm builds keep OCIO on.
+if(NOT BICYCLES_NO_OCIO)
+  add_definitions(-DWITH_OCIO)
+endif()
 
 if(WITH_CYCLES_PATH_GUIDING)
   add_definitions(-DWITH_PATH_GUIDING)

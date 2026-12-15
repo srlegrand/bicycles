@@ -11,6 +11,8 @@ set(INC_SYS
 
 set(SRC
   aligned_malloc.cpp
+  memory_governor.cpp
+  spill_alloc.cpp
   colorspace.cpp
   debug.cpp
   guarded_allocator.cpp
@@ -50,6 +52,8 @@ set(LIB
 set(SRC_HEADERS
   algorithm.h
   aligned_malloc.h
+  memory_governor.h
+  spill_alloc.h
   args.h
   array.h
   atomic.h

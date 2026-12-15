@@ -28,6 +28,7 @@
 #  include "scene/pointcloud.h"
 
 #  include "util/log.h"
+#  include "util/memory_governor.h"
 #  include "util/progress.h"
 #  include "util/stats.h"
 
@@ -42,6 +43,13 @@ static size_t unaccounted_mem = 0;
 
 static bool rtc_memory_monitor_func(void *userPtr, const ssize_t bytes, const bool /*unused*/)
 {
+  /* Bicycles: refuse allocations that would exceed the RAM budget. Embree then
+   * fails the build with RTC_ERROR_OUT_OF_MEMORY, reported below, instead of
+   * the process being killed by the kernel. */
+  if (!MemoryGovernor::instance().embree_monitor(int64_t(bytes))) {
+    return false;
+  }
+
   Stats *stats = (Stats *)userPtr;
   if (stats) {
     if (bytes > 0) {
@@ -115,6 +123,9 @@ void BVHEmbree::build(Progress &progress,
 
   rtcSetDeviceErrorFunction(rtc_device, rtc_error_func, nullptr);
   rtcSetDeviceMemoryMonitorFunction(rtc_device, rtc_memory_monitor_func, stats);
+  MemoryGovernor::instance().reset_embree_refused();
+  /* Clear any error left over from an earlier build on this device. */
+  rtcGetDeviceError(rtc_device);
 
   progress.set_substatus("Building BVH");
 
@@ -182,6 +193,17 @@ void BVHEmbree::build(Progress &progress,
 
   rtcSetSceneProgressMonitorFunction(scene, rtc_progress_func, &progress);
   rtcCommitScene(scene);
+
+  /* Bicycles: a failed build must stop the render with a clear message. */
+  const RTCError error_code = rtcGetDeviceError(rtc_device);
+  if (error_code != RTC_ERROR_NONE && !progress.get_cancel()) {
+    string message = string_printf("Embree BVH build failed: %s.", get_error_string(error_code));
+    if (error_code == RTC_ERROR_OUT_OF_MEMORY || MemoryGovernor::instance().embree_refused()) {
+      message += " " + MemoryGovernor::instance().describe();
+    }
+    LOG_ERROR << message;
+    progress.set_error(message);
+  }
 }
 
 const char *BVHEmbree::get_error_string(RTCError error_code)

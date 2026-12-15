@@ -132,3 +132,11 @@
 #  ifdef __METAL_PRINTF__
 #    define printf(...) metal::os_log_default.log_debug(__VA_ARGS__)
 #  endif
+
+/* Bicycles: when built in a namespace other than ccl, keep explicit ccl::
+ * references working inside this library. */
+#if defined(CYCLES_NAMESPACE_ALIAS) && !defined(__KERNEL_GPU__)
+namespace CYCLES_NAMESPACE_ALIAS {
+}
+namespace ccl = CYCLES_NAMESPACE_ALIAS;
+#endif

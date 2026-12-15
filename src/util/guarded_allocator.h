@@ -19,6 +19,13 @@ CCL_NAMESPACE_BEGIN
 void util_guarded_mem_alloc(const size_t n);
 void util_guarded_mem_free(const size_t n);
 
+/* Bicycles: large allocations that do not fit the RAM budget go to file-backed
+ * spill (util/spill_alloc.h). Returns nullptr when the allocation should use
+ * RAM. */
+void *util_spill_try_alloc(const size_t size);
+/* Frees `ptr` when it is a spill allocation and returns true. */
+bool util_spill_free_if_owned(void *ptr);
+
 /* Guarded allocator for the use with STL. */
 template<typename T> class GuardedAllocator {
  public:
@@ -41,7 +48,10 @@ template<typename T> class GuardedAllocator {
     if (n == 0) {
       return nullptr;
     }
-    T *mem;
+    T *mem = static_cast<T *>(util_spill_try_alloc(size));
+    if (mem != nullptr) {
+      return mem;
+    }
 #ifdef WITH_BLENDER_GUARDEDALLOC
     /* C++ standard requires allocation functions to allocate memory suitably
      * aligned for any standard type. This is 16 bytes for 64 bit platform as
@@ -61,6 +71,9 @@ template<typename T> class GuardedAllocator {
   void deallocate(T *p, const size_t n)
   {
     util_guarded_mem_free(n * sizeof(T));
+    if (p != nullptr && util_spill_free_if_owned(p)) {
+      return;
+    }
     if (p != nullptr) {
 #ifdef WITH_BLENDER_GUARDEDALLOC
       MEM_delete_void(const_cast<void *>(static_cast<const void *>(p)));

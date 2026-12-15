@@ -1,0 +1,400 @@
+/* SPDX-FileCopyrightText: 2026 Bicycles authors
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+#include "util/memory_governor.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
+
+#include "util/log.h"
+#include "util/string.h"
+#include "util/system.h"
+#include "util/time.h"
+
+CCL_NAMESPACE_BEGIN
+
+/* Refresh interval for /proc and cgroup readings. */
+static constexpr double SNAPSHOT_INTERVAL = 0.02;
+
+static bool read_first_line(const std::string &path, std::string &r_line)
+{
+  std::ifstream f(path);
+  if (!f) {
+    return false;
+  }
+  return bool(std::getline(f, r_line));
+}
+
+/* Parse a cgroup value: a byte count, or "max" for no limit. */
+static size_t parse_cgroup_value(const std::string &s)
+{
+  if (s.empty() || s == "max") {
+    return SIZE_MAX;
+  }
+  char *end = nullptr;
+  const unsigned long long v = strtoull(s.c_str(), &end, 10);
+  if (end == s.c_str()) {
+    return SIZE_MAX;
+  }
+  /* cgroup v1 reports "no limit" as a huge page-aligned number. */
+  if (v >= (1ULL << 62)) {
+    return SIZE_MAX;
+  }
+  return size_t(v);
+}
+
+size_t memory_read_process_rss()
+{
+#ifdef _WIN32
+  return 0;
+#else
+  /* Anonymous resident memory only. File-backed pages, including spilled
+   * buffers, can be written back and dropped by the kernel, so they do not
+   * count against the budget. */
+  std::ifstream f("/proc/self/status");
+  std::string key;
+  size_t value = 0;
+  std::string unit;
+  size_t anon = 0;
+  bool found = false;
+  std::string line;
+  while (std::getline(f, line)) {
+    std::stringstream ss(line);
+    if (ss >> key >> value >> unit) {
+      if (key == "RssAnon:" || key == "RssShmem:") {
+        anon += value * 1024;
+        found = true;
+      }
+    }
+  }
+  if (found) {
+    return anon;
+  }
+  std::ifstream statm("/proc/self/statm");
+  size_t pages_total = 0, pages_resident = 0;
+  if (!(statm >> pages_total >> pages_resident)) {
+    return 0;
+  }
+  return pages_resident * size_t(sysconf(_SC_PAGESIZE));
+#endif
+}
+
+size_t memory_read_mem_available()
+{
+#ifdef _WIN32
+  return 0;
+#else
+  std::ifstream f("/proc/meminfo");
+  std::string key;
+  size_t value = 0;
+  std::string unit;
+  while (f >> key >> value >> unit) {
+    if (key == "MemAvailable:") {
+      return value * 1024;
+    }
+  }
+  return 0;
+#endif
+}
+
+/* Path of this process's cgroup, relative to the hierarchy root.
+ * v2: the "0::" line. v1: the line for the memory controller. */
+static bool cgroup_relative_path(const bool v2, std::string &r_path)
+{
+  std::ifstream f("/proc/self/cgroup");
+  std::string line;
+  while (std::getline(f, line)) {
+    if (v2) {
+      if (line.rfind("0::", 0) == 0) {
+        r_path = line.substr(3);
+        return true;
+      }
+    }
+    else {
+      const size_t a = line.find(':');
+      const size_t b = (a == std::string::npos) ? a : line.find(':', a + 1);
+      if (b == std::string::npos) {
+        continue;
+      }
+      const std::string controllers = line.substr(a + 1, b - a - 1);
+      std::stringstream ss(controllers);
+      std::string c;
+      while (std::getline(ss, c, ',')) {
+        if (c == "memory") {
+          r_path = line.substr(b + 1);
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/* Walk from the process cgroup up to the root, applying `fn` to each level. */
+template<typename F> static void cgroup_walk(const std::string &root, std::string rel, F fn)
+{
+  while (true) {
+    fn(root + rel);
+    if (rel.empty() || rel == "/") {
+      break;
+    }
+    const size_t slash = rel.find_last_of('/');
+    rel = (slash == std::string::npos || slash == 0) ? std::string("/") : rel.substr(0, slash);
+  }
+}
+
+size_t memory_read_cgroup_limit()
+{
+  size_t limit = SIZE_MAX;
+  std::string rel;
+  if (cgroup_relative_path(true, rel)) {
+    cgroup_walk("/sys/fs/cgroup", rel, [&](const std::string &dir) {
+      std::string line;
+      if (read_first_line(dir + "/memory.max", line)) {
+        limit = std::min(limit, parse_cgroup_value(line));
+      }
+    });
+  }
+  if (cgroup_relative_path(false, rel)) {
+    cgroup_walk("/sys/fs/cgroup/memory", rel, [&](const std::string &dir) {
+      std::string line;
+      if (read_first_line(dir + "/memory.limit_in_bytes", line)) {
+        limit = std::min(limit, parse_cgroup_value(line));
+      }
+    });
+  }
+  return limit;
+}
+
+size_t memory_read_cgroup_usage()
+{
+  std::string rel, line;
+  if (cgroup_relative_path(true, rel)) {
+    if (read_first_line("/sys/fs/cgroup" + rel + "/memory.current", line)) {
+      return parse_cgroup_value(line) == SIZE_MAX ? 0 : parse_cgroup_value(line);
+    }
+  }
+  if (cgroup_relative_path(false, rel)) {
+    if (read_first_line("/sys/fs/cgroup/memory" + rel + "/memory.usage_in_bytes", line)) {
+      return parse_cgroup_value(line) == SIZE_MAX ? 0 : parse_cgroup_value(line);
+    }
+  }
+  return 0;
+}
+
+MemoryGovernor &MemoryGovernor::instance()
+{
+  static MemoryGovernor governor;
+  return governor;
+}
+
+MemoryGovernor::MemoryGovernor()
+{
+  load_environment();
+}
+
+static size_t env_gigabytes(const char *name, const size_t fallback)
+{
+  const char *value = getenv(name);
+  if (value == nullptr || value[0] == '\0') {
+    return fallback;
+  }
+  const double gb = atof(value);
+  if (gb <= 0.0) {
+    return fallback;
+  }
+  return size_t(gb * double(size_t(1) << 30));
+}
+
+void MemoryGovernor::load_environment()
+{
+  user_cap_ = env_gigabytes("BICYCLES_MEMORY_CAP_GB", 0);
+  headroom_ = env_gigabytes("BICYCLES_MEMORY_HEADROOM_GB", headroom_);
+  const char *spill_min = getenv("BICYCLES_SPILL_MIN_MB");
+  if (spill_min && atof(spill_min) > 0.0) {
+    spill_min_size_ = size_t(atof(spill_min) * double(size_t(1) << 20));
+  }
+  const char *scratch = getenv("BICYCLES_SCRATCH");
+  if (scratch) {
+    scratch_dir_ = scratch;
+  }
+  else {
+    const char *tmp = getenv("TMPDIR");
+    scratch_dir_ = (tmp && tmp[0]) ? tmp : "/var/tmp";
+  }
+}
+
+void MemoryGovernor::set_user_cap(const size_t bytes)
+{
+  const std::lock_guard lock(mutex_);
+  user_cap_ = bytes;
+}
+
+size_t MemoryGovernor::user_cap() const
+{
+  const std::lock_guard lock(mutex_);
+  return user_cap_;
+}
+
+void MemoryGovernor::set_headroom(const size_t bytes)
+{
+  const std::lock_guard lock(mutex_);
+  headroom_ = bytes;
+}
+
+size_t MemoryGovernor::headroom() const
+{
+  const std::lock_guard lock(mutex_);
+  return headroom_;
+}
+
+void MemoryGovernor::set_scratch_dir(const std::string &dir)
+{
+  const std::lock_guard lock(mutex_);
+  scratch_dir_ = dir;
+}
+
+std::string MemoryGovernor::scratch_dir() const
+{
+  const std::lock_guard lock(mutex_);
+  return scratch_dir_;
+}
+
+void MemoryGovernor::set_spill_min_size(const size_t bytes)
+{
+  const std::lock_guard lock(mutex_);
+  spill_min_size_ = bytes;
+}
+
+size_t MemoryGovernor::spill_min_size() const
+{
+  const std::lock_guard lock(mutex_);
+  return spill_min_size_;
+}
+
+void MemoryGovernor::refresh() const
+{
+  snapshot_.process_rss = memory_read_process_rss();
+  snapshot_.system_available = memory_read_mem_available();
+  snapshot_.cgroup_limit = memory_read_cgroup_limit();
+  snapshot_.cgroup_usage = memory_read_cgroup_usage();
+  snapshot_time_ = time_dt();
+}
+
+MemorySnapshot MemoryGovernor::snapshot(const bool force_refresh) const
+{
+  const std::lock_guard lock(mutex_);
+  if (force_refresh || snapshot_time_ < 0.0 || time_dt() - snapshot_time_ > SNAPSHOT_INTERVAL) {
+    refresh();
+    embree_since_refresh_ = 0;
+  }
+  return snapshot_;
+}
+
+size_t MemoryGovernor::budget() const
+{
+  const MemorySnapshot s = snapshot();
+  size_t budget = system_physical_ram();
+  if (budget == 0) {
+    budget = SIZE_MAX;
+  }
+  const size_t cap = user_cap();
+  if (cap > 0) {
+    budget = std::min(budget, cap);
+  }
+  if (s.cgroup_limit != SIZE_MAX) {
+    /* Other processes in the same cgroup count against its limit. */
+    const size_t others = (s.cgroup_usage > s.process_rss) ? s.cgroup_usage - s.process_rss : 0;
+    budget = std::min(budget, (s.cgroup_limit > others) ? s.cgroup_limit - others : 0);
+  }
+  return budget;
+}
+
+bool MemoryGovernor::fits_in_ram(const size_t bytes) const
+{
+  const MemorySnapshot s = snapshot();
+  const size_t pending = size_t(std::max<int64_t>(0, embree_since_refresh_.load()));
+  const size_t head = headroom();
+
+  /* Process budget: cap and cgroup. */
+  const size_t need = s.process_rss + pending + bytes + head;
+  if (need > budget()) {
+    return false;
+  }
+  /* Machine: other processes may hold memory we can not see in our own RSS. */
+  if (s.system_available > 0 && s.system_available < pending + bytes + head) {
+    return false;
+  }
+  return true;
+}
+
+bool MemoryGovernor::embree_monitor(const int64_t bytes)
+{
+  if (bytes <= 0) {
+    embree_bytes_ += bytes;
+    embree_since_refresh_ += bytes;
+    return true;
+  }
+  /* Small blocks are cheap to grant and frequent, only check large ones. */
+  if (size_t(bytes) >= (size_t(16) << 20) && !fits_in_ram(size_t(bytes))) {
+    if (!embree_refused_.exchange(true)) {
+      LOG_WARNING << "Bicycles: refused Embree allocation of "
+                  << string_human_readable_size(size_t(bytes)) << ". " << describe();
+    }
+    return false;
+  }
+  embree_bytes_ += bytes;
+  embree_since_refresh_ += bytes;
+  return true;
+}
+
+size_t MemoryGovernor::embree_bytes() const
+{
+  return size_t(std::max<int64_t>(0, embree_bytes_.load()));
+}
+
+bool MemoryGovernor::embree_refused() const
+{
+  return embree_refused_.load();
+}
+
+void MemoryGovernor::reset_embree_refused()
+{
+  embree_refused_ = false;
+}
+
+size_t MemoryGovernor::spilled_bytes() const
+{
+  return size_t(std::max<int64_t>(0, spilled_bytes_.load()));
+}
+
+void MemoryGovernor::add_spilled(const int64_t bytes)
+{
+  spilled_bytes_ += bytes;
+}
+
+std::string MemoryGovernor::describe() const
+{
+  const MemorySnapshot s = snapshot();
+  std::stringstream ss;
+  ss << "Memory: process " << string_human_readable_size(s.process_rss) << ", budget "
+     << string_human_readable_size(budget()) << ", available "
+     << string_human_readable_size(s.system_available) << ", cgroup limit "
+     << ((s.cgroup_limit == SIZE_MAX) ? std::string("none") :
+                                         string_human_readable_size(s.cgroup_limit))
+     << ", headroom " << string_human_readable_size(headroom()) << ", spilled "
+     << string_human_readable_size(spilled_bytes()) << ", embree "
+     << string_human_readable_size(embree_bytes());
+  return ss.str();
+}
+
+CCL_NAMESPACE_END
