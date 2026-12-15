@@ -20,6 +20,8 @@
 
 #  include <embree4/rtcore_geometry.h>
 
+#  include <algorithm>
+
 #  include "bvh/embree.h"
 
 #  include "scene/hair.h"
@@ -29,6 +31,7 @@
 
 #  include "util/log.h"
 #  include "util/memory_governor.h"
+#  include "util/spill_alloc.h"
 #  include "util/progress.h"
 #  include "util/stats.h"
 
@@ -123,11 +126,75 @@ void BVHEmbree::build(Progress &progress,
 
   rtcSetDeviceErrorFunction(rtc_device, rtc_error_func, nullptr);
   rtcSetDeviceMemoryMonitorFunction(rtc_device, rtc_memory_monitor_func, stats);
-  MemoryGovernor::instance().reset_embree_refused();
-  /* Clear any error left over from an earlier build on this device. */
-  rtcGetDeviceError(rtc_device);
 
   progress.set_substatus("Building BVH");
+
+  /* Bicycles: when the memory governor refuses an Embree allocation, move large
+   * buffers that sit idle in RAM during the build (geometry attributes, fur
+   * data) to the scratch disk and build again. The amount moved doubles on each
+   * retry, until the build fits or nothing more can move. */
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  constexpr int max_retries = 8;
+  size_t moved_total = 0;
+  size_t target = 0;
+  for (int attempt = 0;; attempt++) {
+    governor.reset_embree_refused();
+    const RTCError error_code = build_scene(progress);
+    if (progress.get_cancel()) {
+      return;
+    }
+    if (error_code == RTC_ERROR_NONE) {
+      if (attempt > 0) {
+        LOG_WARNING << "Bicycles: BVH build fitted after moving "
+                    << string_human_readable_size(moved_total) << " to disk in " << attempt
+                    << (attempt == 1 ? " retry. " : " retries. ") << governor.describe();
+      }
+      return;
+    }
+
+    const bool out_of_memory = error_code == RTC_ERROR_OUT_OF_MEMORY ||
+                               governor.embree_refused();
+    string not_moved;
+    if (out_of_memory && attempt < max_retries) {
+      /* Free what the failed attempt holds before measuring and moving. */
+      if (scene) {
+        rtcReleaseScene(scene);
+        scene = nullptr;
+      }
+      const size_t refused = governor.embree_last_refused_bytes();
+      if (target == 0) {
+        target = std::max({governor.ram_shortfall(refused), 2 * refused, size_t(256) << 20});
+      }
+      else {
+        target *= 2;
+      }
+      const size_t moved = spill_migrate(target, &not_moved);
+      if (moved > 0) {
+        moved_total += moved;
+        LOG_WARNING << "Bicycles: BVH build ran out of memory budget, moved "
+                    << string_human_readable_size(moved) << " to disk, retrying. "
+                    << governor.describe();
+        continue;
+      }
+    }
+
+    string message = string_printf("Embree BVH build failed: %s.", get_error_string(error_code));
+    if (out_of_memory) {
+      if (!not_moved.empty()) {
+        message += " Nothing more could move to disk: " + not_moved + ".";
+      }
+      message += " " + governor.describe();
+    }
+    LOG_ERROR << message;
+    progress.set_error(message);
+    return;
+  }
+}
+
+RTCError BVHEmbree::build_scene(Progress &progress)
+{
+  /* Clear any error left over from an earlier build on this thread. */
+  rtcGetDeviceError(rtc_device);
 
   if (scene) {
     rtcReleaseScene(scene);
@@ -138,6 +205,9 @@ void BVHEmbree::build(Progress &progress,
   const bool compact = params.use_compact_structure;
 
   scene = rtcNewScene(rtc_device);
+  if (scene == nullptr) {
+    return rtcGetDeviceError(rtc_device);
+  }
   const RTCSceneFlags scene_flags = (dynamic ? RTC_SCENE_FLAG_DYNAMIC : RTC_SCENE_FLAG_NONE) |
                                     (compact ? RTC_SCENE_FLAG_COMPACT : RTC_SCENE_FLAG_NONE) |
                                     RTC_SCENE_FLAG_ROBUST |
@@ -183,27 +253,24 @@ void BVHEmbree::build(Progress &progress,
     }
     ++i;
     if (progress.get_cancel()) {
-      return;
+      return RTC_ERROR_NONE;
+    }
+    /* Bicycles: a refused buffer allocation fails the attempt here, before
+     * the commit builds on incomplete geometry. */
+    const RTCError error_code = rtcGetDeviceError(rtc_device);
+    if (error_code != RTC_ERROR_NONE) {
+      return error_code;
     }
   }
 
   if (progress.get_cancel()) {
-    return;
+    return RTC_ERROR_NONE;
   }
 
   rtcSetSceneProgressMonitorFunction(scene, rtc_progress_func, &progress);
   rtcCommitScene(scene);
 
-  /* Bicycles: a failed build must stop the render with a clear message. */
-  const RTCError error_code = rtcGetDeviceError(rtc_device);
-  if (error_code != RTC_ERROR_NONE && !progress.get_cancel()) {
-    string message = string_printf("Embree BVH build failed: %s.", get_error_string(error_code));
-    if (error_code == RTC_ERROR_OUT_OF_MEMORY || MemoryGovernor::instance().embree_refused()) {
-      message += " " + MemoryGovernor::instance().describe();
-    }
-    LOG_ERROR << message;
-    progress.set_error(message);
-  }
+  return rtcGetDeviceError(rtc_device);
 }
 
 const char *BVHEmbree::get_error_string(RTCError error_code)
@@ -710,6 +777,13 @@ void BVHEmbree::add_curves(const Object *ob, const Hair *hair, const int i)
       nullptr
 #  endif
   );
+
+  if (rtc_indices == nullptr) {
+    /* Bicycles: the memory governor refused the buffer. The error stays set
+     * on the device and fails this build attempt. */
+    rtcReleaseGeometry(geom_id);
+    return;
+  }
 
   size_t rtc_index = 0;
   for (size_t j = 0; j < num_curves; ++j) {

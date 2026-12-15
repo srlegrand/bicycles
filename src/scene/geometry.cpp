@@ -29,7 +29,9 @@
 
 #include "util/log.h"
 #include "util/progress.h"
+#include "util/spill_alloc.h"
 #include "util/task.h"
+#include "util/unique_ptr.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -1078,6 +1080,10 @@ void GeometryManager::device_update(Device *device,
    * change. */
   bool need_update_scene_bvh = (scene->bvh == nullptr ||
                                 (update_flags & (TRANSFORM_MODIFIED | VISIBILITY_MODIFIED)) != 0);
+
+  /* Bicycles: while the BVHs build, geometry buffers are only read, so a build
+   * that runs out of memory budget may move them to disk and retry. */
+  unique_ptr<SpillMigrationWindow> migration_window = make_unique<SpillMigrationWindow>();
   {
     const scoped_callback_timer timer([scene](double time) {
       if (scene->update_stats) {
@@ -1146,6 +1152,7 @@ void GeometryManager::device_update(Device *device,
       return;
     }
   }
+  migration_window.reset();
 
   /* Always set BVH layout again after displacement where it was set to none,
    * to avoid ray-tracing at that stage. */

@@ -49,6 +49,9 @@ class BVHEmbree : public BVH {
   void add_triangles(const Object *ob, const Mesh *mesh, const int i);
 
  private:
+  /* One attempt at building the scene. Returns the Embree error, if any. */
+  RTCError build_scene(Progress &progress);
+
   void set_tri_vertex_buffer(RTCGeometry geom_id, const Mesh *mesh, const bool update);
   void set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, const bool update);
   void set_point_vertex_buffer(RTCGeometry geom_id,
