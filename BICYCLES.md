@@ -56,6 +56,8 @@ The zips serve byte ranges, so single members can be pulled without the whole do
 
 The exporter converts the USD cubic B-splines to points a Catmull-Rom curve passes through (each segment at t = 0 and 0.5, plus the end), and binds each strand root to its closest point on the skin at that frame. That binding is test-only, not the production binding schema. Each strand's colour is the skin texture at its bound root.
 
+With `--bind-frame B`, the fur, the skin and the binding come from frame B (the rest pose) and the meshes and camera from `--frame`. The file (version 2) then also holds the skin at frame B and the baked fur at `--frame` as the reference. Both frames must sit in the downloaded payload file (`stoat_body_main.1024.usd` holds 1024 to 1033).
+
 ```
 python3 -I tools/bicycles/alab_export.py --frame 1024 \
   --fur baked_procedurals/clip.usd baked_procedurals/stoat.usd \
@@ -66,9 +68,23 @@ python3 -I tools/bicycles/alab_export.py --frame 1024 \
 build/linux/bin/bicycles_alabtest --input stoat_1024.balb --output stoat_1024.png --samples 32 --width 1920
 ```
 
-Options: `--samples`, `--width` (height from the camera aperture), `--chunk`, `--strand-step N` (every Nth strand), `--aim-skin ZOOM` (keep the shot camera's position, aim at the skin, focal length times ZOOM), `--no-skin 1`, `--no-fur 1`, `--cancel-after SECONDS`. Exit codes as `bicycles_furtest`. Meshes render as their subdivision cages, with flat colours; the lab set is not loaded.
+Options: `--samples`, `--width` (height from the camera aperture), `--chunk`, `--strand-step N` (every Nth strand), `--aim-skin ZOOM` (keep the shot camera's position, aim at the skin, focal length times ZOOM), `--no-skin 1`, `--no-fur 1`, `--cancel-after SECONDS`, and for version 2 files:
 
-`./build.sh --test` also runs `tools/bicycles/alab_test.sh`, which runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom, 0 and 1 point strands, no skin, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory. The files come from the host's python3 and the binary runs in the build container, since binaries built by `build.sh` need the container's libraries (run on the host they exit with code 127). Results land in `build/linux/out/alabtest`.
+- `--compare 1`: after the render, read the deformed fur back from the Hair chunks (`FurProcedural::read_back_points`) and print how far each point sits from the reference (median, p90, p99, max; all points, roots, tips), next to how far the baked fur moved between the two frames.
+- `--max-error DISTANCE`: as `--compare 1`, and exit with code 4 when any point is further than DISTANCE.
+- `--render-reference 1`: render the baked fur of the render frame through the same path instead (no deformation), for side-by-side images.
+
+Exit codes as `bicycles_furtest`, plus 4 for a comparison over `--max-error`. Version 1 files still read.
+
+```
+python3 -I tools/bicycles/alab_export.py --frame 1030 --bind-frame 1024 ... --output stoat_1030_from_1024.balb
+build/linux/bin/bicycles_alabtest --input stoat_1030_from_1024.balb --compare 1 --output bound.png
+build/linux/bin/bicycles_alabtest --input stoat_1030_from_1024.balb --render-reference 1 --output baked.png
+```
+
+Frame 1030 bound at 1024, all 3,936,441 strands (16/12/2026, 2-core box): the baked fur moved 3.37 cm (median, max 26.2 cm) between the frames; FurProcedural's fur sits 0.0023 cm from the baked fur at the median, 0.45 cm at p99 and 8.6 cm at worst. The far points are in the tail tuft, which the baked fur moves with its own secondary motion and FurProcedural carries rigidly on the root frame. Meshes render as their subdivision cages, with flat colours; the lab set is not loaded.
+
+`./build.sh --test` also runs `tools/bicycles/alab_test.sh`, which runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom, 0 and 1 point strands, no skin, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory. Version 2 cases move the skin and the reference rigidly between the frames, so the deformed fur must match the reference within 1e-4; they also cover a shifted reference (exit 4), a rest skin of the wrong size, a truncated version 2 file, `--compare` on a file without reference, without fur or without skin, a cancelled compare and a tiny cap. The files come from the host's python3 and the binary runs in the build container, since binaries built by `build.sh` need the container's libraries (run on the host they exit with code 127). Results land in `build/linux/out/alabtest`.
 
 `FurGroom::strand_color`, when set, is written to every fur chunk as the curve attribute `strand_color` (`color` would be read as the standard volume colour attribute).
 
