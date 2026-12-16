@@ -5,6 +5,11 @@
 """Write a small synthetic file in the alab_export.py layout, for testing
 bicycles_alabtest without ALab data, including broken inputs.
 
+With --moved, writes version 2: the fur and binding at a bind frame, the
+skin at a render frame where the whole sphere has turned and moved (a rigid
+motion), and the fur moved the same way as the reference. FurProcedural must
+then match the reference to float precision.
+
 Python standard library only.
 """
 
@@ -39,6 +44,20 @@ def sphere(rings=16, segments=32):
     return verts, tris
 
 
+def rigid(p):
+    """The motion of the --moved render frame: 40 degrees about a tilted axis,
+    then a shift."""
+    ax = (0.3, 0.9, 0.3)
+    n = math.sqrt(sum(x * x for x in ax))
+    k = tuple(x / n for x in ax)
+    a = math.radians(40.0)
+    c, s = math.cos(a), math.sin(a)
+    kxp = (k[1] * p[2] - k[2] * p[1], k[2] * p[0] - k[0] * p[2], k[0] * p[1] - k[1] * p[0])
+    kdp = sum(k[j] * p[j] for j in range(3))
+    r = tuple(p[j] * c + kxp[j] * s + k[j] * kdp * (1 - c) for j in range(3))
+    return (r[0] + 0.25, r[1] - 0.1, r[2] + 0.05)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--output", required=True)
@@ -46,6 +65,12 @@ def main():
     ap.add_argument("--cvs", type=int, default=5)
     ap.add_argument("--no-skin-flag", action="store_true", help="mark no mesh as the skin")
     ap.add_argument("--bad-triangle", action="store_true", help="bind a strand to a triangle that does not exist")
+    ap.add_argument("--moved", action="store_true",
+                    help="version 2: skin and reference fur rigidly moved from the bind frame")
+    ap.add_argument("--reference-offset", type=float, default=0.0,
+                    help="with --moved, shift the reference fur by this much along x")
+    ap.add_argument("--rest-verts", type=int, default=-1,
+                    help="with --moved, write this many rest skin vertices instead of the skin's")
     a = ap.parse_args()
 
     verts, tris = sphere()
@@ -68,9 +93,17 @@ def main():
         rtri.append(len(tris) + 5 if (a.bad_triangle and i == 0) else t)
         rbary.append((u, v))
 
+    rest_verts = verts
+    if a.moved:
+        verts = [rigid(p) for p in rest_verts]
+        reference = [rigid(p) for p in pts]
+        reference = [(p[0] + a.reference_offset, p[1], p[2]) for p in reference]
+        if a.rest_verts >= 0:
+            rest_verts = (rest_verts * (a.rest_verts // len(rest_verts) + 1))[:a.rest_verts]
+
     with open(a.output, "wb") as f:
         f.write(b"BALB")
-        f.write(struct.pack("<II", 1, 1))
+        f.write(struct.pack("<II", 2 if a.moved else 1, 2 if a.moved else 1))
         # Camera 4 units back on +Z looking down -Z (USD convention).
         f.write(struct.pack("<16d", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 4, 1))
         f.write(struct.pack("<5f", 35.0, 36.0, 24.0, 0.1, 1000.0))
@@ -96,6 +129,13 @@ def main():
         f.write(struct.pack("<%di" % len(rtri), *rtri))
         for b in rbary:
             f.write(struct.pack("<2f", *b))
+        if a.moved:
+            f.write(struct.pack("<II", 1, len(rest_verts)))
+            for p in rest_verts:
+                f.write(struct.pack("<3f", *p))
+            f.write(struct.pack("<Q", len(reference)))
+            for p in reference:
+                f.write(struct.pack("<3f", *p))
 
 
 if __name__ == "__main__":

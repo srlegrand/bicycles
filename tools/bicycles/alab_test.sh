@@ -46,6 +46,11 @@ synth zero_cv --cvs 0
 synth no_skin_flag --no-skin-flag
 synth bad_triangle --bad-triangle
 synth big --strands 60000 --cvs 8
+synth moved --moved
+synth moved_big --moved --strands 60000 --cvs 8
+synth moved_offset --moved --reference-offset 0.05
+synth moved_rest_mismatch --moved --rest-verts 10
+head -c "$(($(stat -c %s "$OUT/moved.balb") - 4))" "$OUT/moved.balb" > "$OUT/moved_short_tail.balb"
 head -c 1000 "$OUT/good.balb" > "$OUT/truncated.balb"
 head -c "$(($(stat -c %s "$OUT/good.balb") - 4))" "$OUT/good.balb" > "$OUT/short_tail.balb"
 { cat "$OUT/good.balb"; printf 'xxxx'; } > "$OUT/long_tail.balb"
@@ -78,6 +83,26 @@ check tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.0
   "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" "${R[@]}"
 check scratch_missing 0 env BICYCLES_SCRATCH="$OUT/no/such/dir" \
   "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" "${R[@]}"
+
+# Bound at one frame, rendered at another (version 2 files). The skin and the
+# reference fur move rigidly, so the deformed fur must match the reference.
+check moved_compare 0 "$BIN" --input "$OUT/moved.balb" --output "$OUT/moved.png" --max-error 1e-4 "${R[@]}"
+check moved_reference 0 "$BIN" --input "$OUT/moved.balb" --render-reference 1 --max-error 1e-5 \
+  --output "$OUT/moved_reference.png" "${R[@]}"
+check moved_big_compare 0 "$BIN" --input "$OUT/moved_big.balb" --chunk 7000 --strand-step 3 --max-error 1e-4 \
+  --output "$OUT/moved_big.png" "${R[@]}"
+check moved_offset 4 "$BIN" --input "$OUT/moved_offset.balb" --max-error 1e-3 --output "$OUT/x.png" "${R[@]}"
+check moved_rest_mismatch 2 "$BIN" --input "$OUT/moved_rest_mismatch.balb" --output "$OUT/x.png" "${R[@]}"
+check moved_short_tail 2 "$BIN" --input "$OUT/moved_short_tail.balb" --output "$OUT/x.png" "${R[@]}"
+check compare_without_reference 2 "$BIN" --input "$OUT/good.balb" --compare 1 --output "$OUT/x.png" "${R[@]}"
+check reference_without_reference 2 "$BIN" --input "$OUT/good.balb" --render-reference 1 --output "$OUT/x.png" "${R[@]}"
+check compare_without_fur 2 "$BIN" --input "$OUT/moved.balb" --compare 1 --no-fur 1 --output "$OUT/x.png" "${R[@]}"
+check compare_without_skin 2 "$BIN" --input "$OUT/moved.balb" --compare 1 --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+check negative_max_error 1 "$BIN" --input "$OUT/moved.balb" --max-error -1
+check compare_cancelled 3 "$BIN" --input "$OUT/moved_big.balb" --compare 1 --output "$OUT/x.png" \
+  --cancel-after 0.05 --samples 4096 --width 640
+check compare_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+  "$BIN" --input "$OUT/moved_big.balb" --compare 1 --output "$OUT/x.png" "${R[@]}"
 
 if [ "$FAILED" = 0 ]; then
   echo "All alabtest cases passed."

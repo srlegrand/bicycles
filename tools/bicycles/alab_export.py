@@ -13,7 +13,11 @@ The fur is converted from USD cubic B-spline to points a Catmull-Rom curve
 can pass through: each B-spline segment is evaluated at t = 0 and 0.5, plus
 the end of the last segment. Widths become radii the same way.
 
-Layout (little endian), version 1:
+With --bind-frame, the fur and the binding come from that frame (the rest
+pose) and the meshes and camera from --frame; the baked fur of --frame is
+stored as the reference bicycles_alabtest --compare measures against.
+
+Layout (little endian), version 2 (version 1 ends after the root barycentrics):
   char[4] "BALB", u32 version, u32 frame
   camera: f64[16] camera-to-world (USD row vectors), f32 focal, f32 h aperture,
           f32 v aperture, f32 near, f32 far
@@ -24,8 +28,12 @@ Layout (little endian), version 1:
           f32[3 * points] world positions, f32[points] radii,
           f32[3 * strands] colour, i32[strands] skin triangle of the root,
           f32[2 * strands] root barycentrics (u, v) on that triangle
-  The binding (last two) is test-only: each root bound to its closest point on
-  the skin at this frame. It is not the production binding schema.
+  u32 bind frame, u32 rest skin vertex count (0 or the skin's), f32[3 * n]
+          skin positions at the bind frame,
+  u64 reference point count (0 or the point count), f32[3 * n] baked fur at
+          the render frame
+  The binding is test-only: each root bound to its closest point on the skin
+  at the bind frame. It is not the production binding schema.
 
 ALab is (c) Netflix Animation Studios, ASWF Asset License.
 """
@@ -209,6 +217,52 @@ def bspline_to_catmull_rom(counts, values):
     return out_counts.astype(np.int32), out
 
 
+def read_fur(paths, frame, skin_m, strand_step):
+    """Baked fur at `frame` as Catmull-Rom points in world space: per-strand
+    point counts, points and widths."""
+    # The baked fur is stored in the space of the skin mesh (body_M_geo), which
+    # carries its own transform in the geocache: roots sit within 0.15 cm of a skin
+    # vertex in that space and 120 cm away in world space.
+    all_counts, all_pts, all_w = [], [], []
+    for path in paths:
+        fur = Usd.Stage.Open(path)
+        # stoat.usd leaves the alfro variant unselected; the shot selects "render".
+        fur.SetEditTarget(fur.GetSessionLayer())
+        body = fur.GetPrimAtPath("/root/stoat/body_M_hrc")
+        if body and body.GetVariantSets().HasVariantSet("alfro"):
+            vs = body.GetVariantSet("alfro")
+            if not vs.GetVariantSelection():
+                vs.SetVariantSelection("render")
+        for group in FUR_GROUPS:
+            fur_prim = fur.GetPrimAtPath(FUR_PRIM % group)
+            if not fur_prim:
+                continue
+            curves = UsdGeom.BasisCurves(fur_prim)
+            kind = (curves.GetTypeAttr().Get(), curves.GetBasisAttr().Get(), curves.GetWrapAttr().Get())
+            if kind != ("cubic", "bspline", "nonperiodic"):
+                sys.exit("%s: unexpected curve type %s" % (group, kind))
+            counts = np.asarray(curves.GetCurveVertexCountsAttr().Get(frame), dtype=np.int64)
+            pts = np.asarray(curves.GetPointsAttr().Get(frame), dtype=np.float32)
+            widths = np.asarray(curves.GetWidthsAttr().Get(frame), dtype=np.float32)
+            if len(widths) != len(pts) or counts.sum() != len(pts) or counts.min() < 4:
+                sys.exit("%s: fur sizes do not match" % group)
+            if strand_step > 1:
+                keep = np.zeros(len(counts), dtype=bool)
+                keep[::strand_step] = True
+                per_point = np.repeat(keep, counts)
+                pts, widths, counts = pts[per_point], widths[per_point], counts[keep]
+            print("fur %s at frame %g: %d strands" % (group, frame, len(counts)))
+            c, p = bspline_to_catmull_rom(counts, pts)
+            _, w = bspline_to_catmull_rom(counts, widths)
+            all_counts.append(c)
+            all_pts.append(p)
+            all_w.append(w)
+            del pts, widths, counts
+    if not all_counts:
+        sys.exit("no fur found at frame %g" % frame)
+    return np.concatenate(all_counts), to_world(np.concatenate(all_pts), skin_m), np.concatenate(all_w)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fur", required=True, nargs="+",
@@ -216,6 +270,9 @@ def main():
     ap.add_argument("--geo", required=True, help="stoat render_high geocache cache.usda")
     ap.add_argument("--camera", required=True, help="camera cache usd")
     ap.add_argument("--frame", type=float, required=True)
+    ap.add_argument("--bind-frame", type=float,
+                    help="frame of the rest pose and binding (default --frame); the baked fur of "
+                         "--frame is then stored as the reference")
     ap.add_argument("--output", required=True)
     ap.add_argument("--strand-step", type=int, default=1, help="keep every Nth strand (test speed)")
     ap.add_argument("--uvs", help="stoat_body01 render_high modelling mesh, which holds the skin's st")
@@ -264,55 +321,34 @@ def main():
     if skin_m is None:
         sys.exit("skin mesh %s not found" % SKIN_MESH)
 
-    # The baked fur is stored in the space of the skin mesh (body_M_geo), which
-    # carries its own transform in the geocache: roots sit within 0.15 cm of a skin
-    # vertex in that space and 120 cm away in world space.
-    all_counts, all_pts, all_w = [], [], []
-    for path in a.fur:
-        fur = Usd.Stage.Open(path)
-        # stoat.usd leaves the alfro variant unselected; the shot selects "render".
-        fur.SetEditTarget(fur.GetSessionLayer())
-        body = fur.GetPrimAtPath("/root/stoat/body_M_hrc")
-        if body and body.GetVariantSets().HasVariantSet("alfro"):
-            vs = body.GetVariantSet("alfro")
-            if not vs.GetVariantSelection():
-                vs.SetVariantSelection("render")
-        for group in FUR_GROUPS:
-            fur_prim = fur.GetPrimAtPath(FUR_PRIM % group)
-            if not fur_prim:
-                continue
-            curves = UsdGeom.BasisCurves(fur_prim)
-            kind = (curves.GetTypeAttr().Get(), curves.GetBasisAttr().Get(), curves.GetWrapAttr().Get())
-            if kind != ("cubic", "bspline", "nonperiodic"):
-                sys.exit("%s: unexpected curve type %s" % (group, kind))
-            counts = np.asarray(curves.GetCurveVertexCountsAttr().Get(frame), dtype=np.int64)
-            pts = np.asarray(curves.GetPointsAttr().Get(frame), dtype=np.float32)
-            widths = np.asarray(curves.GetWidthsAttr().Get(frame), dtype=np.float32)
-            if len(widths) != len(pts) or counts.sum() != len(pts) or counts.min() < 4:
-                sys.exit("%s: fur sizes do not match" % group)
-            if a.strand_step > 1:
-                keep = np.zeros(len(counts), dtype=bool)
-                keep[:: a.strand_step] = True
-                per_point = np.repeat(keep, counts)
-                pts, widths, counts = pts[per_point], widths[per_point], counts[keep]
-            print("fur %s: %d strands" % (group, len(counts)))
-            c, p = bspline_to_catmull_rom(counts, pts)
-            _, w = bspline_to_catmull_rom(counts, widths)
-            all_counts.append(c)
-            all_pts.append(p)
-            all_w.append(w)
-            del pts, widths, counts
-    if not all_counts:
-        sys.exit("no fur found")
-    out_counts = np.concatenate(all_counts)
-    world_pts = to_world(np.concatenate(all_pts), skin_m)
-    cr_w = np.concatenate(all_w)
-    del all_pts, all_w
+    bind_frame = frame if a.bind_frame is None else a.bind_frame
+    if bind_frame == frame:
+        out_counts, world_pts, cr_w = read_fur(a.fur, frame, skin_m, a.strand_step)
+        reference = None
+        skin_rest = None
+    else:
+        # Rest pose at the bind frame: the skin there, and the fur there in the
+        # skin's transform of that frame.
+        skin_prim = geo.GetPrimAtPath(SKIN_MESH)
+        bind_m = matrix_np(UsdGeom.XformCache(bind_frame).GetLocalToWorldTransform(skin_prim))
+        skin_rest = to_world(UsdGeom.Mesh(skin_prim).GetPointsAttr().Get(bind_frame), bind_m)
+        skin_now = next(P for (_, fl, _, P, _) in meshes if fl)
+        if skin_rest.shape != skin_now.shape:
+            sys.exit("the skin has %d vertices at frame %g and %d at frame %g" % (
+                len(skin_rest), bind_frame, len(skin_now), frame))
+        out_counts, world_pts, cr_w = read_fur(a.fur, bind_frame, bind_m, a.strand_step)
+        ref_counts, reference, _ = read_fur(a.fur, frame, skin_m, a.strand_step)
+        if not np.array_equal(ref_counts, out_counts):
+            sys.exit("the fur changes topology between frames %g and %g" % (bind_frame, frame))
+        moved = np.linalg.norm(reference - world_pts, axis=1)
+        print("baked fur moved between frames %g and %g: median %.4f, max %.4f" % (
+            bind_frame, frame, np.median(moved), moved.max()))
+        del moved
     radii = 0.5 * np.maximum(cr_w, 0.0)
 
-    # Test-only binding at this frame: the fur and skin of this frame are the
-    # rest pose.
-    skin_P = next(P for (_, fl, _, P, _) in meshes if fl)
+    # Test-only binding at the bind frame: the fur and skin of that frame are
+    # the rest pose.
+    skin_P = skin_rest if skin_rest is not None else next(P for (_, fl, _, P, _) in meshes if fl)
     out_starts = np.concatenate([[0], np.cumsum(out_counts)[:-1]])
     roots = world_pts[out_starts]
     root_tri, root_bary, root_dist = bind_roots(roots, skin_P.astype(np.float64), skin_tris)
@@ -349,7 +385,7 @@ def main():
 
     with open(a.output, "wb") as f:
         f.write(b"BALB")
-        f.write(struct.pack("<II", 1, int(frame)))
+        f.write(struct.pack("<II", 2, int(frame)))
         f.write(struct.pack("<16d", *cam_m.flatten()))
         f.write(struct.pack("<5f", cam.focalLength, cam.horizontalAperture, cam.verticalAperture,
                             cam.clippingRange.min, cam.clippingRange.max))
@@ -371,6 +407,17 @@ def main():
         f.write(np.ascontiguousarray(root_colour, dtype="<f4").tobytes())
         f.write(np.ascontiguousarray(root_tri, dtype="<i4").tobytes())
         f.write(np.ascontiguousarray(root_bary, dtype="<f4").tobytes())
+        f.write(struct.pack("<I", int(bind_frame)))
+        if skin_rest is None:
+            f.write(struct.pack("<I", 0))
+        else:
+            f.write(struct.pack("<I", len(skin_rest)))
+            f.write(np.ascontiguousarray(skin_rest, dtype="<f4").tobytes())
+        if reference is None:
+            f.write(struct.pack("<Q", 0))
+        else:
+            f.write(struct.pack("<Q", len(reference)))
+            f.write(np.ascontiguousarray(reference, dtype="<f4").tobytes())
     print("meshes %d, strands %d, points %d -> %s" % (len(meshes), len(out_counts), len(world_pts), a.output))
 
 

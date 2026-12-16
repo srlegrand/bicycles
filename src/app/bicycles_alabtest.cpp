@@ -7,8 +7,13 @@
  * FurProcedural.
  *
  * The binding in the file is test-only: each strand root is bound to its closest
- * point on the skin at the exported frame, and that frame is also the rest pose.
- * It is not the production binding schema. */
+ * point on the skin at the bind frame, and that frame is also the rest pose.
+ * It is not the production binding schema.
+ *
+ * Files exported with a bind frame other than the render frame also carry the
+ * baked fur of the render frame. --compare 1 then measures how far the fur
+ * FurProcedural made by deforming the bind frame's fur sits from that baked
+ * fur, and --render-reference 1 renders the baked fur instead. */
 
 #include <cmath>
 #include <cstdint>
@@ -16,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
 
 #ifndef _WIN32
 #  include <sys/resource.h>
@@ -63,6 +69,12 @@ struct Args {
   /* Above 0: keep the shot camera's position, aim it at the centre of the skin
    * and multiply its focal length by this, for a close look at the fur. */
   float aim_skin = 0.0f;
+  /* Compare the deformed fur with the file's reference fur after the render. */
+  bool compare = false;
+  /* Above or at 0: exit with code 4 when a compared point is further than this. */
+  float max_error = -1.0f;
+  /* Render the file's reference fur (baked at the render frame) instead. */
+  bool render_reference = false;
 };
 
 static void usage()
@@ -70,7 +82,8 @@ static void usage()
   fprintf(stderr,
           "bicycles_alabtest --input FILE.balb [--output out.png] [--samples N] [--width N]\n"
           "                  [--chunk N] [--strand-step N] [--no-skin 1] [--no-fur 1]\n"
-          "                  [--cancel-after SECONDS] [--aim-skin ZOOM]\n");
+          "                  [--cancel-after SECONDS] [--aim-skin ZOOM]\n"
+          "                  [--compare 1] [--max-error DISTANCE] [--render-reference 1]\n");
 }
 
 static bool parse(const int argc, const char **argv, Args &a)
@@ -111,6 +124,20 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--aim-skin") {
       a.aim_skin = float(atof(v));
+    }
+    else if (k == "--compare") {
+      a.compare = atoi(v) != 0;
+    }
+    else if (k == "--max-error") {
+      a.max_error = float(atof(v));
+      a.compare = true;
+      if (!(a.max_error >= 0.0f && a.max_error < 1e30f)) {
+        fprintf(stderr, "--max-error needs a distance of 0 or more\n");
+        return false;
+      }
+    }
+    else if (k == "--render-reference") {
+      a.render_reference = atoi(v) != 0;
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
@@ -227,6 +254,13 @@ struct ExportFile {
   vector<float> colour;
   vector<int> root_tri;
   vector<float> root_bary;
+  /* Version 2. */
+  uint32_t bind_frame = 0;
+  /* Skin vertices at the bind frame. Empty: the skin mesh is the rest pose. */
+  vector<float> skin_rest;
+  /* Baked fur at the render frame, point for point. Empty when the bind frame
+   * is the render frame. */
+  vector<float> reference;
 };
 
 static bool read_file(const string &path, ExportFile &e, string &r_error)
@@ -239,7 +273,7 @@ static bool read_file(const string &path, ExportFile &e, string &r_error)
     return false;
   }
   r.value(version);
-  if (r.ok() && version != 1) {
+  if (r.ok() && version != 1 && version != 2) {
     r_error = string_printf("unsupported file version %u", version);
     return false;
   }
@@ -297,6 +331,38 @@ static bool read_file(const string &path, ExportFile &e, string &r_error)
   r.array(e.colour, uint64_t(num_strands) * 3);
   r.array(e.root_tri, num_strands);
   r.array(e.root_bary, uint64_t(num_strands) * 2);
+  e.bind_frame = e.frame;
+  if (version >= 2) {
+    uint32_t num_rest = 0;
+    uint64_t num_reference = 0;
+    r.value(e.bind_frame);
+    r.value(num_rest);
+    r.array(e.skin_rest, uint64_t(num_rest) * 3);
+    r.value(num_reference);
+    r.array(e.reference, num_reference * 3);
+    if (r.ok() && num_reference != 0 && num_reference != num_points) {
+      r_error = string_printf("%s: %llu reference points for %llu points",
+                              path.c_str(),
+                              (unsigned long long)num_reference,
+                              (unsigned long long)num_points);
+      return false;
+    }
+    if (r.ok() && num_rest != 0) {
+      const ExportMesh *skin = nullptr;
+      for (const ExportMesh &m : e.meshes) {
+        if (m.flags & 1) {
+          skin = &m;
+        }
+      }
+      if (skin == nullptr || uint64_t(num_rest) * 3 != skin->P.size()) {
+        r_error = string_printf("%s: rest skin has %u vertices, the skin mesh has %llu",
+                                path.c_str(),
+                                num_rest,
+                                (unsigned long long)(skin ? skin->P.size() / 3 : 0));
+        return false;
+      }
+    }
+  }
   if (!r.ok()) {
     r_error = path + ": " + r.error;
     return false;
@@ -358,6 +424,37 @@ static Shader *make_fur_shader(Scene *scene)
   return shader;
 }
 
+/* Median, 90th and 99th percentile and maximum of `d`, which it reorders. */
+static void print_distances(const char *what, vector<float> &d)
+{
+  if (d.empty()) {
+    printf("%s: no points\n", what);
+    return;
+  }
+  auto pct = [&](const double q) {
+    const size_t k = std::min(d.size() - 1, size_t(q * double(d.size() - 1) + 0.5));
+    std::nth_element(d.begin(), d.begin() + ptrdiff_t(k), d.end());
+    return d[k];
+  };
+  const float p50 = pct(0.5), p90 = pct(0.9), p99 = pct(0.99);
+  const float dmax = *std::max_element(d.begin(), d.end());
+  printf("%s: median %.4f, p90 %.4f, p99 %.4f, max %.4f (%zu points)\n",
+         what,
+         double(p50),
+         double(p90),
+         double(p99),
+         double(dmax),
+         d.size());
+}
+
+/* Distance from point `p` of `a` to `b`. Not finite (a NaN in either) counts
+ * as infinitely far, which also keeps the sorts above well defined. */
+static float point_distance(const vector<float> &a, const size_t p, const float3 b)
+{
+  const float d = len(make_float3(a[p * 3 + 0], a[p * 3 + 1], a[p * 3 + 2]) - b);
+  return std::isfinite(d) ? d : INFINITY;
+}
+
 int main(const int argc, const char **argv)
 {
   log_init(nullptr);
@@ -374,13 +471,24 @@ int main(const int argc, const char **argv)
     fprintf(stderr, "Error: %s\n", error.c_str());
     return 2;
   }
-  printf("Read %s: frame %u, %zu meshes, %zu strands, %zu points in %.1f s\n",
+  printf("Read %s: frame %u bound at %u, %zu meshes, %zu strands, %zu points in %.1f s\n",
          args.input.c_str(),
          e.frame,
+         e.bind_frame,
          e.meshes.size(),
          e.strand_points.size(),
          e.radius.size(),
          time_dt() - t_load);
+  if ((args.compare || args.render_reference) && e.reference.empty()) {
+    fprintf(stderr,
+            "Error: --compare and --render-reference need reference fur in the file "
+            "(alab_export.py --bind-frame with a frame other than --frame)\n");
+    return 2;
+  }
+  if (args.compare && args.no_fur) {
+    fprintf(stderr, "Error: --compare needs fur\n");
+    return 2;
+  }
 
   SessionParams session_params;
   session_params.background = true;
@@ -537,6 +645,9 @@ int main(const int argc, const char **argv)
     groom.strand_color.reserve(keep);
     groom.cvs.reserve(e.radius.size() / size_t(args.strand_step) + 64);
     groom.radius.reserve(e.radius.size() / size_t(args.strand_step) + 64);
+    /* The reference fur is baked at the render frame, so it renders through the
+     * same path with the render frame's skin as rest pose: no deformation. */
+    const vector<float> &src = args.render_reference ? e.reference : e.points;
     size_t point = 0;
     for (size_t s = 0; s < num_strands; s++) {
       const int n = e.strand_points[s];
@@ -544,7 +655,7 @@ int main(const int argc, const char **argv)
         groom.strand_num_cvs.push_back(n);
         for (int k = 0; k < n; k++) {
           const size_t p = point + size_t(k);
-          groom.cvs.push_back(make_float3(e.points[p * 3 + 0], e.points[p * 3 + 1], e.points[p * 3 + 2]));
+          groom.cvs.push_back(make_float3(src[p * 3 + 0], src[p * 3 + 1], src[p * 3 + 2]));
           groom.radius.push_back(e.radius[p]);
         }
         groom.root_triangle.push_back(e.root_tri[s]);
@@ -554,14 +665,45 @@ int main(const int argc, const char **argv)
       }
       point += size_t(n);
     }
-    /* The exported frame is the rest pose. */
-    if (skin_mesh) {
+    /* Rest pose: the bind frame's skin when the file has it, else the skin as
+     * exported. */
+    if (!e.skin_rest.empty() && !args.render_reference) {
+      for (size_t i = 0; i + 2 < e.skin_rest.size(); i += 3) {
+        groom.skin_rest.push_back(
+            make_float3(e.skin_rest[i + 0], e.skin_rest[i + 1], e.skin_rest[i + 2]));
+      }
+    }
+    else if (skin_mesh) {
       const packed_float3 *P = skin_mesh->get_position();
       groom.skin_rest.assign(P, P + skin_mesh->num_verts());
     }
-    /* The export is in memory twice from here on: free the file's copy. */
+    /* How far the baked fur moved between the two frames, as a scale for the
+     * comparison after the render. */
+    if (args.compare && !args.render_reference) {
+      vector<float> moved;
+      moved.reserve(groom.cvs.size());
+      size_t p0 = 0;
+      for (size_t s = 0; s < num_strands; s++) {
+        const size_t n = size_t(e.strand_points[s]);
+        if (s % size_t(args.strand_step) == 0) {
+          for (size_t k = 0; k < n; k++) {
+            const size_t p = p0 + k;
+            moved.push_back(point_distance(
+                e.reference, p, make_float3(e.points[p * 3 + 0], e.points[p * 3 + 1], e.points[p * 3 + 2])));
+          }
+        }
+        p0 += n;
+      }
+      print_distances("Baked fur moved between the frames", moved);
+    }
+    /* The export is in memory twice from here on: free the file's copy. The
+     * reference stays for the comparison. */
     vector<float>().swap(e.points);
     vector<float>().swap(e.radius);
+    vector<float>().swap(e.skin_rest);
+    if (!args.compare) {
+      vector<float>().swap(e.reference);
+    }
 
     fur = scene->create_node<FurProcedural>();
     fur->name = ustring("stoat_fur");
@@ -633,6 +775,51 @@ int main(const int argc, const char **argv)
   printf("Peak RSS %.1f MiB\n", double(usage.ru_maxrss) / 1024.0);
 #endif
 
+  /* Deformed fur against the reference, point for point. */
+  bool over_tolerance = false;
+  if (args.compare && fur && render_error.empty() && !cancelled) {
+    vector<float3> deformed;
+    vector<uint8_t> rendered;
+    if (!fur->read_back_points(0, deformed, rendered)) {
+      fprintf(stderr, "Error: could not read the fur back from the scene\n");
+      session.reset();
+      return 2;
+    }
+    vector<float> all, roots, tips;
+    all.reserve(deformed.size());
+    size_t file_point = 0, groom_point = 0, groom_strand = 0;
+    for (size_t s = 0; s < e.strand_points.size(); s++) {
+      const size_t n = size_t(e.strand_points[s]);
+      if (s % size_t(args.strand_step) == 0) {
+        if (rendered[groom_strand]) {
+          for (size_t k = 0; k < n; k++) {
+            const float d = point_distance(e.reference, file_point + k, deformed[groom_point + k]);
+            all.push_back(d);
+            if (k == 0) {
+              roots.push_back(d);
+            }
+            if (k + 1 == n) {
+              tips.push_back(d);
+            }
+          }
+        }
+        groom_point += n;
+        groom_strand++;
+      }
+      file_point += n;
+    }
+    const float worst = all.empty() ? 0.0f : *std::max_element(all.begin(), all.end());
+    print_distances("Fur against reference, all points", all);
+    print_distances("Fur against reference, roots", roots);
+    print_distances("Fur against reference, tips", tips);
+    if (args.max_error >= 0.0f && worst > args.max_error) {
+      printf("Comparison failed: max %.6g is over --max-error %.6g\n",
+             double(worst),
+             double(args.max_error));
+      over_tolerance = true;
+    }
+  }
+
   session.reset();
   if (!render_error.empty()) {
     return 2;
@@ -640,6 +827,9 @@ int main(const int argc, const char **argv)
   if (cancelled) {
     printf("Cancelled\n");
     return 3;
+  }
+  if (over_tolerance) {
+    return 4;
   }
   return 0;
 }
