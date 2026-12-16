@@ -42,6 +42,36 @@ Exit codes: 0 rendered, 1 bad arguments or no CPU device, 2 stopped with an erro
 
 `bicycles_spilltest [SCRATCH_DIR]` checks movable allocations and moving them to disk, including a missing scratch directory, spill disabled, a RAM scratch directory and a full disk. Exit code 0 when every check passes.
 
+## ALab test (test only)
+
+`bicycles_alabtest` renders one frame of the Netflix Animation Studios ALab stoat (ASWF Asset License, research and benchmarking allowed; images must carry the notice "Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.") with its fur going through `FurProcedural`. The ALab data is not in the repo.
+
+`tools/bicycles/alab_export.py` (needs `usd-core`, `numpy`, `scipy`, `opencv-python` and `oiiotool`) reads one frame from these ALab files and writes a `.balb` file for it:
+
+- Fur: `alab-procedurals.v2.2.0.zip`, members `baked_procedurals/clip.usd`, `clip.manifest.usd`, `clip.topology.usd`, the `payload/stoat_body_main.NNNN.usd` holding the frame (10 frames each, 3.4 GB), and `stoat.usd` (short body, head and tail fur).
+- Skin and props: `alab-techvars.v2.2.0.zip`, the stoat `geocache/animbase/stoat/render_high` cache, the `cameracache/animbase/camera01` camera, and `geo/modelling/stoat_body01/render_high` for the skin UVs.
+- Fur colour: `alab-textures.v2.2.0.zip` (76 GB, only the 18 `stoat_body01_surfaceColor` tiles are needed, 155 MB).
+
+The zips serve byte ranges, so single members can be pulled without the whole download.
+
+The exporter converts the USD cubic B-splines to points a Catmull-Rom curve passes through (each segment at t = 0 and 0.5, plus the end), and binds each strand root to its closest point on the skin at that frame. That binding is test-only, not the production binding schema. Each strand's colour is the skin texture at its bound root.
+
+```
+python3 -I tools/bicycles/alab_export.py --frame 1024 \
+  --fur baked_procedurals/clip.usd baked_procedurals/stoat.usd \
+  --geo .../mk020_0281_geocache_animbase_stoat_render_high_cache/cache.usda \
+  --camera .../mk020_0281_cameracache_animbase_camera01_base_cache.usd \
+  --uvs .../geo_modelling_stoat_body01_render_high_mesh.usd \
+  --texture ".../stoat_body01_surfaceColor.<UDIM>.exr" --output stoat_1024.balb
+build/linux/bin/bicycles_alabtest --input stoat_1024.balb --output stoat_1024.png --samples 32 --width 1920
+```
+
+Options: `--samples`, `--width` (height from the camera aperture), `--chunk`, `--strand-step N` (every Nth strand), `--aim-skin ZOOM` (keep the shot camera's position, aim at the skin, focal length times ZOOM), `--no-skin 1`, `--no-fur 1`, `--cancel-after SECONDS`. Exit codes as `bicycles_furtest`. Meshes render as their subdivision cages, with flat colours; the lab set is not loaded.
+
+`tools/bicycles/alab_test.sh build/linux/bin OUT_DIR` runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom, 0 and 1 point strands, no skin, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory.
+
+`FurGroom::strand_color`, when set, is written to every fur chunk as the curve attribute `strand_color` (`color` would be read as the standard volume colour attribute).
+
 ## Groom reader
 
 `FurProcedural` reads files through a loader registered with `fur_register_groom_loader`. The USD loader is not written yet: it needs the USD schema of the binding.

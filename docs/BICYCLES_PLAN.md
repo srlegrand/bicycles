@@ -29,6 +29,10 @@ Status: open.
 Read rest strands and the binding from the groom USD at render time.
 Status: blocked on srlegrand (binding schema and primvars, skin rest pose source).
 
+### 5a. ALab test (test only)
+Render the ALab stoat's baked USD fur through FurProcedural, bound at one frame by closest point in test code, and compare with the baked fur at other frames.
+Status: frame 1024 renders (see Done). Open: compare against the baked fur at other frames, which needs the skin deformed from the bound frame.
+
 ### 6. GafferBicycles
 Port GafferCycles to the 5.2 API, build it twice (Cycles and Bicycles), `ExternalProcedural` for fur.
 Status: open. Library versions depend on the production Gaffer version (question 3).
@@ -104,3 +108,4 @@ Status: open.
 
 - Phase 1 (memory governor, disk spill, Embree budget, FurProcedural, build.sh) on main: [00acf9acf](https://github.com/srlegrand/bicycles/commit/00acf9acf0066a666db6c76a0565b2794eeb8b71), [6f485dc65](https://github.com/srlegrand/bicycles/commit/6f485dc65b2486611caa39145e89866ffb00aac7), [f376df488](https://github.com/srlegrand/bicycles/commit/f376df4885a433e1cdb72b1b781f902c028a6568).
 - 15/12/2026, item 1 slice 1: large allocations are movable; a BVH build refused by the governor moves idle buffers to disk at the same address and builds again. 1M strands x 16 CVs with motion now renders on a 6 GB box where phase 1 stopped. Missing skin and empty groom now stop with an error. Commits: [b04aea488](https://github.com/srlegrand/bicycles/commit/b04aea488e7221f438055698d692825b175ae9cd), [50cefb810](https://github.com/srlegrand/bicycles/commit/50cefb81058142b51cfea0ba3302a2f28d107313), [fa6d36fdd](https://github.com/srlegrand/bicycles/commit/fa6d36fdda94cd8d92dad98eb2937b3b89386c80), [c215faffc](https://github.com/srlegrand/bicycles/commit/c215faffc897bb9a997bac48249a57b47f807fa7), [740237376](https://github.com/srlegrand/bicycles/commit/74023737601435495840ed6b934d8a2d6cc1258a).
+- 16/12/2026, item 5a slice 1: `bicycles_alabtest` renders one frame of the ALab stoat (3,936,441 strands, 20M points) through FurProcedural with a test-only closest-point binding; `FurGroom::strand_color` adds a per-strand colour attribute. Commits listed in the design doc once they are on GitHub.
