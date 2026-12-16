@@ -7,11 +7,14 @@
  * Exercises render-time binding, motion blur from skin motion, chunking and the
  * memory governor without a host application. */
 
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <new>
 #include <random>
 #include <thread>
 
@@ -61,29 +64,55 @@ struct Args {
   string output = "furtest.png";
 };
 
-static Args parse(int argc, const char **argv)
+/* Whole-string integer, so "--strands 1e6" or "--strands lots" is refused
+ * instead of read as 1 or 0. */
+static bool parse_int(const char *v, int &r_value)
 {
-  Args a;
+  char *end = nullptr;
+  errno = 0;
+  const long n = strtol(v, &end, 10);
+  if (end == v || *end != '\0' || errno != 0 || n < INT_MIN || n > INT_MAX) {
+    return false;
+  }
+  r_value = int(n);
+  return true;
+}
+
+static void usage()
+{
+  fprintf(stderr,
+          "Usage: bicycles_furtest [--strands N] [--cvs N] [--samples N] [--width N] [--height N]\n"
+          "                        [--chunk N] [--motion 0|1] [--no-skin 0|1]\n"
+          "                        [--cancel-after SECONDS] [--output FILE]\n");
+}
+
+static bool parse(const int argc, const char **argv, Args &a)
+{
+  if ((argc - 1) % 2 != 0) {
+    usage();
+    return false;
+  }
+  bool ok = true;
   for (int i = 1; i + 1 < argc; i += 2) {
     const string k = argv[i];
     const char *v = argv[i + 1];
     if (k == "--strands") {
-      a.strands = atoi(v);
+      ok &= parse_int(v, a.strands);
     }
     else if (k == "--cvs") {
-      a.cvs = atoi(v);
+      ok &= parse_int(v, a.cvs);
     }
     else if (k == "--samples") {
-      a.samples = atoi(v);
+      ok &= parse_int(v, a.samples);
     }
     else if (k == "--width") {
-      a.width = atoi(v);
+      ok &= parse_int(v, a.width);
     }
     else if (k == "--height") {
-      a.height = atoi(v);
+      ok &= parse_int(v, a.height);
     }
     else if (k == "--chunk") {
-      a.chunk = atoi(v);
+      ok &= parse_int(v, a.chunk);
     }
     else if (k == "--motion") {
       a.motion = atoi(v) != 0;
@@ -99,10 +128,27 @@ static Args parse(int argc, const char **argv)
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
-      exit(1);
+      usage();
+      return false;
     }
   }
-  return a;
+  /* 0 strands is an empty groom, which renders without fur. Fewer than 2
+   * control points per strand reach FurProcedural, which refuses the groom. */
+  if (!ok || a.strands < 0 || a.cvs < 0 || a.cvs > 1024 || a.samples < 1 || a.width < 1 ||
+      a.width > 16384 || a.height < 1 || a.height > 16384 || a.chunk < 1 ||
+      !(a.cancel_after >= 0.0 && a.cancel_after < 1e9))
+  {
+    usage();
+    return false;
+  }
+  return true;
+}
+
+/* Bytes build_groom needs for the groom itself, before any render data. */
+static size_t groom_bytes(const int strands, const int cvs)
+{
+  const size_t n = size_t(strands), c = size_t(cvs);
+  return n * c * (sizeof(float3) + sizeof(float)) + n * (sizeof(int) * 2 + sizeof(float2));
 }
 
 static Shader *make_shader(Scene *scene,
@@ -224,7 +270,10 @@ int main(const int argc, const char **argv)
 {
   log_init(nullptr);
   path_init();
-  const Args args = parse(argc, argv);
+  Args args;
+  if (!parse(argc, argv, args)) {
+    return 1;
+  }
 
   SessionParams session_params;
   session_params.background = true;
@@ -282,7 +331,27 @@ int main(const int argc, const char **argv)
   skin_shaders.push_back_slow(skin_shader);
   skin->set_used_shaders(skin_shaders);
   build_sphere(skin, 48, 96);
-  const FurGroom groom = build_groom(skin, args.strands, args.cvs);
+  /* A groom bigger than the memory budget would be an out-of-memory kill
+   * while it is built, before the render can stop cleanly. */
+  const size_t need = groom_bytes(args.strands, args.cvs);
+  if (!MemoryGovernor::instance().fits_in_ram(need)) {
+    fprintf(stderr,
+            "Error: a groom of %d strands x %d control points needs %.2f GiB, over the memory "
+            "budget\n%s\n",
+            args.strands,
+            args.cvs,
+            double(need) / double(size_t(1) << 30),
+            MemoryGovernor::instance().describe().c_str());
+    return 2;
+  }
+  FurGroom groom;
+  try {
+    groom = build_groom(skin, args.strands, args.cvs);
+  }
+  catch (const std::bad_alloc &) {
+    fprintf(stderr, "Error: out of memory building a groom of %d strands\n", args.strands);
+    return 2;
+  }
 
   if (args.motion) {
     skin->set_use_motion_blur(true);
@@ -314,8 +383,7 @@ int main(const int argc, const char **argv)
   }
   fur->set_shader(fur_shader);
   fur->set_strands_per_chunk(args.chunk);
-  FurGroom groom_copy = groom;
-  fur->set_groom(std::move(groom_copy));
+  fur->set_groom(std::move(groom));
 
   Pass *pass = scene->create_node<Pass>();
   pass->set_name(ustring("combined"));
