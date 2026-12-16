@@ -63,6 +63,11 @@ bool FurGroom::validate(const size_t num_skin_verts,
     r_error = string_printf("%zu radii given for %zu control points", radius.size(), total);
     return false;
   }
+  if (!strand_color.empty() && strand_color.size() != num_strands()) {
+    r_error = string_printf(
+        "%zu strand colours given for %zu strands", strand_color.size(), num_strands());
+    return false;
+  }
   if (!skin_rest.empty() && skin_rest.size() != num_skin_verts) {
     r_error = string_printf(
         "rest skin has %zu vertices, skin has %zu", skin_rest.size(), num_skin_verts);
@@ -433,6 +438,19 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
         curve_shader[i] = 0;
         key += groom_.strand_num_cvs[order_[chunk.first + i]];
       }
+    }
+
+    if (!groom_.strand_color.empty()) {
+      static const ustring color_name("strand_color");
+      Attribute *attr_color = hair->attributes.find(color_name);
+      if (attr_color == nullptr) {
+        attr_color = hair->attributes.add(color_name, TypeColor, ATTR_ELEMENT_CURVE);
+      }
+      packed_float3 *color = attr_color->data_for_write<packed_float3>();
+      for (size_t i = 0; i < chunk.count; i++) {
+        color[i] = groom_.strand_color[order_[chunk.first + i]];
+      }
+      attr_color->modified = true;
     }
 
     float *radius = hair->get_radius_for_write();

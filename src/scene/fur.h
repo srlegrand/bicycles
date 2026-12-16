@@ -47,6 +47,11 @@ struct FurGroom {
    * skin's centre motion step on the first render. */
   vector<float3> skin_rest;
 
+  /* Optional colour per strand, written to every chunk as the curve attribute
+   * "strand_color" for shaders to read ("color" would read as Cycles' standard
+   * volume colour attribute). Empty writes no attribute. */
+  vector<float3> strand_color;
+
   size_t num_strands() const
   {
     return strand_num_cvs.size();
