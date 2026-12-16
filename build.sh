@@ -72,6 +72,14 @@ echo "Retry run exit code $? (0 means the BVH fitted after moving buffers to dis
 echo "Spill test exit code $? (0 means every check passed)."
 '
   echo "Renders in build/linux/out"
+  # bicycles_furtest the right way and the wrong way, in the build container.
+  if RUNNER="$ENGINE run --rm ${USER_ARGS[*]} -v $PWD:$PWD:Z -w $PWD $IMAGE" \
+    tools/bicycles/furtest_test.sh build/linux/bin build/linux/out/furtest; then
+    FURTEST=0
+  else
+    FURTEST=$?
+  fi
+  echo "Furtest cases exit code $FURTEST (0 means every case passed)."
   # bicycles_alabtest the right way and the wrong way. The test files come from
   # this machine's python3; the binary runs in the build container, mounted at
   # the same path so the test's paths work on both sides.

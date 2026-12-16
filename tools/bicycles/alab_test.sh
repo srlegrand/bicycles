@@ -39,6 +39,17 @@ check() {
   fi
 }
 
+# The log of case NAME holds a line matching PATTERN (grep -E).
+check_log() {
+  local name="$1" pattern="$2"
+  if grep -Eq "$pattern" "$OUT/$name.log"; then
+    echo "ok    $name log has: $pattern"
+  else
+    echo "FAIL  $name: no line matching \"$pattern\" in $OUT/$name.log"
+    FAILED=1
+  fi
+}
+
 synth good
 synth empty --strands 0
 synth one_cv --cvs 1
@@ -67,12 +78,19 @@ check garbage 2 "$BIN" --input "$OUT/garbage.balb" --output "$OUT/x.png" "${R[@]
 check truncated 2 "$BIN" --input "$OUT/truncated.balb" --output "$OUT/x.png" "${R[@]}"
 check short_tail 2 "$BIN" --input "$OUT/short_tail.balb" --output "$OUT/x.png" "${R[@]}"
 check long_tail 2 "$BIN" --input "$OUT/long_tail.balb" --output "$OUT/x.png" "${R[@]}"
-# Fur errors stop the frame (exit 2), as FurProcedural does today.
-check empty_groom 2 "$BIN" --input "$OUT/empty.balb" --output "$OUT/x.png" "${R[@]}"
+# A groom that does not validate stops the frame (exit 2).
 check one_cv 2 "$BIN" --input "$OUT/one_cv.balb" --output "$OUT/x.png" "${R[@]}"
 check zero_cv 2 "$BIN" --input "$OUT/zero_cv.balb" --output "$OUT/x.png" "${R[@]}"
-check no_skin_mesh 2 "$BIN" --input "$OUT/no_skin_flag.balb" --output "$OUT/x.png" "${R[@]}"
-check no_skin_option 2 "$BIN" --input "$OUT/good.balb" --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+# An empty groom or a missing skin renders without fur and logs a warning.
+check empty_groom 0 "$BIN" --input "$OUT/empty.balb" --output "$OUT/empty_groom.png" "${R[@]}"
+check_log empty_groom "WARNING.*the groom has no strands, rendering without fur"
+check_log empty_groom "^Fur: 0 strands rendered"
+check no_skin_mesh 0 "$BIN" --input "$OUT/no_skin_flag.balb" --output "$OUT/no_skin_mesh.png" "${R[@]}"
+check_log no_skin_mesh "WARNING.*no skin mesh to bind the groom to, rendering without fur"
+check_log no_skin_mesh "^Fur: 0 strands rendered"
+check no_skin_option 0 "$BIN" --input "$OUT/good.balb" --no-skin 1 --output "$OUT/no_skin_option.png" "${R[@]}"
+check_log no_skin_option "WARNING.*no skin mesh to bind the groom to, rendering without fur"
+check_log no_skin_option "^Fur: 0 strands rendered"
 check aim_without_skin 2 "$BIN" --input "$OUT/no_skin_flag.balb" --aim-skin 2 --output "$OUT/x.png" "${R[@]}"
 # A strand bound outside the skin is dropped with a warning, the rest renders.
 check bad_triangle 0 "$BIN" --input "$OUT/bad_triangle.balb" --output "$OUT/bad_triangle.png" "${R[@]}"
@@ -98,6 +116,7 @@ check compare_without_reference 2 "$BIN" --input "$OUT/good.balb" --compare 1 --
 check reference_without_reference 2 "$BIN" --input "$OUT/good.balb" --render-reference 1 --output "$OUT/x.png" "${R[@]}"
 check compare_without_fur 2 "$BIN" --input "$OUT/moved.balb" --compare 1 --no-fur 1 --output "$OUT/x.png" "${R[@]}"
 check compare_without_skin 2 "$BIN" --input "$OUT/moved.balb" --compare 1 --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+check_log compare_without_skin "Error: --compare needs the skin"
 check negative_max_error 1 "$BIN" --input "$OUT/moved.balb" --max-error -1
 check compare_cancelled 3 "$BIN" --input "$OUT/moved_big.balb" --compare 1 --output "$OUT/x.png" \
   --cancel-after 0.05 --samples 4096 --width 640
