@@ -97,6 +97,10 @@ if(WITH_CYCLES_STANDALONE)
   add_executable(bicycles_furtest bicycles_furtest.cpp oiio_output_driver.cpp oiio_output_driver.h)
   target_link_libraries(bicycles_furtest PRIVATE ${LIB})
 
+  # Bicycles: one frame of the ALab stoat through FurProcedural (test only).
+  add_executable(bicycles_alabtest bicycles_alabtest.cpp oiio_output_driver.cpp oiio_output_driver.h)
+  target_link_libraries(bicycles_alabtest PRIVATE ${LIB})
+
   if(APPLE)
     if(WITH_CYCLES_STANDALONE_GUI)
       # Frameworks used by SDL.

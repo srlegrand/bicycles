@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Tests bicycles_alabtest the right way and the wrong way on synthetic files.
+# Every case must end with the expected exit code: a crash (128 + signal) or an
+# out-of-memory kill fails the test.
+#
+# Usage: tools/bicycles/alab_test.sh BIN_DIR OUT_DIR
+set -uo pipefail
+
+BIN="$1/bicycles_alabtest"
+OUT="$2"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$OUT"
+FAILED=0
+
+synth() {
+  python3 -I "$HERE/alab_synth.py" --output "$OUT/$1.balb" "${@:2}"
+}
+
+check() {
+  local name="$1" want="$2"
+  shift 2
+  "$@" > "$OUT/$name.log" 2>&1
+  local got=$?
+  if [ "$got" = "$want" ]; then
+    echo "ok    $name (exit $got)"
+  else
+    echo "FAIL  $name: exit $got, expected $want (log in $OUT/$name.log)"
+    FAILED=1
+  fi
+}
+
+synth good
+synth empty --strands 0
+synth one_cv --cvs 1
+synth zero_cv --cvs 0
+synth no_skin_flag --no-skin-flag
+synth bad_triangle --bad-triangle
+synth big --strands 60000 --cvs 8
+head -c 1000 "$OUT/good.balb" > "$OUT/truncated.balb"
+head -c "$(($(stat -c %s "$OUT/good.balb") - 4))" "$OUT/good.balb" > "$OUT/short_tail.balb"
+{ cat "$OUT/good.balb"; printf 'xxxx'; } > "$OUT/long_tail.balb"
+printf 'not a bicycles file at all' > "$OUT/garbage.balb"
+: > "$OUT/empty_file.balb"
+
+R=(--samples 4 --width 160)
+check good 0 "$BIN" --input "$OUT/good.balb" --output "$OUT/good.png" "${R[@]}"
+check bad_args 1 "$BIN" --input "$OUT/good.balb" --samples
+check unknown_option 1 "$BIN" --input "$OUT/good.balb" --frobnicate 1
+check missing_file 2 "$BIN" --input "$OUT/does_not_exist.balb" --output "$OUT/x.png" "${R[@]}"
+check empty_file 2 "$BIN" --input "$OUT/empty_file.balb" --output "$OUT/x.png" "${R[@]}"
+check garbage 2 "$BIN" --input "$OUT/garbage.balb" --output "$OUT/x.png" "${R[@]}"
+check truncated 2 "$BIN" --input "$OUT/truncated.balb" --output "$OUT/x.png" "${R[@]}"
+check short_tail 2 "$BIN" --input "$OUT/short_tail.balb" --output "$OUT/x.png" "${R[@]}"
+check long_tail 2 "$BIN" --input "$OUT/long_tail.balb" --output "$OUT/x.png" "${R[@]}"
+# Fur errors stop the frame (exit 2), as FurProcedural does today.
+check empty_groom 2 "$BIN" --input "$OUT/empty.balb" --output "$OUT/x.png" "${R[@]}"
+check one_cv 2 "$BIN" --input "$OUT/one_cv.balb" --output "$OUT/x.png" "${R[@]}"
+check zero_cv 2 "$BIN" --input "$OUT/zero_cv.balb" --output "$OUT/x.png" "${R[@]}"
+check no_skin_mesh 2 "$BIN" --input "$OUT/no_skin_flag.balb" --output "$OUT/x.png" "${R[@]}"
+check no_skin_option 2 "$BIN" --input "$OUT/good.balb" --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+check aim_without_skin 2 "$BIN" --input "$OUT/no_skin_flag.balb" --aim-skin 2 --output "$OUT/x.png" "${R[@]}"
+# A strand bound outside the skin is dropped with a warning, the rest renders.
+check bad_triangle 0 "$BIN" --input "$OUT/bad_triangle.balb" --output "$OUT/bad_triangle.png" "${R[@]}"
+check no_fur 0 "$BIN" --input "$OUT/good.balb" --no-fur 1 --output "$OUT/no_fur.png" "${R[@]}"
+check big 0 "$BIN" --input "$OUT/big.balb" --output "$OUT/big.png" --chunk 10000 "${R[@]}"
+check cancelled 3 "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" --cancel-after 0.05 --samples 4096 --width 640
+check tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+  "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" "${R[@]}"
+check scratch_missing 0 env BICYCLES_SCRATCH="$OUT/no/such/dir" \
+  "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" "${R[@]}"
+
+if [ "$FAILED" = 0 ]; then
+  echo "All alabtest cases passed."
+fi
+exit "$FAILED"
