@@ -4,16 +4,22 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Tests bicycles_alabtest the right way and the wrong way on synthetic files.
-# Every case must end with the expected exit code: a crash (128 + signal) or an
-# out-of-memory kill fails the test.
+# Every case must end with the expected exit code: a crash (128 + signal), an
+# out-of-memory kill or a binary that cannot start (127) fails the test.
 #
 # Usage: tools/bicycles/alab_test.sh BIN_DIR OUT_DIR
+# The test files are written with the host's python3. RUNNER, when set, is put
+# in front of every bicycles_alabtest run: build.sh --test sets it to the build
+# container, since the binaries need the container's libraries. BIN_DIR and
+# OUT_DIR must then be paths the container sees at the same place.
 set -uo pipefail
 
-BIN="$1/bicycles_alabtest"
-OUT="$2"
+BIN="$(cd "$1" && pwd)/bicycles_alabtest"
+mkdir -p "$2"
+OUT="$(cd "$2" && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-mkdir -p "$OUT"
+read -r -a RUN <<< "${RUNNER:-}"
+command -v python3 >/dev/null || { echo "alab_test.sh needs python3 on this machine"; exit 1; }
 FAILED=0
 
 synth() {
@@ -23,7 +29,7 @@ synth() {
 check() {
   local name="$1" want="$2"
   shift 2
-  "$@" > "$OUT/$name.log" 2>&1
+  "${RUN[@]}" "$@" > "$OUT/$name.log" 2>&1
   local got=$?
   if [ "$got" = "$want" ]; then
     echo "ok    $name (exit $got)"

@@ -68,7 +68,7 @@ build/linux/bin/bicycles_alabtest --input stoat_1024.balb --output stoat_1024.pn
 
 Options: `--samples`, `--width` (height from the camera aperture), `--chunk`, `--strand-step N` (every Nth strand), `--aim-skin ZOOM` (keep the shot camera's position, aim at the skin, focal length times ZOOM), `--no-skin 1`, `--no-fur 1`, `--cancel-after SECONDS`. Exit codes as `bicycles_furtest`. Meshes render as their subdivision cages, with flat colours; the lab set is not loaded.
 
-`tools/bicycles/alab_test.sh build/linux/bin OUT_DIR` runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom, 0 and 1 point strands, no skin, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory.
+`./build.sh --test` also runs `tools/bicycles/alab_test.sh`, which runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom, 0 and 1 point strands, no skin, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory. The files come from the host's python3 and the binary runs in the build container, since binaries built by `build.sh` need the container's libraries (run on the host they exit with code 127). Results land in `build/linux/out/alabtest`.
 
 `FurGroom::strand_color`, when set, is written to every fur chunk as the curve attribute `strand_color` (`color` would be read as the standard volume colour attribute).
 
