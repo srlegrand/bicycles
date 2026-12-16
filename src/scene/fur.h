@@ -9,7 +9,11 @@
  * writes deformed strands into chunked Hair nodes at every motion step of the
  * skin. All fur logic lives here, so every host (Gaffer, Blender addon,
  * standalone) renders the same result. Hosts only set the groom source and the
- * skin object. */
+ * skin object.
+ *
+ * A missing skin mesh or a groom without strands logs a warning and renders
+ * without fur, as stock Cycles does with missing data. A groom that cannot be
+ * read or does not validate stops the render with an error. */
 
 #pragma once
 

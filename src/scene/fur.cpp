@@ -331,6 +331,7 @@ void FurProcedural::clear_chunks(Scene *scene)
     scene->delete_nodes(geometry, this);
   }
   chunks_.clear();
+  num_strands_rendered_ = 0;
 }
 
 void FurProcedural::build_chunks(Scene *scene)
@@ -366,9 +367,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   if (skin_object == nullptr || skin_object->get_geometry() == nullptr ||
       !skin_object->get_geometry()->is_mesh())
   {
-    /* Bicycles: a furred character rendered bald is a wrong frame, so stop
-     * the render instead of carrying on without fur. */
-    progress.set_error("Fur " + string(name.c_str()) + ": no skin mesh to bind the groom to");
+    /* As stock Cycles does with missing data: warn and render without fur. */
+    LOG_WARNING << "Fur " << name << ": no skin mesh to bind the groom to, rendering without fur.";
     clear_chunks(scene);
     return;
   }
@@ -379,7 +379,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     return;
   }
   if (groom_.num_strands() == 0) {
-    progress.set_error("Fur " + string(name.c_str()) + ": the groom has no strands");
+    LOG_WARNING << "Fur " << name << ": the groom has no strands, rendering without fur.";
     clear_chunks(scene);
     return;
   }
