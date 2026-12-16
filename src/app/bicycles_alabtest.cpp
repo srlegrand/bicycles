@@ -489,6 +489,11 @@ int main(const int argc, const char **argv)
     fprintf(stderr, "Error: --compare needs fur\n");
     return 2;
   }
+  /* Without a skin the fur renders bald, so there is nothing to compare. */
+  if (args.compare && args.no_skin) {
+    fprintf(stderr, "Error: --compare needs the skin\n");
+    return 2;
+  }
 
   SessionParams session_params;
   session_params.background = true;
@@ -631,6 +636,11 @@ int main(const int argc, const char **argv)
       skin_object = object;
       skin_mesh = mesh;
     }
+  }
+  if (args.compare && skin_object == nullptr) {
+    fprintf(stderr, "Error: --compare needs a skin mesh in the file\n");
+    session.reset();
+    return 2;
   }
 
   /* Fur, through FurProcedural with the test-only binding. */
