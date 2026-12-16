@@ -508,6 +508,42 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
            << " chunks, " << num_attr_steps << " motion step(s).";
 }
 
+bool FurProcedural::read_back_points(const int step,
+                                     vector<float3> &r_points,
+                                     vector<uint8_t> &r_rendered) const
+{
+  r_points.clear();
+  r_rendered.clear();
+  if (!bound_ || chunks_.empty()) {
+    return false;
+  }
+  const size_t num_strands = groom_.num_strands();
+  r_points.assign(cv_offset_[num_strands], zero_float3());
+  r_rendered.assign(num_strands, 0);
+  for (const Chunk &chunk : chunks_) {
+    const Hair *hair = chunk.hair;
+    if (hair == nullptr || hair->num_curves() != chunk.count || hair->num_keys() != chunk.num_cvs)
+    {
+      return false;
+    }
+    const Attribute *attr = hair->attributes.find(ATTR_STD_POSITION);
+    if (attr == nullptr || step < 0 || step >= attr->num_motion_steps()) {
+      return false;
+    }
+    const packed_float3 *keys = attr->data<packed_float3>(step);
+    const int *first_key = hair->get_curve_first_key().data();
+    for (size_t i = 0; i < chunk.count; i++) {
+      const int s = order_[chunk.first + i];
+      const size_t n = cv_offset_[s + 1] - cv_offset_[s];
+      for (size_t k = 0; k < n; k++) {
+        r_points[cv_offset_[s] + k] = keys[size_t(first_key[i]) + k];
+      }
+      r_rendered[s] = 1;
+    }
+  }
+  return true;
+}
+
 /* Scene node creation. */
 
 template<> FurProcedural *Scene::create_node<FurProcedural>()

@@ -105,6 +105,14 @@ class FurProcedural : public Procedural {
     return num_strands_dropped_;
   }
 
+  /* Deformed control points of every strand at attribute step `step` (0 is the
+   * centre step), read back from the Hair chunks of the last generate, in groom
+   * order: strand s starts at the sum of the control point counts before it.
+   * Dropped strands keep zero points and get `r_rendered[s] = 0`. For tests
+   * that compare the output with a reference. Returns false when there is no
+   * output to read or `step` does not exist. */
+  bool read_back_points(int step, vector<float3> &r_points, vector<uint8_t> &r_rendered) const;
+
  private:
   struct Chunk {
     Hair *hair = nullptr;
