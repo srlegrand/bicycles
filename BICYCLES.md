@@ -10,7 +10,7 @@ Fork of Cycles 5.2.0 for dense fur on CPU render farms.
 - Large host allocations (`BICYCLES_SPILL_MIN_MB` and up) are their own memory mappings, so they can move to disk without their owners noticing.
 - Spill refuses scratch directories on tmpfs or ramfs, since files there stay in RAM.
 - Hair and point cloud keys are packed straight into the device table, with no temporary copy of every key at every motion step.
-- `FurProcedural` (`src/scene/fur.*`): render-time binding of a rest groom to a skin mesh, deformed at every skin motion step into chunked Hair nodes.
+- `FurProcedural` (`src/scene/fur.*`): render-time binding of a rest groom to a skin mesh, deformed at every skin motion step into chunked Hair nodes. A missing skin mesh or a groom without strands logs a warning and renders without fur, as stock Cycles does with missing data; a groom that cannot be read or does not validate (fewer than 2 control points in a strand, mismatched arrays) stops the render with an error.
 - `CYCLES_NAMESPACE` CMake option, so Bicycles can link into a process that also holds stock Cycles.
 - GPU devices and Open Image Denoise are off by default.
 
@@ -37,8 +37,11 @@ An empty `BICYCLES_SCRATCH` also turns off moving buffers to disk on a failed BV
 build/linux/bin/bicycles_furtest --strands 200000 --cvs 8 --samples 16 --motion 1 --output fur.png
 ```
 
-Options: `--width`, `--height`, `--chunk` (strands per Hair node), `--no-skin 1` (fur without a skin object), `--cancel-after SECONDS` (cancel the render from another thread).
+Options: `--width`, `--height`, `--chunk` (strands per Hair node), `--no-skin 1` (fur without a skin object), `--cancel-after SECONDS` (cancel the render from another thread). `--strands 0` is an empty groom.
+Numbers must be whole and in range (`--strands 1e6`, `--strands -5` or a missing value exit with code 1). A groom bigger than the memory budget stops before it is built.
 Exit codes: 0 rendered, 1 bad arguments or no CPU device, 2 stopped with an error, 3 cancelled.
+
+`tools/bicycles/furtest_test.sh BIN_DIR OUT_DIR` runs `bicycles_furtest` the right way and the wrong way: bad arguments, empty groom, no skin, 0, 1 and 2 control points per strand, a groom too big for memory, a tiny memory cap, a missing scratch directory and a cancel. `./build.sh --test` runs it in the build container; results land in `build/linux/out/furtest`.
 
 `bicycles_spilltest [SCRATCH_DIR]` checks movable allocations and moving them to disk, including a missing scratch directory, spill disabled, a RAM scratch directory and a full disk. Exit code 0 when every check passes.
 
@@ -70,7 +73,7 @@ build/linux/bin/bicycles_alabtest --input stoat_1024.balb --output stoat_1024.pn
 
 Options: `--samples`, `--width` (height from the camera aperture), `--chunk`, `--strand-step N` (every Nth strand), `--aim-skin ZOOM` (keep the shot camera's position, aim at the skin, focal length times ZOOM), `--no-skin 1`, `--no-fur 1`, `--cancel-after SECONDS`, and for version 2 files:
 
-- `--compare 1`: after the render, read the deformed fur back from the Hair chunks (`FurProcedural::read_back_points`) and print how far each point sits from the reference (median, p90, p99, max; all points, roots, tips), next to how far the baked fur moved between the two frames.
+- `--compare 1` (needs the skin): after the render, read the deformed fur back from the Hair chunks (`FurProcedural::read_back_points`) and print how far each point sits from the reference (median, p90, p99, max; all points, roots, tips), next to how far the baked fur moved between the two frames.
 - `--max-error DISTANCE`: as `--compare 1`, and exit with code 4 when any point is further than DISTANCE.
 - `--render-reference 1`: render the baked fur of the render frame through the same path instead (no deformation), for side-by-side images.
 
@@ -84,7 +87,7 @@ build/linux/bin/bicycles_alabtest --input stoat_1030_from_1024.balb --render-ref
 
 Frame 1030 bound at 1024, all 3,936,441 strands (16/12/2026, 2-core box): the baked fur moved 3.37 cm (median, max 26.2 cm) between the frames; FurProcedural's fur sits 0.0023 cm from the baked fur at the median, 0.45 cm at p99 and 8.6 cm at worst. The far points are in the tail tuft, which the baked fur moves with its own secondary motion and FurProcedural carries rigidly on the root frame. Meshes render as their subdivision cages, with flat colours; the lab set is not loaded.
 
-`./build.sh --test` also runs `tools/bicycles/alab_test.sh`, which runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom, 0 and 1 point strands, no skin, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory. Version 2 cases move the skin and the reference rigidly between the frames, so the deformed fur must match the reference within 1e-4; they also cover a shifted reference (exit 4), a rest skin of the wrong size, a truncated version 2 file, `--compare` on a file without reference, without fur or without skin, a cancelled compare and a tiny cap. The files come from the host's python3 and the binary runs in the build container, since binaries built by `build.sh` need the container's libraries (run on the host they exit with code 127). Results land in `build/linux/out/alabtest`.
+`./build.sh --test` also runs `tools/bicycles/alab_test.sh`, which runs `bicycles_alabtest` on synthetic files from `tools/bicycles/alab_synth.py` (Python standard library only), the right way and the wrong way: missing, empty, truncated and corrupt files, empty groom and no skin (both render without fur, with the warning checked in the log), 0 and 1 point strands, a binding outside the skin, cancel, a tiny memory cap and a missing scratch directory. Version 2 cases move the skin and the reference rigidly between the frames, so the deformed fur must match the reference within 1e-4; they also cover a shifted reference (exit 4), a rest skin of the wrong size, a truncated version 2 file, `--compare` on a file without reference, without fur or without skin, a cancelled compare and a tiny cap. The files come from the host's python3 and the binary runs in the build container, since binaries built by `build.sh` need the container's libraries (run on the host they exit with code 127). Results land in `build/linux/out/alabtest`.
 
 `FurGroom::strand_color`, when set, is written to every fur chunk as the curve attribute `strand_color` (`color` would be read as the standard volume colour attribute).
 

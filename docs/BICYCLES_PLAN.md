@@ -33,6 +33,10 @@ Status: blocked on srlegrand (binding schema and primvars, skin rest pose source
 Render the ALab stoat's baked USD fur through FurProcedural, bound at one frame by closest point in test code, and compare with the baked fur at other frames.
 Status: slice 2 done 16/12/2026 (see Done): bound at 1024, rendered and compared at 1030. Open: other frames and longer gaps (needs other payload files, 3.4 GB each); the tail tuft's secondary motion is item 8.
 
+### 5b. Missing skin and empty groom render bald with a warning
+srlegrand's answer to question 6: render without fur and log a warning, like stock Cycles, instead of stopping with an error.
+Status: done 16/12/2026 (see Done).
+
 ### 6. GafferBicycles
 Port GafferCycles to the 5.2 API, build it twice (Cycles and Bicycles), `ExternalProcedural` for fur.
 Status: open. Library versions depend on the production Gaffer version (question 3).
@@ -99,10 +103,13 @@ Status: open.
 
 1. Which USD schema or primvars hold the binding? A sample groom file would settle it.
 2. Where does the skin rest pose come from: a rest primvar on the skin prim, a rest time sample, or the groom file?
+   Answered in part by srlegrand in chat (recorded 16/12/2026): from the assets by default; when the USD file lacks it, Bicycles warns. Which attribute in the assets holds it is still open, with question 1.
 3. Which Gaffer version runs in production? It sets the library versions for GafferBicycles.
+   Answered by srlegrand in chat (recorded 16/12/2026): Gaffer 1.7.7.0.
 4. Scheduled runs have read access to srlegrand/bicycles but no push access, so work comes back as patches. Add the repo with push access to the scheduled task, or keep applying patches?
 5. The repo was public on 15/12/2026 and still read without credentials on 16/12/2026, against the plan's "all repos private". Make it private again once the scheduled task can read it?
 6. Missing skin and empty groom now stop the render with an error (exit code 2) instead of rendering without fur. Keep that, or render bald with a warning?
+   Answered by srlegrand in chat (recorded 16/12/2026): render without fur and log a warning, like stock Cycles. Done in item 5b.
 7. main lacks the 16/12/2026 session's degradation ladder patches (2a2db93d8, c0aa66c2d, 06642d2a8, 1e1001896). Without the fix in them, Embree blocks under 16 MB are never checked against the budget, so `alab_test.sh` case `tiny_cap` renders past a 0.05 GB cap (exit 0, expected 2) on main. Apply them to main, or should a run redo that fix?
 
 ## Done
@@ -111,3 +118,4 @@ Status: open.
 - 15/12/2026, item 1 slice 1: large allocations are movable; a BVH build refused by the governor moves idle buffers to disk at the same address and builds again. 1M strands x 16 CVs with motion now renders on a 6 GB box where phase 1 stopped. Missing skin and empty groom now stop with an error. Commits: [b04aea488](https://github.com/srlegrand/bicycles/commit/b04aea488e7221f438055698d692825b175ae9cd), [50cefb810](https://github.com/srlegrand/bicycles/commit/50cefb81058142b51cfea0ba3302a2f28d107313), [fa6d36fdd](https://github.com/srlegrand/bicycles/commit/fa6d36fdda94cd8d92dad98eb2937b3b89386c80), [c215faffc](https://github.com/srlegrand/bicycles/commit/c215faffc897bb9a997bac48249a57b47f807fa7), [740237376](https://github.com/srlegrand/bicycles/commit/74023737601435495840ed6b934d8a2d6cc1258a).
 - 16/12/2026, item 5a slice 1: `bicycles_alabtest` renders one frame of the ALab stoat (3,936,441 strands, 20M points) through FurProcedural with a test-only closest-point binding; `FurGroom::strand_color` adds a per-strand colour attribute. Commits listed in the design doc once they are on GitHub.
 - 16/12/2026, item 5a slice 2: `alab_export.py --bind-frame`, `bicycles_alabtest --compare`, `--max-error`, `--render-reference`, `FurProcedural::read_back_points`, version 2 files. Frame 1030 bound at 1024: median 0.0023 cm, p99 0.45 cm, max 8.6 cm from the baked fur, which moved 3.37 cm (median). Commits listed in the design doc once they are on GitHub.
+- 16/12/2026, item 5b: a missing skin mesh or an empty groom logs a warning and renders without fur (exit 0) instead of stopping. `bicycles_furtest` checks its arguments (negative or non-numeric values used to reach `std::vector::assign` with a huge size) and refuses a groom over the memory budget before building it; `tools/bicycles/furtest_test.sh` runs it the right way and the wrong way from `./build.sh --test`. `bicycles_alabtest --compare` refuses to run without the skin. Commits listed in the design doc once they are on GitHub.
