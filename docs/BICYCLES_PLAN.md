@@ -39,10 +39,12 @@ Status: done 16/12/2026 (see Done).
 
 ### 6. GafferBicycles
 Port GafferCycles to the 5.2 API, build it twice (Cycles and Bicycles), `ExternalProcedural` for fur.
-Status: open. Library versions depend on the production Gaffer version (question 3).
+Built against Gaffer 1.7.7.0 (production, question 3), kept in one place.
+Status: in progress 17/12/2026 23:45 UTC.
 
 ### 7. Blender addon
 Render engine `BICYCLES` for stock Blender 5.2.0, own scene sync, Fur object.
+The addon lives in `blender/` in this repo. Its compiled module is built by `build.sh` against Blender 5.2.0's Python 3.13 and library versions, so stock Blender 5.2.0 loads it. Blender itself is never forked or changed.
 Status: open.
 
 ### 8. Wind and secondary motion (optional)
@@ -107,7 +109,9 @@ Status: open.
 3. Which Gaffer version runs in production? It sets the library versions for GafferBicycles.
    Answered by srlegrand in chat (recorded 16/12/2026): Gaffer 1.7.7.0.
 4. Scheduled runs have read access to srlegrand/bicycles but no push access, so work comes back as patches. Add the repo with push access to the scheduled task, or keep applying patches?
+   Answered by srlegrand (recorded 17/12/2026): the scheduled task now has push access to all three repos.
 5. The repo was public on 15/12/2026 and still read without credentials on 16/12/2026, against the plan's "all repos private". Make it private again once the scheduled task can read it?
+   Answered by srlegrand (recorded 17/12/2026): bicycles is public on purpose.
 6. Missing skin and empty groom now stop the render with an error (exit code 2) instead of rendering without fur. Keep that, or render bald with a warning?
    Answered by srlegrand in chat (recorded 16/12/2026): render without fur and log a warning, like stock Cycles. Done in item 5b.
 7. main lacks the 16/12/2026 session's degradation ladder patches (2a2db93d8, c0aa66c2d, 06642d2a8, 1e1001896). Without the fix in them, Embree blocks under 16 MB are never checked against the budget, so `alab_test.sh` case `tiny_cap` renders past a 0.05 GB cap (exit 0, expected 2) on main. Apply them to main, or should a run redo that fix?
