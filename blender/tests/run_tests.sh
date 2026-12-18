@@ -59,7 +59,14 @@ run shading_groups
 run shading_fur_material
 run shading_image_missing
 run shading_image_corrupt
+run shading_curves
 run shading_image_packed
+run shading_image_generated
+run shading_image_packed_corrupt
+run shading_image_temp_missing
+run shading_image_temp_cancel
+run shading_generated_no_ram
+run shading_generated_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run shading_unsupported
 run shading_bad_graph
 run shading_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
