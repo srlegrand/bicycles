@@ -615,6 +615,14 @@ void GeometryManager::device_update_attributes(Device *device,
     for (size_t j = 0; j < object->attributes.size(); j++) {
       const ParamValue &param = object->attributes[j];
 
+      /* Bicycles: a parameter without a name (a default constructed ParamValue from a
+       * host) matched the unnamed standard attribute requests, was given attribute id
+       * 0 (ATTR_STD_NONE) in OSL, and so ended the object's attribute map early: the
+       * kernel then read curve keys at ATTR_STD_NOT_FOUND and crashed. */
+      if (param.name().empty()) {
+        continue;
+      }
+
       /* add attributes that are requested and not already handled by the mesh */
       if (geom_requests.find(param.name()) && !geom->attributes.find(param.name())) {
         attributes.add(param.name());
