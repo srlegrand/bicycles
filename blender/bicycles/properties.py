@@ -8,6 +8,17 @@ import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty,
                        StringProperty)
 
+# Volume settings' choices, as Blender's Cycles.
+VOLUME_SAMPLING = (
+    ('DISTANCE', "Distance", "Use distance sampling, best for dense volumes with lights far away"),
+    ('EQUIANGULAR', "Equiangular", "Use equiangular sampling, best for volumes with low density with light inside "
+                                   "or near the volume"),
+    ('MULTIPLE_IMPORTANCE', "Multiple Importance", "Combine distance and equi-angular sampling for volumes where "
+                                                   "neither method is ideal"))
+VOLUME_INTERPOLATION = (
+    ('LINEAR', "Linear", "Good smoothness and speed"),
+    ('CUBIC', "Cubic", "Smoothed high quality interpolation, but slower"))
+
 
 class BicyclesSceneSettings(bpy.types.PropertyGroup):
     samples: IntProperty(name="Samples", description="Samples per pixel", default=32, min=1, max=1 << 24,
@@ -101,6 +112,27 @@ class BicyclesSceneSettings(bpy.types.PropertyGroup):
         name="Light Threshold", default=0.01, min=0.0, max=1.0,
         description="Probabilistically terminate light samples when the light contribution is below this "
                     "threshold (more noise but faster rendering). Zero disables the test and never ignores lights")
+    # Render > Volumes, as Blender's Cycles (the viewport step rate is left
+    # out: the addon renders final frames only).
+    volume_biased: BoolProperty(
+        name="Biased", default=False,
+        description="Default volume rendering uses null scattering, which is unbiased and has less artifacts, "
+                    "but could be noisier. Biased option uses ray marching, with controls for steps size and max "
+                    "steps")
+    volume_step_rate: FloatProperty(
+        name="Step Rate", default=1.0, min=0.01, max=100.0, soft_min=0.1, soft_max=10.0, precision=2,
+        description="Globally adjust detail for volume rendering, on top of automatically estimated step size. "
+                    "Higher values reduce render time, lower values render with more detail")
+    volume_max_steps: IntProperty(
+        name="Max Steps", default=1024, min=2, max=65536,
+        description="Maximum number of steps through the volume before giving up, to avoid extremely long render "
+                    "times with big objects or small step sizes")
+    use_layer_samples: EnumProperty(
+        name="Layer Samples", default='USE',
+        items=(('USE', "Use", "Per render layer number of samples override scene samples"),
+               ('BOUNDED', "Bounded", "Bound per render layer number of samples by global samples"),
+               ('IGNORE', "Ignore", "Ignore per render layer number of samples")),
+        description="How to use per view layer sample settings")
 
 
 def _poll_skin(self, obj):
@@ -178,6 +210,46 @@ class BicyclesWorldSettings(bpy.types.PropertyGroup):
         description="Generate approximate caustics in shadows of refractive surfaces. Lights, caster and "
                     "receiver objects must have shadow caustics options set to enable this")
     use_shadows: BoolProperty(name="Shadows", default=True, description="Enable shadow casting from the world")
+    volume_sampling: EnumProperty(
+        name="Volume Sampling", default='EQUIANGULAR',
+        items=VOLUME_SAMPLING, description="Sampling method to use for volumes")
+    volume_interpolation: EnumProperty(
+        name="Volume Interpolation", default='LINEAR',
+        items=VOLUME_INTERPOLATION, description="Interpolation method to use for volumes")
+    volume_step_size: FloatProperty(
+        name="Step Size", default=1.0, min=0.0000001, max=100000.0, soft_min=0.1, soft_max=100.0, precision=4,
+        description="Distance between volume shader samples when rendering the volume (lower values give more "
+                    "accurate and detailed results, but also increased render time)")
+
+
+class BicyclesMaterialSettings(bpy.types.PropertyGroup):
+    """A material's settings Blender keeps in Cycles' own material settings,
+    with their names and defaults (Displacement and Transparent Shadows are
+    Blender's own material settings)."""
+    emission_sampling: EnumProperty(
+        name="Emission Sampling", default='AUTO',
+        items=(('NONE', "None", "Do not use this surface as a light for sampling", 0),
+               ('AUTO', "Auto", "Automatically determine if the surface should be treated as a light for sampling, "
+                                "based on estimated emission intensity", 1),
+               ('FRONT', "Front", "Treat only front side of the surface as a light, usually for closed meshes "
+                                  "whose interior is not visible", 2),
+               ('BACK', "Back", "Treat only back side of the surface as a light for sampling", 3),
+               ('FRONT_BACK', "Front and Back", "Treat surface as a light for sampling, emitting from both the "
+                                                "front and back side", 4)),
+        description="Sampling strategy for emissive surfaces")
+    use_bump_map_correction: BoolProperty(
+        name="Bump Map Correction", default=True,
+        description="Apply corrections to solve shadow terminator artifacts caused by bump mapping")
+    volume_sampling: EnumProperty(
+        name="Volume Sampling", default='MULTIPLE_IMPORTANCE',
+        items=VOLUME_SAMPLING, description="Sampling method to use for volumes")
+    volume_interpolation: EnumProperty(
+        name="Volume Interpolation", default='LINEAR',
+        items=VOLUME_INTERPOLATION, description="Interpolation method to use for smoke/fire volumes")
+    volume_step_rate: FloatProperty(
+        name="Step Rate", default=1.0, min=0.001, max=1000.0, soft_min=0.1, soft_max=10.0, precision=4,
+        description="Scale the distance between volume shader samples when rendering the volume (lower values "
+                    "give more accurate and detailed results, but also increased render time)")
 
 
 class BicyclesLightSettings(bpy.types.PropertyGroup):
@@ -218,7 +290,7 @@ class BicyclesObjectSettings(bpy.types.PropertyGroup):
 
 
 classes = [BicyclesSceneSettings, BicyclesFurSettings, BicyclesViewLayerSettings, BicyclesWorldVisibility,
-           BicyclesWorldSettings, BicyclesLightSettings, BicyclesObjectSettings]
+           BicyclesWorldSettings, BicyclesMaterialSettings, BicyclesLightSettings, BicyclesObjectSettings]
 
 
 def register():
@@ -227,6 +299,7 @@ def register():
     bpy.types.ViewLayer.bicycles = PointerProperty(type=BicyclesViewLayerSettings)
     bpy.types.World.bicycles_visibility = PointerProperty(type=BicyclesWorldVisibility)
     bpy.types.World.bicycles = PointerProperty(type=BicyclesWorldSettings)
+    bpy.types.Material.bicycles = PointerProperty(type=BicyclesMaterialSettings)
     bpy.types.Light.bicycles = PointerProperty(type=BicyclesLightSettings)
     bpy.types.Object.bicycles = PointerProperty(type=BicyclesObjectSettings)
 
@@ -234,6 +307,7 @@ def register():
 def unregister():
     del bpy.types.Object.bicycles
     del bpy.types.Light.bicycles
+    del bpy.types.Material.bicycles
     del bpy.types.World.bicycles
     del bpy.types.World.bicycles_visibility
     del bpy.types.ViewLayer.bicycles

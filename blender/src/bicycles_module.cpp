@@ -490,6 +490,56 @@ Shader *make_surface(Scene *scene,
   return shader;
 }
 
+/* One of `names`, or InputError naming the setting and the choices. */
+int get_choice(PyObject *d, const char *key, const vector<string> &names, const int def, const string &owner)
+{
+  PyObject *v = item(d, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  const string s = get_string(d, key, "");
+  for (size_t i = 0; i < names.size(); i++) {
+    if (s == names[i]) {
+      return int(i);
+    }
+  }
+  string choices;
+  for (const string &n : names) {
+    choices += (choices.empty() ? "" : ", ") + n;
+  }
+  throw InputError{owner + ": '" + key + "' must be one of " + choices + ", not '" + s + "'"};
+}
+
+/* A material's or the world's Settings, as Blender's Cycles reads them:
+ * Emission Sampling, Transparent Shadows and Bump Map Correction (materials
+ * only), and the volume's Sampling, Interpolation and Step Rate (Step Size for
+ * the world). Settings left out keep Cycles' defaults. */
+void set_shader_settings(Shader *shader, PyObject *d, const string &owner, const bool world)
+{
+  if (d == nullptr || d == Py_None) {
+    return;
+  }
+  if (!PyDict_Check(d)) {
+    throw InputError{owner + ": the settings must be a dict"};
+  }
+  if (!world) {
+    /* In the order of Cycles' EmissionSampling. */
+    shader->set_emission_sampling_method(EmissionSampling(
+        get_choice(d, "emission_sampling", {"NONE", "AUTO", "FRONT", "BACK", "FRONT_BACK"},
+                   EMISSION_SAMPLING_AUTO, owner)));
+    shader->set_use_transparent_shadow(get_bool(d, "use_transparent_shadow", true));
+    shader->set_use_bump_map_correction(get_bool(d, "use_bump_map_correction", true));
+  }
+  shader->set_volume_sampling_method(VolumeSampling(
+      get_choice(d, "volume_sampling", {"DISTANCE", "EQUIANGULAR", "MULTIPLE_IMPORTANCE"},
+                 world ? VOLUME_SAMPLING_EQUIANGULAR : VOLUME_SAMPLING_MULTIPLE_IMPORTANCE, owner)));
+  shader->set_volume_interpolation_method(
+      get_choice(d, "volume_interpolation", {"LINEAR", "CUBIC"}, VOLUME_INTERPOLATION_LINEAR, owner));
+  /* Blender's limits: a material's Step Rate, the world's Step Size. */
+  shader->set_volume_step_rate(world ? get_float_in(d, "volume_step_rate", 1.0f, 1e-7f, 1e5f) :
+                                       get_float_in(d, "volume_step_rate", 1.0f, 1e-3f, 1e3f));
+}
+
 /* Shader graphs from Blender node trees (see blender/bicycles/shading.py for
  * the dict). Socket identifiers are matched to Cycles socket names as
  * Blender's own Cycles matches them. Anything that does not fit (unknown node
@@ -1349,6 +1399,11 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   if (item(desc, "ao_distance")) {
     scene->integrator->set_ao_distance(max(get_float(desc, "ao_distance", 10.0f), 1e-4f));
   }
+  /* Render > Volumes, with Blender's limits: Biased is ray marching, with its
+   * Step Rate and Max Steps. */
+  scene->integrator->set_volume_ray_marching(get_bool(desc, "volume_ray_marching", false));
+  scene->integrator->set_volume_step_rate(get_float_in(desc, "volume_step_rate", 1.0f, 0.01f, 100.0f));
+  scene->integrator->set_volume_max_steps(int(get_int(desc, "volume_max_steps", 1024, 2, 65536)));
 
   /* Light Paths, as Blender's Cycles reads them, with its defaults (a bare
    * Cycles scene has 7 bounces of every kind, no glossy filter and no light
@@ -1482,6 +1537,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       graph->connect(bg->output("Background"), graph->output()->input("Surface"));
     }
     scene->default_background->set_graph(std::move(graph));
+    /* The world's volume Sampling, Interpolation and Step Size. */
+    set_shader_settings(scene->default_background, world, "the world", true);
     scene->default_background->tag_update(scene);
     /* The world as a light, as Blender's Cycles makes it for any world unless
      * its Sampling Method is None: importance sampled through a map of
@@ -1671,6 +1728,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
               vector<string> warnings;
               shared = make_graph_shader(scene, g, mat_name, warnings);
               shared->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
+              set_shader_settings(shared, mat, "material " + mat_name, false);
               for (const string &w : warnings) {
                 LOG_WARNING << w;
               }
@@ -1685,6 +1743,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
                                       get_float(mat, "metallic", 0.0f),
                                       false);
           flat->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
+          set_shader_settings(flat, mat, "material " + get_string(mat, "name", name), false);
           shaders.push_back_slow(flat);
         }
       }
@@ -1793,6 +1852,17 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       if (item(d, "shadow_catcher")) {
         fur->set_shadow_catcher(get_bool(d, "shadow_catcher", false) ? 1 : 0);
       }
+      /* The Fur object's AO Distance (0 uses the world's) and shadow
+       * caustics; without them the fur takes its skin's. */
+      if (item(d, "ao_distance")) {
+        fur->set_ao_distance(get_float_in(d, "ao_distance", 0.0f, 0.0f, FLT_MAX));
+      }
+      if (item(d, "is_caustics_caster")) {
+        fur->set_caustics_caster(get_bool(d, "is_caustics_caster", false) ? 1 : 0);
+      }
+      if (item(d, "is_caustics_receiver")) {
+        fur->set_caustics_receiver(get_bool(d, "is_caustics_receiver", false) ? 1 : 0);
+      }
       fur->set_filepath(ustring(filepath));
       Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;
       fur->set_skin_object(skin_object);
@@ -1845,6 +1915,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         /* Named after the material, as Cryptomatte Material lists it. */
         fur->set_shader(make_graph_shader(scene, g, get_string(d, "material_name", name), warnings));
         fur->get_shader()->set_pass_id(int(get_int(d, "material_pass_index", 0, 0, INT_MAX)));
+        set_shader_settings(fur->get_shader(), item(d, "material_settings"), "fur " + name + "'s material", false);
         for (const string &w : warnings) {
           LOG_WARNING << w;
         }

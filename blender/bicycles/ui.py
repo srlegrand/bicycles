@@ -36,6 +36,10 @@ class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
         layout.prop(s, "samples")
         layout.prop(s, "seed")
         layout.prop(s, "threads")
+        # As Blender's Cycles: shown once a view layer overrides the samples.
+        if any(vl.samples > 0 for vl in context.scene.view_layers):
+            layout.separator()
+            layout.row().prop(s, "use_layer_samples")
 
 
 class RENDER_PT_bicycles_sampling_lights(BicyclesPanel, bpy.types.Panel):
@@ -139,6 +143,24 @@ class RENDER_PT_bicycles_light_paths_fast_gi(BicyclesPanel, bpy.types.Panel):
             col = layout.column(align=True)
             col.prop(world.light_settings, "ao_factor", text="AO Factor")
             col.prop(world.light_settings, "distance", text="AO Distance")
+
+
+class RENDER_PT_bicycles_volumes(BicyclesPanel, bpy.types.Panel):
+    """Render > Volumes, as Blender's Cycles shows it."""
+    bl_label = "Volumes"
+    bl_context = "render"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        col = layout.column(align=True)
+        col.prop(s, "volume_biased", text="Biased")
+        if s.volume_biased:
+            col.prop(s, "volume_step_rate", text="Step Rate Render")
+            layout.prop(s, "volume_max_steps", text="Max Steps")
 
 
 class RENDER_PT_bicycles_memory(BicyclesPanel, bpy.types.Panel):
@@ -273,6 +295,28 @@ class WORLD_PT_bicycles_settings(BicyclesPanel, bpy.types.Panel):
         sub.prop(w, "max_bounces")
         sub.prop(w, "is_caustics_light", text="Shadow Caustics")
         sub.prop(w, "use_shadows", text="Cast Shadow")
+
+
+class WORLD_PT_bicycles_settings_volume(BicyclesPanel, bpy.types.Panel):
+    """The world's Settings > Volume, as Blender's Cycles shows them."""
+    bl_label = "Volume"
+    bl_context = "world"
+    bl_parent_id = "WORLD_PT_bicycles_settings"
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.world is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        w = context.world.bicycles
+        col = layout.column()
+        col.prop(w, "volume_sampling", text="Sampling")
+        col.prop(w, "volume_interpolation", text="Interpolation")
+        if context.scene.bicycles.volume_biased:
+            col.prop(w, "volume_step_size")
 
 
 class DATA_PT_bicycles_light(BicyclesPanel, bpy.types.Panel):
@@ -458,6 +502,32 @@ class OBJECT_PT_bicycles_fur(BicyclesPanel, bpy.types.Panel):
         layout.prop(fur, "chunk")
 
 
+class OBJECT_PT_bicycles_fur_shading(BicyclesPanel, bpy.types.Panel):
+    """A Fur object's AO Distance and shadow caustics, as Object > Shading
+    shows them for a Curves object (Blender shows no Shading panel for an
+    Empty)."""
+    bl_label = "Shading"
+    bl_context = "object"
+    bl_parent_id = "OBJECT_PT_bicycles_fur"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.object is not None and _is_fur(context.object)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        own = context.object.bicycles
+        col = layout.column()
+        col.active = context.scene.bicycles.use_fast_gi
+        col.prop(own, "ao_distance")
+        col = layout.column()
+        col.prop(own, "is_caustics_caster")
+        col.prop(own, "is_caustics_receiver")
+
+
 class VIEWLAYER_PT_bicycles_passes_data(BicyclesPanel, bpy.types.Panel):
     bl_label = "Data"
     bl_context = "view_layer"
@@ -592,6 +662,50 @@ class MATERIAL_PT_bicycles_settings(BicyclesPanel, bpy.types.Panel):
         layout.prop(context.material, "pass_index")
 
 
+class MATERIAL_PT_bicycles_settings_surface(BicyclesPanel, bpy.types.Panel):
+    """A material's Settings > Surface, as Blender's Cycles shows them."""
+    bl_label = "Surface"
+    bl_context = "material"
+    bl_parent_id = "MATERIAL_PT_bicycles_settings"
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.material is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        mat = context.material
+        col = layout.column()
+        col.prop(mat, "displacement_method", text="Displacement")
+        col.prop(mat.bicycles, "emission_sampling")
+        col.prop(mat, "use_transparent_shadow")
+        col.prop(mat.bicycles, "use_bump_map_correction")
+
+
+class MATERIAL_PT_bicycles_settings_volume(BicyclesPanel, bpy.types.Panel):
+    """A material's Settings > Volume, as Blender's Cycles shows them."""
+    bl_label = "Volume"
+    bl_context = "material"
+    bl_parent_id = "MATERIAL_PT_bicycles_settings"
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.material is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        own = context.material.bicycles
+        col = layout.column()
+        col.prop(own, "volume_sampling", text="Sampling")
+        col.prop(own, "volume_interpolation", text="Interpolation")
+        if context.scene.bicycles.volume_biased:
+            col.prop(own, "volume_step_rate")
+
+
 class OBJECT_OT_bicycles_fur_add(bpy.types.Operator):
     """Add a Bicycles Fur object, bound to the active mesh"""
     bl_idname = "object.bicycles_fur_add"
@@ -643,7 +757,10 @@ def register():
         # Object > Shading > Shadow Terminator (Geometry and Shading Offset),
         # as for Cycles.
         terminator_panel = name == "OBJECT_PT_shadow_terminator"
-        if 'BLENDER_RENDER' in engines or shading_panel or passes_panel or terminator_panel:
+        # View Layer > Override (Material Override, World Override, Samples),
+        # as for Cycles.
+        override_panel = name == "VIEWLAYER_PT_override"
+        if 'BLENDER_RENDER' in engines or shading_panel or passes_panel or terminator_panel or override_panel:
             engines.add(ENGINE)
             _shared_panels.append(panel)
     bpy.types.VIEW3D_MT_add.append(menu_add)
@@ -663,15 +780,18 @@ def unregister():
 classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_sampling_lights, RENDER_PT_bicycles_light_paths,
            RENDER_PT_bicycles_light_paths_max_bounces, RENDER_PT_bicycles_light_paths_clamping,
            RENDER_PT_bicycles_light_paths_caustics, RENDER_PT_bicycles_light_paths_fast_gi,
-           RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
-           RENDER_PT_bicycles_film, WORLD_PT_bicycles_settings, WORLD_PT_bicycles_ray_visibility,
+           RENDER_PT_bicycles_volumes, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
+           RENDER_PT_bicycles_film, WORLD_PT_bicycles_settings, WORLD_PT_bicycles_settings_volume,
+           WORLD_PT_bicycles_ray_visibility,
            DATA_PT_bicycles_light, DATA_PT_bicycles_light_settings, VIEWLAYER_PT_bicycles_filter,
-           OBJECT_PT_bicycles_fur, OBJECT_PT_bicycles_lightgroup, WORLD_PT_bicycles_lightgroup,
+           OBJECT_PT_bicycles_fur, OBJECT_PT_bicycles_fur_shading, OBJECT_PT_bicycles_lightgroup,
+           WORLD_PT_bicycles_lightgroup,
            OBJECT_OT_bicycles_fur_add]
 
 # Registered after Blender's own Passes panel has Bicycles among its engines.
 child_classes = [VIEWLAYER_PT_bicycles_passes_data, VIEWLAYER_PT_bicycles_passes_light,
                  VIEWLAYER_PT_bicycles_passes_crypto, VIEWLAYER_PT_bicycles_passes_aov,
                  VIEWLAYER_PT_bicycles_passes_lightgroups, MATERIAL_PT_bicycles_settings,
+                 MATERIAL_PT_bicycles_settings_surface, MATERIAL_PT_bicycles_settings_volume,
                  OBJECT_PT_bicycles_visibility_mask, OBJECT_PT_bicycles_visibility_rays,
                  OBJECT_PT_bicycles_shading_gi, OBJECT_PT_bicycles_shading_caustics]

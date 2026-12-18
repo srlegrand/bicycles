@@ -133,6 +133,20 @@ def evaluated_positions(obj_eval):
         obj_eval.to_mesh_clear()
 
 
+def material_settings(mat):
+    """Material > Settings, as Blender's Cycles reads them: Emission
+    Sampling, Transparent Shadows, Bump Map Correction and the volume's
+    Sampling, Interpolation and Step Rate."""
+    own = getattr(mat, "bicycles", None)
+    d = {"use_transparent_shadow": bool(getattr(mat, "use_transparent_shadow", True))}
+    if own is not None:
+        d.update({"emission_sampling": own.emission_sampling,
+                  "use_bump_map_correction": bool(own.use_bump_map_correction),
+                  "volume_sampling": own.volume_sampling, "volume_interpolation": own.volume_interpolation,
+                  "volume_step_rate": float(own.volume_step_rate)})
+    return d
+
+
 def material_description(mat):
     if mat is None:
         # As Blender's Cycles: a mesh without a material renders with the
@@ -155,8 +169,10 @@ def material_description(mat):
                 if m is not None and not m.is_linked:
                     metallic = float(m.default_value)
                 break
-    return {"name": mat.name, "color": color, "roughness": roughness, "metallic": metallic,
-            "pass_index": int(mat.pass_index)}
+    d = {"name": mat.name, "color": color, "roughness": roughness, "metallic": metallic,
+         "pass_index": int(mat.pass_index)}
+    d.update(material_settings(mat))
+    return d
 
 
 def material_with_graph(mat, warnings, cache):
@@ -172,8 +188,14 @@ def material_with_graph(mat, warnings, cache):
     return cache[key]
 
 
-def world_description(scene):
-    world = scene.world
+def render_world(scene, view_layer):
+    """The world the view layer renders with, as Blender's Cycles: View Layer
+    > Override > World Override, or the scene's world."""
+    override = getattr(view_layer, "world_override", None) if view_layer is not None else None
+    return override if override is not None else scene.world
+
+
+def world_description(world):
     if world is None:
         return {"color": (0.0, 0.0, 0.0), "strength": 0.0}
     color, strength = tuple(world.color[:3]), 1.0
@@ -191,25 +213,40 @@ def world_description(scene):
     return {"color": color, "strength": strength}
 
 
-def world_with_graph(scene, warnings):
-    d = world_description(scene)
-    v = getattr(scene.world, "bicycles_visibility", None) if scene.world is not None else None
+def world_with_graph(world, warnings):
+    d = world_description(world)
+    v = getattr(world, "bicycles_visibility", None) if world is not None else None
     if v is not None:
         # Ray Visibility; shadow rays never see the world.
         d["visibility"] = [bool(v.camera), bool(v.diffuse), bool(v.glossy), bool(v.transmission), True,
                            bool(v.scatter)]
-    d["lightgroup"] = (getattr(scene.world, "lightgroup", "") or "") if scene.world is not None else ""
-    own = getattr(scene.world, "bicycles", None) if scene.world is not None else None
+    d["lightgroup"] = (getattr(world, "lightgroup", "") or "") if world is not None else ""
+    own = getattr(world, "bicycles", None) if world is not None else None
     if own is not None:
         # The world's Settings, as Blender keeps them in Cycles' own world
-        # settings: the world as a light, its sampling, bounces and shadows.
+        # settings: the world as a light, its sampling, bounces and shadows,
+        # and its volume's Sampling, Interpolation and Step Size.
         d.update({"sampling_method": own.sampling_method, "map_resolution": int(own.sample_map_resolution),
                   "max_bounces": int(own.max_bounces), "is_caustics_light": bool(own.is_caustics_light),
-                  "use_shadows": bool(own.use_shadows)})
-    g = shading.world_graph(scene.world, warnings) if scene.world is not None else None
+                  "use_shadows": bool(own.use_shadows), "volume_sampling": own.volume_sampling,
+                  "volume_interpolation": own.volume_interpolation,
+                  "volume_step_rate": float(own.volume_step_size)})
+    g = shading.world_graph(world, warnings) if world is not None else None
     if g is not None:
         d["graph"] = g
     return d
+
+
+def layer_samples(settings, view_layer):
+    """Samples per pixel, as Blender's Cycles: the view layer's Samples
+    (View Layer > Override) when not 0, used as they are (Use), at most the
+    scene's (Bounded), or not at all (Ignore, Sampling > Advanced)."""
+    samples = int(settings.samples)
+    own = int(getattr(view_layer, "samples", 0)) if view_layer is not None else 0
+    mode = settings.use_layer_samples
+    if own > 0 and mode != 'IGNORE' and (mode == 'USE' or own < samples):
+        return own
+    return samples
 
 
 def camera_viewplane(cam, width, height):
@@ -370,6 +407,7 @@ def scene_description(engine, depsgraph, module):
     render."""
     scene = depsgraph.scene
     settings = scene.bicycles
+    world = render_world(scene, depsgraph.view_layer)
     r = scene.render
     width = max(1, int(r.resolution_x * r.resolution_percentage / 100))
     height = max(1, int(r.resolution_y * r.resolution_percentage / 100))
@@ -417,7 +455,7 @@ def scene_description(engine, depsgraph, module):
         "width": width, "height": height, "border": render_border(r, width, height),
         "tile_size": settings.tile_size if settings.use_auto_tile else 0, "temp_dir": bpy.app.tempdir,
         "headless": bool(bpy.app.background),
-        "samples": settings.samples, "threads": settings.threads,
+        "samples": layer_samples(settings, view_layer), "threads": settings.threads,
         "use_adaptive_sampling": settings.use_adaptive_sampling, "adaptive_threshold": settings.adaptive_threshold,
         "seed": settings.seed, "clamp_indirect": settings.clamp_indirect,
         # Light Paths, as Blender's Cycles reads them.
@@ -430,8 +468,12 @@ def scene_description(engine, depsgraph, module):
         "caustics_reflective": settings.caustics_reflective, "caustics_refractive": settings.caustics_refractive,
         "use_light_tree": settings.use_light_tree, "light_sampling_threshold": settings.light_sampling_threshold,
         # Fast GI Approximation needs a world, as in Blender's Cycles.
-        "fast_gi": settings.fast_gi_method if settings.use_fast_gi and scene.world is not None else "",
+        "fast_gi": settings.fast_gi_method if settings.use_fast_gi and world is not None else "",
         "ao_bounces": settings.ao_bounces_render,
+        # Render > Volumes: Biased is ray marching, with its step rate and
+        # most steps.
+        "volume_ray_marching": bool(settings.volume_biased), "volume_step_rate": float(settings.volume_step_rate),
+        "volume_max_steps": int(settings.volume_max_steps),
         # The view layer's Filter > Environment.
         "use_sky": bool(view_layer.use_sky),
         "film_transparent": bool(r.film_transparent),
@@ -458,13 +500,13 @@ def scene_description(engine, depsgraph, module):
         "cryptomatte": {"types": [kind for kind, _ in passes.cryptomatte(depsgraph.view_layer)],
                         "layers": passes.cryptomatte_layers(depsgraph.view_layer)},
     }
-    if scene.world is not None:
-        mist = scene.world.mist_settings
+    if world is not None:
+        mist = world.mist_settings
         desc["mist"] = {"start": float(mist.start), "depth": float(mist.depth),
                         "falloff": passes.MIST_FALLOFF.get(mist.falloff, 2.0)}
         # Reach of the Ambient Occlusion pass, as Blender's Cycles reads it.
-        desc["ao_distance"] = float(scene.world.light_settings.distance)
-        desc["ao_factor"] = float(scene.world.light_settings.ao_factor)
+        desc["ao_distance"] = float(world.light_settings.distance)
+        desc["ao_factor"] = float(world.light_settings.ao_factor)
 
     mesh_index = {}
     warnings = []
@@ -474,7 +516,10 @@ def scene_description(engine, depsgraph, module):
              if getattr(ob, "bicycles_fur", None) is not None and ob.bicycles_fur.enabled
              and ob.bicycles_fur.skin is not None}
     materials_cache = {}
-    desc["world"] = world_with_graph(scene, warnings)
+    desc["world"] = world_with_graph(world, warnings)
+    # View Layer > Override > Material Override: every material slot of every
+    # mesh and Fur object renders with it, as in Blender's Cycles.
+    material_override = getattr(view_layer, "material_override", None)
     for inst in depsgraph.object_instances:
         ob = inst.object
         key = instance_key(inst)
@@ -499,8 +544,9 @@ def scene_description(engine, depsgraph, module):
         if not any(object_masks["visibility"]) and (inst.is_instance or ob.original.name not in skins):
             # As Blender's Cycles: an object no ray sees is left out.
             continue
-        materials = [material_with_graph(slot.material, warnings, materials_cache) for slot in ob.material_slots] \
-            or [material_with_graph(None, warnings, materials_cache)]
+        materials = [material_with_graph(material_override or slot.material, warnings, materials_cache)
+                     for slot in ob.material_slots] \
+            or [material_with_graph(material_override, warnings, materials_cache)]
         data = mesh_data(ob)
         if data is None:
             continue
@@ -546,14 +592,21 @@ def scene_description(engine, depsgraph, module):
              "pass_index": int(ob.pass_index),
              # The Fur object's light group; empty takes the skin's.
              "lightgroup": ob.lightgroup or ""}
-        # The Fur object's own Visibility settings, as a Curves object's.
+        # The Fur object's own Visibility settings, as a Curves object's, and
+        # its AO Distance and shadow caustics (Object > Shading).
         d.update(masks(ob, ob, view_layer))
-        if fur.material is not None:
-            d["material_pass_index"] = int(fur.material.pass_index)
-            d["material_name"] = fur.material.name
-            g = shading.material_graph(fur.material, warnings)
+        own = getattr(ob, "bicycles", None)
+        if own is not None:
+            d.update({"ao_distance": float(own.ao_distance), "is_caustics_caster": bool(own.is_caustics_caster),
+                      "is_caustics_receiver": bool(own.is_caustics_receiver)})
+        fur_material = material_override or fur.material
+        if fur_material is not None:
+            d["material_pass_index"] = int(fur_material.pass_index)
+            d["material_name"] = fur_material.name
+            g = shading.material_graph(fur_material, warnings)
             if g is not None:
                 d["graph"] = g
+                d["material_settings"] = material_settings(fur_material)
         if not path:
             raise SyncError("Fur object %s has no groom file" % ob.name)
         if not os.path.isfile(path):
