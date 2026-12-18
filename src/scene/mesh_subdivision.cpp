@@ -18,6 +18,15 @@ CCL_NAMESPACE_BEGIN
 
 void Mesh::tessellate(SubdParams &params)
 {
+  /* Bicycles: a mesh tessellated before and not cleared since (a scene update
+   * that runs again after a BVH build ran out of memory, as the degradation
+   * ladder does) still holds the triangles and vertices of that tessellation.
+   * Go back to the cage's vertices first: resetting only the count of added
+   * vertices made the tessellated vertices count as cage vertices, read past
+   * the end of the cage's attributes and crashed. */
+  if (num_subd_added_verts > 0 && size_t(num_subd_added_verts) <= num_verts()) {
+    resize_mesh(int(get_num_subd_base_verts()), 0);
+  }
   /* reset the number of subdivision vertices, in case the Mesh was not cleared
    * between calls or data updates */
   num_subd_added_verts = 0;
