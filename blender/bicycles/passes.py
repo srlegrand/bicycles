@@ -38,6 +38,88 @@ PASSES = (
 MIST_FALLOFF = {'QUADRATIC': 2.0, 'LINEAR': 1.0, 'INVERSE_QUADRATIC': 0.5}
 
 
+# Cryptomatte, as Blender's Cycles: view layer switch, the Cycles type the
+# module renders, and the prefix of its passes ("CryptoObject00" and on) and of
+# the layer named in the image metadata.
+CRYPTOMATTE = (
+    ("use_pass_cryptomatte_object", "object", "CryptoObject"),
+    ("use_pass_cryptomatte_material", "material", "CryptoMaterial"),
+    ("use_pass_cryptomatte_asset", "asset", "CryptoAsset"),
+)
+
+
+def cryptomatte_layers(view_layer):
+    """RGBA passes per Cryptomatte type: Blender's Levels (ID and weight pairs)
+    as Blender's Cycles turns them into passes, two pairs per pass, 8 at most."""
+    levels = int(getattr(view_layer, "pass_cryptomatte_depth", 6))
+    return (min(16, max(levels, 0)) + 1) // 2
+
+
+def cryptomatte(view_layer):
+    """The Cryptomatte types the view layer asks for, as (type, prefix)."""
+    for prop, kind, prefix in CRYPTOMATTE:
+        if getattr(view_layer, prop, False):
+            yield kind, prefix
+
+
+def cryptomatte_passes(view_layer):
+    """Blender pass names of the Cryptomatte passes, with their type."""
+    layers = cryptomatte_layers(view_layer)
+    for kind, prefix in cryptomatte(view_layer):
+        for i in range(layers):
+            yield "%s%02d" % (prefix, i), kind
+
+
+def murmur3_32(data, seed=0):
+    """MurmurHash3 x86 32-bit, as Cycles' util_murmur_hash3."""
+    data = bytes(data)
+    c1, c2 = 0xcc9e2d51, 0x1b873593
+    h = seed & 0xffffffff
+    n = len(data) // 4
+    for i in range(n):
+        k = int.from_bytes(data[4 * i:4 * i + 4], "little")
+        k = (k * c1) & 0xffffffff
+        k = ((k << 15) | (k >> 17)) & 0xffffffff
+        k = (k * c2) & 0xffffffff
+        h ^= k
+        h = ((h << 13) | (h >> 19)) & 0xffffffff
+        h = (h * 5 + 0xe6546b64) & 0xffffffff
+    tail = data[4 * n:]
+    k = 0
+    if len(tail) >= 3:
+        k ^= tail[2] << 16
+    if len(tail) >= 2:
+        k ^= tail[1] << 8
+    if len(tail) >= 1:
+        k ^= tail[0]
+        k = (k * c1) & 0xffffffff
+        k = ((k << 15) | (k >> 17)) & 0xffffffff
+        k = (k * c2) & 0xffffffff
+        h ^= k
+    h ^= len(data)
+    h ^= h >> 16
+    h = (h * 0x85ebca6b) & 0xffffffff
+    h ^= h >> 13
+    h = (h * 0xc2b2ae35) & 0xffffffff
+    h ^= h >> 16
+    return h
+
+
+def cryptomatte_metadata(view_layer_name, view_layer, manifests):
+    """The Cryptomatte layers' metadata, as Blender's Cycles writes it:
+    cryptomatte/<7 hex digits of the layer name's hash>/name, hash, conversion
+    and manifest."""
+    fields = {}
+    for kind, prefix in cryptomatte(view_layer):
+        name = "%s.%s" % (view_layer_name, prefix)
+        key = "cryptomatte/%s/" % ("%08x" % murmur3_32(name.encode("utf-8")))[:7]
+        fields[key + "name"] = name
+        fields[key + "hash"] = "MurmurHash3_32"
+        fields[key + "conversion"] = "uint32_to_float32"
+        fields[key + "manifest"] = manifests.get(kind, "{}")
+    return fields
+
+
 def enabled(view_layer):
     """The passes besides Combined that the view layer asks for."""
     own = getattr(view_layer, "bicycles", None)
@@ -51,6 +133,8 @@ def register_passes(engine, scene, view_layer):
     engine.register_pass(scene, view_layer, "Combined", 4, "RGBA", 'COLOR')
     for name, chans, kind, _ in enabled(view_layer):
         engine.register_pass(scene, view_layer, name, len(chans), chans, kind)
+    for name, _ in cryptomatte_passes(view_layer):
+        engine.register_pass(scene, view_layer, name, 4, "RGBA", 'COLOR')
 
 
 def unsupported(view_layer):
@@ -58,11 +142,6 @@ def unsupported(view_layer):
     names = []
     if getattr(view_layer, "use_pass_shadow", False):
         names.append("Shadow")
-    for prop, name in (("use_pass_cryptomatte_object", "Cryptomatte Object"),
-                       ("use_pass_cryptomatte_material", "Cryptomatte Material"),
-                       ("use_pass_cryptomatte_asset", "Cryptomatte Asset")):
-        if getattr(view_layer, prop, False):
-            names.append(name)
     if len(getattr(view_layer, "aovs", ())):
         names.append("Shader AOVs")
     if len(getattr(view_layer, "lightgroups", ())):

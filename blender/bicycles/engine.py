@@ -145,6 +145,8 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
                      "memory": res["memory"]})
         fields = passes.metadata(view_layer.name, res, getattr(module, "version", "Bicycles"),
                                  [f["name"] for f in desc.get("furs", [])])
+        if res.get("cryptomatte"):
+            fields.update(passes.cryptomatte_metadata(view_layer.name, view_layer, res["cryptomatte"]))
         LAST["metadata"] = fields
         for line in res["log"]:
             LAST["log"].append(line)

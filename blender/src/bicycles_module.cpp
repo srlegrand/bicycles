@@ -1044,6 +1044,81 @@ vector<PassRequest> get_passes(PyObject *desc)
   return passes;
 }
 
+/* desc["cryptomatte"]: {"types": a list of "object", "material" and "asset",
+ * "layers": RGBA passes per type, 1 to 8}, as Blender's Cycles renders its view
+ * layer's Cryptomatte: passes "CryptoObject00" and on, two ID and weight pairs
+ * per pass. */
+struct CryptomatteRequest {
+  CryptomatteType types = CRYPT_NONE;
+  int layers = 0;
+  /* Pass name, Cycles pass name, type name, in the order asked for. */
+  vector<std::pair<string, string>> passes;
+  vector<string> kinds;
+};
+
+CryptomatteRequest get_cryptomatte(PyObject *desc, const vector<PassRequest> &others)
+{
+  CryptomatteRequest r;
+  PyObject *c = item(desc, "cryptomatte");
+  if (c == nullptr || c == Py_None) {
+    return r;
+  }
+  if (!PyDict_Check(c)) {
+    throw InputError{"'cryptomatte' must be a dict"};
+  }
+  PyObject *types = item(c, "types");
+  if (types == nullptr || types == Py_None) {
+    return r;
+  }
+  if (!PyList_Check(types)) {
+    throw InputError{"'cryptomatte' 'types' must be a list"};
+  }
+  if (PyList_Size(types) == 0) {
+    return r;
+  }
+  r.layers = int(get_int(c, "layers", 3, 1, 8));
+  for (Py_ssize_t i = 0; i < PyList_Size(types); i++) {
+    PyObject *t = PyList_GetItem(types, i);
+    const char *type = PyUnicode_Check(t) ? PyUnicode_AsUTF8(t) : nullptr;
+    if (type == nullptr) {
+      PyErr_Clear();
+      throw InputError{"each Cryptomatte type must be text"};
+    }
+    CryptomatteType bit = CRYPT_NONE;
+    const char *prefix = nullptr;
+    if (strcmp(type, "object") == 0) {
+      bit = CRYPT_OBJECT;
+      prefix = "CryptoObject";
+    }
+    else if (strcmp(type, "material") == 0) {
+      bit = CRYPT_MATERIAL;
+      prefix = "CryptoMaterial";
+    }
+    else if (strcmp(type, "asset") == 0) {
+      bit = CRYPT_ASSET;
+      prefix = "CryptoAsset";
+    }
+    else {
+      throw InputError{string("unknown Cryptomatte type '") + type + "'"};
+    }
+    if (r.types & bit) {
+      throw InputError{string("Cryptomatte type '") + type + "' is listed twice"};
+    }
+    r.types = CryptomatteType(r.types | bit);
+    r.kinds.emplace_back(type);
+    for (int l = 0; l < r.layers; l++) {
+      const string name = string_printf("%s%02d", prefix, l);
+      for (const PassRequest &o : others) {
+        if (o.name == name) {
+          throw InputError{"pass '" + name + "' is listed twice"};
+        }
+      }
+      r.passes.emplace_back(name, type);
+    }
+  }
+  return r;
+}
+
 struct RenderOutput {
   vector<float> pixels;
   int width = 0;
@@ -1060,6 +1135,8 @@ struct RenderOutput {
   vector<std::pair<size_t, size_t>> fur_counts;
   /* Pass name, channels, pixels (rows bottom to top). */
   vector<std::tuple<string, int, vector<float>>> passes;
+  /* Cryptomatte type and its manifest (names and their hashes, JSON). */
+  vector<std::pair<string, string>> cryptomatte_manifests;
 };
 
 int time_to_attr_step(const int step, const int num_steps)
@@ -1080,6 +1157,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   const int seed = int(get_int(desc, "seed", 0, 0, 0x7fffffff));
   const bool motion_blur = get_bool(desc, "motion_blur", false);
   const vector<PassRequest> passes = get_passes(desc);
+  const CryptomatteRequest cryptomatte = get_cryptomatte(desc, passes);
   /* The Vector pass without motion blur, as Blender's Cycles renders it: the
    * scene at the frames before and after (3 steps) gives the motion. */
   const bool motion_pass = !motion_blur &&
@@ -1152,6 +1230,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   capture->progressive = update != nullptr && update != Py_None;
   for (const PassRequest &p : passes) {
     capture->extra.push_back({p.name, p.channels, {}});
+  }
+  for (const auto &[name, type] : cryptomatte.passes) {
+    capture->extra.push_back({name, 4, {}});
   }
   session->set_output_driver(unique_ptr<OutputDriver>(capture));
   /* Tiled renders end with every tile in one file, read back once the render
@@ -1244,6 +1325,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       light->set_used_shaders(used_shaders);
       Object *object = scene->create_node<Object>();
       object->name = ustring("background_light");
+      /* As Blender's Cycles lists the world in Cryptomatte Asset. */
+      object->set_asset_name(ustring("World"));
       object->set_geometry(light);
     }
     else {
@@ -1315,6 +1398,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       light->set_used_shaders(shaders);
       Object *object = scene->create_node<Object>();
       object->name = ustring(get_string(l, "name", "light"));
+      object->set_asset_name(ustring(get_string(l, "asset_name", object->name.string())));
       object->set_geometry(light);
       object->set_tfm(m[m.size() / 2]);
     }
@@ -1452,7 +1536,10 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       }
 
       Object *object = scene->create_node<Object>();
-      object->name = mesh->name;
+      /* Cryptomatte Object and Asset names, as Blender's Cycles: the object's
+       * name (instances share it) and its topmost parent's. */
+      object->name = ustring(get_string(d, "object_name", name));
+      object->set_asset_name(ustring(get_string(d, "asset_name", object->name.string())));
       object->set_geometry(mesh);
       object->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
       object->set_tfm(m[m.size() / 2]);
@@ -1536,7 +1623,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         /* The fur's material: its node tree reads the groom's strand_color
          * through an Attribute node, as any curve attribute. */
         vector<string> warnings;
-        fur->set_shader(make_graph_shader(scene, g, name, warnings));
+        /* Named after the material, as Cryptomatte Material lists it. */
+        fur->set_shader(make_graph_shader(scene, g, get_string(d, "material_name", name), warnings));
         fur->get_shader()->set_pass_id(int(get_int(d, "material_pass_index", 0, 0, INT_MAX)));
         for (const string &w : warnings) {
           LOG_WARNING << w;
@@ -1564,6 +1652,14 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     Pass *extra = scene->create_node<Pass>();
     extra->set_name(ustring(p.name));
     extra->set_type(p.type);
+  }
+  /* Cryptomatte: two ID and weight pairs per RGBA pass, as Blender's Cycles. */
+  scene->film->set_cryptomatte_passes(cryptomatte.types);
+  scene->film->set_cryptomatte_depth(cryptomatte.layers);
+  for (const auto &[name, type] : cryptomatte.passes) {
+    Pass *crypto = scene->create_node<Pass>();
+    crypto->set_name(ustring(name));
+    crypto->set_type(PASS_CRYPTOMATTE);
   }
 
   BufferParams buffer_params;
@@ -1692,6 +1788,17 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   out.memory_peak = session->stats.mem_peak;
   out.spilled_peak = MemoryGovernor::instance().spilled_peak();
   out.degradation = session->scene->degradation();
+  /* The manifests list every object, asset and shader of the scene, fur
+   * chunks under their fur's name, as Blender's Cycles writes them. */
+  if (out.error.empty() && capture->written) {
+    for (const string &kind : cryptomatte.kinds) {
+      Scene *s = session->scene.get();
+      const string manifest = kind == "object" ? s->object_manager->get_cryptomatte_objects(s) :
+                              kind == "asset"  ? s->object_manager->get_cryptomatte_assets(s) :
+                                                 s->shader_manager->get_cryptomatte_materials(s);
+      out.cryptomatte_manifests.emplace_back(kind, manifest);
+    }
+  }
   session.reset();
   PyEval_RestoreThread(ts);
 }
@@ -1781,6 +1888,17 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
     Py_DECREF(t);
   }
   set("passes", pass_dict);
+  PyObject *manifests = PyDict_New();
+  for (const auto &[kind, manifest] : out.cryptomatte_manifests) {
+    PyObject *m = PyUnicode_DecodeUTF8(manifest.data(), Py_ssize_t(manifest.size()), "replace");
+    if (m == nullptr) {
+      PyErr_Clear();
+      continue;
+    }
+    PyDict_SetItemString(manifests, kind.c_str(), m);
+    Py_DECREF(m);
+  }
+  set("cryptomatte", manifests);
   PyObject *log = PyList_New(0);
   for (const string &s : log_lines) {
     PyObject *line = PyUnicode_DecodeUTF8(s.data(), Py_ssize_t(s.size()), "replace");

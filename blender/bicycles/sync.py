@@ -135,7 +135,9 @@ def evaluated_positions(obj_eval):
 
 def material_description(mat):
     if mat is None:
-        return {"name": "default", "color": (0.8, 0.8, 0.8), "roughness": 0.5, "metallic": 0.0}
+        # As Blender's Cycles: a mesh without a material renders with the
+        # default surface, under that name in Cryptomatte Material.
+        return {"name": "default_surface", "color": (0.8, 0.8, 0.8), "roughness": 0.5, "metallic": 0.0}
     color = tuple(mat.diffuse_color[:3])
     roughness = float(mat.roughness)
     metallic = float(mat.metallic)
@@ -218,10 +220,21 @@ def camera_viewplane(cam, width, height):
     return np.array([-hx + sx, hx + sx, -hy + sy, hy + sy], dtype=np.float32)
 
 
+def asset_name(ob):
+    """Cryptomatte Asset, as Blender's Cycles: the name of the object's topmost
+    parent, or its own name without a parent."""
+    ob = getattr(ob, "original", ob)
+    seen = set()
+    while ob.parent is not None and ob.parent.name not in seen:
+        seen.add(ob.name)
+        ob = ob.parent
+    return ob.name
+
+
 def light_description(obj, matrices):
     light = obj.data
     d = {"name": obj.name, "type": light.type, "matrices": matrices, "color": tuple(light.color[:3]),
-         "energy": float(light.energy)}
+         "energy": float(light.energy), "asset_name": asset_name(obj)}
     if light.type == 'SUN':
         d["angle"] = float(light.angle)
     elif light.type in {'POINT', 'SPOT'}:
@@ -321,6 +334,10 @@ def scene_description(engine, depsgraph, module):
         "meshes": [],
         "furs": [],
         "passes": [(name, cycles_type) for name, _, _, cycles_type in passes.enabled(depsgraph.view_layer)],
+        # Cryptomatte, as Blender's Cycles: the types asked for and the number
+        # of RGBA passes each.
+        "cryptomatte": {"types": [kind for kind, _ in passes.cryptomatte(depsgraph.view_layer)],
+                        "layers": passes.cryptomatte_layers(depsgraph.view_layer)},
     }
     if scene.world is not None:
         mist = scene.world.mist_settings
@@ -354,7 +371,10 @@ def scene_description(engine, depsgraph, module):
         entry = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
                  "verts": verts, "tris": tris, "tri_material": mat, "tri_smooth": smooth,
                  "matrices": matrices, "materials": materials, "attributes": attrs,
-                 "pass_index": int(ob.pass_index)}
+                 "pass_index": int(ob.pass_index),
+                 # Cryptomatte Object and Asset names, as Blender's Cycles:
+                 # instances share their object's name.
+                 "object_name": ob.original.name, "asset_name": asset_name(ob)}
         if steps > 1:
             motion = []
             for i in range(steps):
@@ -386,6 +406,7 @@ def scene_description(engine, depsgraph, module):
              "pass_index": int(ob.pass_index)}
         if fur.material is not None:
             d["material_pass_index"] = int(fur.material.pass_index)
+            d["material_name"] = fur.material.name
             g = shading.material_graph(fur.material, warnings)
             if g is not None:
                 d["graph"] = g

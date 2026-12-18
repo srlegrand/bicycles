@@ -147,6 +147,23 @@ class VIEWLAYER_PT_bicycles_passes_light(BicyclesPanel, bpy.types.Panel):
         col.prop(vl, "use_pass_ambient_occlusion", text="Ambient Occlusion")
 
 
+class VIEWLAYER_PT_bicycles_passes_crypto(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Cryptomatte"
+    bl_context = "view_layer"
+    bl_parent_id = "VIEWLAYER_PT_layer_passes"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        vl = context.view_layer
+        col = layout.column(heading="Include", align=True)
+        col.prop(vl, "use_pass_cryptomatte_object", text="Object")
+        col.prop(vl, "use_pass_cryptomatte_material", text="Material")
+        col.prop(vl, "use_pass_cryptomatte_asset", text="Asset")
+        layout.prop(vl, "pass_cryptomatte_depth", text="Levels")
+
+
 class MATERIAL_PT_bicycles_settings(BicyclesPanel, bpy.types.Panel):
     bl_label = "Settings"
     bl_context = "material"
@@ -227,4 +244,4 @@ classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bic
 
 # Registered after Blender's own Passes panel has Bicycles among its engines.
 child_classes = [VIEWLAYER_PT_bicycles_passes_data, VIEWLAYER_PT_bicycles_passes_light,
-                 MATERIAL_PT_bicycles_settings]
+                 VIEWLAYER_PT_bicycles_passes_crypto, MATERIAL_PT_bicycles_settings]
