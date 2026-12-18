@@ -72,6 +72,9 @@ POSITIONS = {
     "AovColourAssignment": (-14, 28), "AovInterceptAssignment": (-14, 22),
     "LightGroupFilter_key": (-30, 6.5), "LightGroup_key": (-14, 6.5),
     "LightGroupFilter_sky": (-30, 3), "LightGroup_sky": (-14, 3),
+    # --shadow-catcher
+    "Ground": (-28, 22), "GroundShader": (-28, 16), "GroundAttributes": (-28, 10), "GroundFilter": (-42, 16),
+    "GroundParent": (8, 6),
 }
 
 
@@ -116,6 +119,10 @@ def main():
     ap.add_argument("--cryptomatte", action="store_true",
                     help="also write Cryptomatte Object, Material and Asset (IMAGE_cryptomatte_object.exr, ...), "
                          "and send them to the Catalogue, where a Cryptomatte node after it picks the fur (/fur)")
+    ap.add_argument("--shadow-catcher", action="store_true",
+                    help="a ground under the stoat as a shadow catcher, the film transparent: the image holds "
+                         "the stoat and the shadows its fur and skin cast on the ground, in colour and alpha "
+                         "(no Shadow Catcher pass, so Combined holds the catcher, as Cycles without that pass)")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
@@ -279,10 +286,51 @@ def main():
     aperture = camera.getAperture()
     height = max(16, int(round(a.width * aperture[1] / aperture[0])))
 
+    scene_out = s["Parent2"]["out"]
+    if a.shadow_catcher:
+        # A ground at the stoat's lowest point (ALab is Y up), wide enough for
+        # its shadow, catching the shadows on a transparent film, as
+        # blender.sh --shadow-catcher.
+        # From the skin's points at the frame: the bound Gaffer reads from
+        # USD can hold the whole shot.
+        with Gaffer.Context(s.context()):
+            skin = s["Merge"]["out"].object(SKIN)
+            world = s["Merge"]["out"].fullTransform(SKIN)
+        if "P" not in skin:
+            fail("no skin mesh at %s" % SKIN)
+        bound = imath.Box3f()
+        for point in skin["P"].data:
+            bound.extendBy(point * world)
+        lo, hi = bound.min(), bound.max()
+        half = 3.0 * max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+        s["Ground"] = GafferScene.Plane()
+        s["Ground"]["name"].setValue("ground")
+        s["Ground"]["dimensions"].setValue(imath.V2f(2.0 * half))
+        s["Ground"]["transform"]["rotate"].setValue(imath.V3f(-90, 0, 0))
+        s["Ground"]["transform"]["translate"].setValue(
+            imath.V3f(0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])))
+        s["GroundFilter"] = GafferScene.PathFilter()
+        s["GroundFilter"]["paths"].setValue(IECore.StringVectorData(["/ground"]))
+        # The meshes' grey: a shadow catcher holds how much light the
+        # shadows take from its own shading, so it needs a surface that is lit.
+        s["GroundShader"] = GafferScene.ShaderAssignment()
+        s["GroundShader"]["in"].setInput(s["Ground"]["out"])
+        s["GroundShader"]["filter"].setInput(s["GroundFilter"]["out"])
+        s["GroundShader"]["shader"].setInput(s["MeshShader"]["out"]["BSDF"])
+        s["GroundAttributes"] = GafferCycles.CyclesAttributes()
+        s["GroundAttributes"]["in"].setInput(s["GroundShader"]["out"])
+        s["GroundAttributes"]["filter"].setInput(s["GroundFilter"]["out"])
+        s["GroundAttributes"]["attributes"]["cycles:is_shadow_catcher"]["enabled"].setValue(True)
+        s["GroundAttributes"]["attributes"]["cycles:is_shadow_catcher"]["value"].setValue(True)
+        s["GroundParent"] = GafferScene.Parent()
+        s["GroundParent"]["in"].setInput(scene_out)
+        s["GroundParent"]["parent"].setValue("/")
+        s["GroundParent"]["children"][0].setInput(s["GroundAttributes"]["out"])
+        scene_out = s["GroundParent"]["out"]
+
     # A closer view, as bicycles_alabtest --aim-skin: the shot camera's
     # position, aimed at the skin, with a longer lens.
     render_camera = CAMERA
-    scene_out = s["Parent2"]["out"]
     if a.zoom > 0:
         s["AimCamera"] = GafferScene.Camera()
         s["AimCamera"]["name"].setValue("aimCamera")
@@ -331,7 +379,7 @@ def main():
     co["cycles:integrator:sample_clamp_indirect"]["value"].setValue(10.0)
     # The sky shows behind the stoat.
     co["cycles:background:transparent"]["enabled"].setValue(True)
-    co["cycles:background:transparent"]["value"].setValue(False)
+    co["cycles:background:transparent"]["value"].setValue(a.shadow_catcher)
     shading_system = a.shading_system
     if a.aovs and shading_system != "SVM":
         if shading_system:

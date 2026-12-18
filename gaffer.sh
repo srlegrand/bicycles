@@ -13,6 +13,8 @@
 #   --aovs                 also have the fur write shader AOVs strand_color and intercept (Hair Info),
 #                          with --render into alab_fur_strand_color.exr and alab_fur_intercept.exr; sets
 #                          the shading system to SVM (Cycles 5.2 renders AOVs in SVM only)
+#   --shadow-catcher       also put a shadow catcher ground under the stoat on a transparent film: the image
+#                          holds the stoat and the shadows its fur and skin cast, in colour and alpha
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
@@ -31,6 +33,7 @@ for a in "$@"; do
     --lightgroups) EXTRA+=(--lightgroups) ;;
     --aovs) EXTRA+=(--aovs) ;;
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
+    --shadow-catcher) EXTRA+=(--shadow-catcher) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac
