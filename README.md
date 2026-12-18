@@ -47,7 +47,7 @@ The same shot with the fur material's node tree changed to a Principled Hair BSD
 
 ![The ALab stoat at frame 1030, its fur colour graded with RGB Curves and a Float Curve by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_graded.png)
 
-The same shot with the fur colour graded in the fur material by curve nodes, which Bicycles now renders: an RGB Curves S curve on the groom's `strand_color`, times a Float Curve on Hair Info Intercept that darkens each strand toward its root (`./blender.sh --render OUT.png --fur-grade`, 18/12/2026). All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 71 s of rendering on the 2-core test box. Mean brightness 155.9 of 255 against 159.2 without the grade; the render without `--fur-grade`, made in the same run, is the same to the byte as the first Blender render above. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+The same shot with the fur colour graded in the fur material by curve nodes: an RGB Curves S curve on the groom's `strand_color`, times a Float Curve on Hair Info Intercept that darkens each strand toward its root (`./blender.sh --render OUT.png --fur-grade`, rendered again on 18/12/2026). The earlier picture here was wrong: Bicycles' fur had no Intercept then, Hair Info gave 0 everywhere and the Float Curve darkened every strand evenly. Bicycles' fur now carries Intercept, Length and Random as Blender's Cycles gives them to its own curves, so the roots darken and the tips keep their colour. All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 121 s of rendering on the 2-core test box. Mean brightness 159.5 of 255 (155.9 for the earlier, evenly darkened picture, 159.2 without the grade); 7.3 % of pixels more than 10 of 255 away from the earlier picture, all on the fur. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ![The ALab stoat at frame 1030 through the shot camera, rendered by Bicycles in Blender 5.2.0](docs/blender_alab_stoat_1030_shot.png)
 
@@ -94,6 +94,16 @@ The Cryptomatte Object pass of the same EXR, each name in a colour of its own mi
 ![Stock Blender 5.2.0 with View Layer > Passes > Cryptomatte for Bicycles beside the finished render of the ALab stoat](docs/blender_alab_ui_cryptomatte.png)
 
 `./blender.sh --cryptomatte --strand-step 2 --samples 16`, then F12, on 18/12/2026: View Layer > Passes now has Cryptomatte (Object, Material, Asset, Levels) for Bicycles, as for Cycles. Every second strand (1,968,221), 16 samples, motion blur, 79 s of rendering in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+### Light groups and shader AOVs through Blender 5.2.0
+
+![The ALab stoat at frame 1030 rendered by Bicycles through Blender 5.2.0: Combined, the key and sky light groups, and the fur's strand colour and Hair Info Intercept as shader AOVs](docs/blender_alab_stoat_1030_lightgroups_aovs.png)
+
+`./blender.sh --render OUT.exr --lightgroups --aovs` on 18/12/2026: the same shot with the key sun in light group `key` and the sky in `sky`, and the fur material writing the groom's `strand_color` and Hair Info Intercept into two shader AOVs, all in one multilayer EXR. Top: Combined, `Combined_key` (times 4) and `Combined_sky`. Bottom: the `strand_color` AOV (the stoat's body texture at each root, on the fur alone), the `intercept` AOV (0 at each strand's root, 1 at its tip) and the two light groups added up, within 0.2 % of Combined. All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 118 s of rendering on the 2-core test box. The render without light groups and AOVs, made in the same run, is the same to the byte as the first Blender render above. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with View Layer > Passes > Shader AOV and Light Groups for Bicycles beside the finished render of the ALab stoat](docs/blender_alab_ui_lightgroups_aovs.png)
+
+`./blender.sh --lightgroups --aovs --strand-step 2 --samples 16`, then F12, on 18/12/2026: View Layer > Passes now has Shader AOV and Light Groups for Bicycles, as for Cycles (and Object and World Properties a Light Group panel each). Every second strand (1,968,221), 16 samples, motion blur, 118 s of rendering in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ### A render region in tiles through Blender 5.2.0
 
