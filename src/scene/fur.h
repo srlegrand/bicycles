@@ -99,6 +99,9 @@ class FurProcedural : public Procedural {
   NODE_SOCKET_API(float, radius_scale)
   /* Pass index of the fur (Object Index pass); -1 takes the skin's. */
   NODE_SOCKET_API(int, pass_id)
+  /* Light group of the fur's emission (light group passes); empty takes the
+   * skin's. */
+  NODE_SOCKET_API(ustring, lightgroup)
 
   FurProcedural();
   ~FurProcedural() override;
@@ -191,6 +194,11 @@ class FurProcedural : public Procedural {
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
   bool motion_keys_reduced_ = false;
+  /* Hair Info outputs the fur's shader reads (Intercept, Length, Random), set
+   * at each generate: only those are written. */
+  bool need_intercept_ = false;
+  bool need_length_ = false;
+  bool need_random_ = false;
 };
 
 /* Degradation ladder over every FurProcedural of a scene: whether any can still

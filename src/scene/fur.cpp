@@ -14,6 +14,7 @@
 #include "scene/shader.h"
 
 #include "util/boundbox.h"
+#include "util/hash.h"
 #include "util/log.h"
 #include "util/memory_governor.h"
 #include "util/progress.h"
@@ -93,6 +94,7 @@ NODE_DEFINE(FurProcedural)
   SOCKET_INT(strands_per_chunk, "Strands Per Chunk", 1000000);
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
   SOCKET_INT(pass_id, "Pass ID", -1);
+  SOCKET_STRING(lightgroup, "Light Group", ustring());
 
   return type;
 }
@@ -497,6 +499,13 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   const bool use_motion = skin->get_use_motion_blur() && skin_P->has_motion();
   const int skin_time_steps = use_motion ? int(skin->get_motion_steps()) : 1;
 
+  /* Hair Info, as Blender's Cycles writes it for its own curves: only what the
+   * fur's shader reads. Before, none was written and Hair Info gave 0. */
+  const AttributeRequestSet *requests = shader ? &shader->attributes : nullptr;
+  need_intercept_ = requests && requests->find(ATTR_STD_CURVE_INTERCEPT);
+  need_length_ = requests && requests->find(ATTR_STD_CURVE_LENGTH);
+  need_random_ = requests && requests->find(ATTR_STD_CURVE_RANDOM);
+
   if (!fit_keys_in_budget(skin_time_steps, use_motion ? skin_P->num_motion_steps() : 1, progress))
   {
     clear_chunks(scene);
@@ -572,6 +581,69 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       attr_color->modified = true;
     }
 
+    /* Intercept: 0 at the root to 1 at the tip, by length along the rest
+     * strand (the deformation moves each strand rigidly in its root frame, so
+     * lengths keep). Length: the strand's length. Random: a number in [0, 1)
+     * per strand, hashed from its index in the groom so it stays the same
+     * whatever the chunks. */
+    if (need_intercept_ || need_length_) {
+      float *intercept = nullptr;
+      float *length = nullptr;
+      if (need_intercept_) {
+        Attribute *a = hair->attributes.find(ATTR_STD_CURVE_INTERCEPT);
+        a = a ? a : hair->attributes.add(ATTR_STD_CURVE_INTERCEPT);
+        intercept = a->data_for_write<float>();
+        a->modified = true;
+      }
+      if (need_length_) {
+        Attribute *a = hair->attributes.find(ATTR_STD_CURVE_LENGTH);
+        a = a ? a : hair->attributes.add(ATTR_STD_CURVE_LENGTH);
+        length = a->data_for_write<float>();
+        a->modified = true;
+      }
+      parallel_for(blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
+        for (size_t i = r.begin(); i < r.end(); i++) {
+          const int s = order_[chunk.first + i];
+          const size_t first = cv_offset_[s];
+          const size_t n = cv_offset_[s + 1] - first;
+          float total = 0.0f;
+          for (size_t k = 1; k < n; k++) {
+            total += len(local_[first + k] - local_[first + k - 1]);
+          }
+          if (length) {
+            length[i] = total;
+          }
+          if (intercept) {
+            float *dst = intercept + first_key[i];
+            float along = 0.0f;
+            dst[0] = 0.0f;
+            for (size_t k = 1; k < n; k++) {
+              along += len(local_[first + k] - local_[first + k - 1]);
+              dst[k] = total > 0.0f ? along / total : 0.0f;
+            }
+          }
+        }
+      });
+    }
+    if (!need_intercept_) {
+      hair->attributes.remove(ATTR_STD_CURVE_INTERCEPT);
+    }
+    if (!need_length_) {
+      hair->attributes.remove(ATTR_STD_CURVE_LENGTH);
+    }
+    if (need_random_) {
+      Attribute *a = hair->attributes.find(ATTR_STD_CURVE_RANDOM);
+      a = a ? a : hair->attributes.add(ATTR_STD_CURVE_RANDOM);
+      float *random = a->data_for_write<float>();
+      for (size_t i = 0; i < chunk.count; i++) {
+        random[i] = hash_uint2_to_float(uint(order_[chunk.first + i]), 0u);
+      }
+      a->modified = true;
+    }
+    else {
+      hair->attributes.remove(ATTR_STD_CURVE_RANDOM);
+    }
+
     float *radius = hair->get_radius_for_write();
     parallel_for(blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
       for (size_t i = r.begin(); i < r.end(); i++) {
@@ -620,6 +692,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     object->set_use_holdout(skin_object->get_use_holdout());
     object->set_asset_name(skin_object->get_asset_name());
     object->set_pass_id(pass_id >= 0 ? pass_id : skin_object->get_pass_id());
+    object->set_lightgroup(lightgroup.empty() ? skin_object->get_lightgroup() : lightgroup);
 
     num_strands_rendered_ += chunk.count;
   }
@@ -659,6 +732,17 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps, const bool spill_
       if (has_color) {
         total += in_ram(chunk.count * sizeof(packed_float3) + 4);
       }
+    }
+    /* Hair Info attributes the shader reads, when not held at this size. */
+    const bool held = same_size;
+    if (need_intercept_ && !(held && hair->attributes.find(ATTR_STD_CURVE_INTERCEPT))) {
+      total += in_ram(chunk.num_cvs * sizeof(float) + 4);
+    }
+    if (need_length_ && !(held && hair->attributes.find(ATTR_STD_CURVE_LENGTH))) {
+      total += in_ram(chunk.count * sizeof(float) + 4);
+    }
+    if (need_random_ && !(held && hair->attributes.find(ATTR_STD_CURVE_RANDOM))) {
+      total += in_ram(chunk.count * sizeof(float) + 4);
     }
   }
   return total + in_ram(table_bytes);
