@@ -61,7 +61,10 @@ def main():
     ap.add_argument("--fur-shader", choices=("principled", "hair"), default="principled",
                     help="fur material: the groom's strand colour into a Principled BSDF (as the Gaffer script "
                          "and bicycles_alabtest), or into a Principled Hair BSDF (Chiang, direct colouring)")
-    ap.add_argument("--render", help="render to this file and quit")
+    ap.add_argument("--passes", action="store_true",
+                    help="render passes as well (data, indexes, light); the skin has object index 1, the fur 2, "
+                         "the props 3. A --render file ending in .exr is a multilayer EXR holding them all")
+    ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
     for rel in (GEOCACHE, CAMERA):
@@ -242,6 +245,25 @@ def setup(a):
     r.use_stamp_note = True
     r.stamp_note_text = NOTICE
 
+    if a.passes:
+        vl = scene.view_layers[0]
+        for prop in ("use_pass_z", "use_pass_mist", "use_pass_position", "use_pass_normal", "use_pass_uv",
+                     "use_pass_object_index", "use_pass_material_index", "use_pass_diffuse_direct",
+                     "use_pass_diffuse_indirect", "use_pass_diffuse_color", "use_pass_glossy_direct",
+                     "use_pass_glossy_indirect", "use_pass_glossy_color", "use_pass_emit", "use_pass_environment",
+                     "use_pass_ambient_occlusion"):
+            setattr(vl, prop, True)
+        # Motion vectors only without motion blur, as in Cycles.
+        vl.use_pass_vector = a.no_motion_blur
+        for o in scene.objects:
+            if o.type == 'MESH':
+                o.pass_index = 1 if o == skin else 3
+        fur.pass_index = 2
+        grey.pass_index = 1
+        fur_mat.pass_index = 2
+        mist = scene.world.mist_settings
+        mist.start, mist.depth, mist.falloff = 50.0, 400.0, 'LINEAR'
+
     # Select the fur so its panel is the one open in Object Properties.
     for o in scene.objects:
         o.select_set(False)
@@ -250,7 +272,12 @@ def setup(a):
 
     if a.render:
         r.filepath = os.path.abspath(a.render)
-        r.image_settings.file_format = 'PNG'
+        if a.render.lower().endswith(".exr"):
+            r.image_settings.media_type = 'MULTI_LAYER_IMAGE'  # OPEN_EXR_MULTILAYER
+            r.image_settings.color_depth = '32'
+            r.image_settings.exr_codec = 'ZIP'
+        else:
+            r.image_settings.file_format = 'PNG'
         bpy.ops.render.render(write_still=True)
         from bicycles import engine
         last = engine.LAST
