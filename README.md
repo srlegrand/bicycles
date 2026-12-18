@@ -77,6 +77,20 @@ The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Anim
 
 `./blender.sh --passes --strand-step 2`, then F12, on 18/12/2026: View Layer > Passes for Bicycles (Data and Light, as for Cycles) beside the finished render, whose passes the image editor's pass menu shows. Vector is greyed out with motion blur on, as in Cycles. Every second strand (1,968,221), 32 samples, 91 s of rendering in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Cryptomatte through Blender 5.2.0
+
+![The ALab stoat at frame 1030 rendered by Bicycles through Blender 5.2.0, beside the Cryptomatte matte of its fur](docs/blender_alab_stoat_1030_cryptomatte.png)
+
+`./blender.sh --render OUT.exr --cryptomatte` on 18/12/2026: the same shot with Cryptomatte Object, Material and Asset (Levels 6, three RGBA passes each) in one multilayer EXR, the manifests in its header as Blender's Cycles writes them. Left, the Combined pass with the fur picked by name (`stoat_fur`) lit; right, its matte, made from the EXR by `tools/bicycles/cryptomatte_preview.py --matte stoat_fur`. All 3,936,441 strands are one Cryptomatte object, whatever the number of chunks Bicycles builds them in, and the matte follows the motion blurred strands at their edges. The Object manifest lists 247 names (each ALab mesh, the fur, the lights); the fur covers 5.3 % of the image. The Combined pass is within one 8-bit level of the render above without Cryptomatte (rounding when written). Motion blur over a 0.5 frame shutter, 32 samples, 92 s of rendering on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The Cryptomatte Object pass of the ALab stoat, each object in a colour of its own](docs/blender_alab_stoat_1030_cryptomatte_objects.png)
+
+The Cryptomatte Object pass of the same EXR, each name in a colour of its own mixed by coverage (`cryptomatte_preview.py` without `--matte`): the fur, the skin under it, the clothes, the goggles, the eyes and each prop apart. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with View Layer > Passes > Cryptomatte for Bicycles beside the finished render of the ALab stoat](docs/blender_alab_ui_cryptomatte.png)
+
+`./blender.sh --cryptomatte --strand-step 2 --samples 16`, then F12, on 18/12/2026: View Layer > Passes now has Cryptomatte (Object, Material, Asset, Levels) for Bicycles, as for Cycles. Every second strand (1,968,221), 16 samples, motion blur, 79 s of rendering in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### A render region in tiles through Blender 5.2.0
 
 ![The ALab stoat's leg and tail fur at frame 1030, a Render Region rendered in tiles by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_border.png)
