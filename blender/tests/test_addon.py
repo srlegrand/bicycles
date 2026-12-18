@@ -159,6 +159,10 @@ def main():
         import test_lightpaths
         ok, note, res = test_lightpaths.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
                                             has_warning)
+    elif case.startswith("settings_"):
+        import test_settings
+        ok, note, res = test_settings.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
+                                          has_warning)
     elif case.startswith("shading_"):
         import test_shading
         ok, note, res = test_shading.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,

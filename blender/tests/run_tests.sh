@@ -2,7 +2,8 @@
 # Runs the Blender addon tests, each case in its own stock Blender 5.2.0
 # process, the right way and the wrong way: blender/tests/run_tests.sh BLENDER OUT_DIR
 # Exit code 0 when every case behaved as expected. A Blender that crashes,
-# hangs (10 minutes) or is killed counts as a failure.
+# hangs (10 minutes) or is killed, or a case without a passing RESULT line
+# (a Python exception in the test), counts as a failure.
 set -uo pipefail
 BLENDER=${1:?usage: run_tests.sh BLENDER OUT_DIR}
 OUT=${2:?usage: run_tests.sh BLENDER OUT_DIR}
@@ -18,6 +19,11 @@ run() { # name, then env assignments
   local code=$?
   local line
   line=$(grep '^RESULT ' "$log" | tail -1)
+  # Blender exits 0 after a Python exception in the test script: a case
+  # passes only with its own RESULT line saying so.
+  if [ "$code" -eq 0 ] && ! printf '%s' "$line" | grep -q '"ok": true'; then
+    code=99
+  fi
   if [ "$code" -eq 0 ]; then
     echo "ok    $name  ${line#RESULT }"
   else
@@ -116,6 +122,14 @@ run paths_fur
 run paths_cancel
 run paths_bad
 run paths_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run settings_surface
+run settings_volume
+run settings_layer_samples
+run settings_override
+run settings_fur
+run settings_cancel
+run settings_bad
+run settings_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
