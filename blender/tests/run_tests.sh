@@ -105,6 +105,17 @@ run vis_fur_pass
 run vis_cancel
 run vis_bad
 run vis_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run paths_bounces
+run paths_lights
+run paths_world
+run paths_fast_gi
+run paths_terminator
+run paths_caustics
+run paths_filter
+run paths_fur
+run paths_cancel
+run paths_bad
+run paths_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
