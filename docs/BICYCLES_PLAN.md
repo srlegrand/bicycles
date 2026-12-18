@@ -19,7 +19,7 @@ Status: slice 1 done 18/12/2026 (see Done): the 2 motion keys rung after spill, 
 Open:
 - Linear curves beyond a camera distance, and strand LOD (off unless allowed).
 - The motion keys rung is taken after a BVH build fails, so the fur's keys at every step are made first and can pass the cap for a moment (each step's buffer is under `BICYCLES_SPILL_MIN_MB`). Choosing 2 keys from an estimate before the keys are made would close it.
-- GafferBicycles does not write `degradation` into its images yet; its messages show the step down at log level Warning or Info.
+- GafferBicycles does not write `degradation` into its images yet; its messages show the step down at log level Warning or Info. Slice in progress 18/12/2026 08:35 UTC: Bicycles metadata in GafferBicycles images.
 - The Blender test `ladder_motion_keys` is flaky on the 2-core, 6 GB test box: on 18/12/2026 it passed 3 of 5 runs and otherwise stopped with "Embree BVH build failed" under its 0.73 GB cap (spill off), on the slice 1 commit alone as with later work. Its cap sits too close to what the build needs.
 
 ### 3. Embree buffer sharing and 64-bit offsets
