@@ -34,9 +34,111 @@ class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
         sub.active = s.use_adaptive_sampling
         sub.prop(s, "adaptive_threshold", text="")
         layout.prop(s, "samples")
-        layout.prop(s, "clamp_indirect")
         layout.prop(s, "seed")
         layout.prop(s, "threads")
+
+
+class RENDER_PT_bicycles_sampling_lights(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Lights"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_sampling"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        col = layout.column(align=True)
+        col.prop(s, "use_light_tree")
+        sub = col.row()
+        sub.prop(s, "light_sampling_threshold", text="Light Threshold")
+        sub.active = not s.use_light_tree
+
+
+class RENDER_PT_bicycles_light_paths(BicyclesPanel, bpy.types.Panel):
+    """Light Paths, as Blender's Cycles shows them."""
+    bl_label = "Light Paths"
+    bl_context = "render"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        pass
+
+
+class RENDER_PT_bicycles_light_paths_max_bounces(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Max Bounces"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_light_paths"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        layout.column(align=True).prop(s, "max_bounces")
+        col = layout.column(align=True)
+        col.prop(s, "diffuse_bounces")
+        col.prop(s, "glossy_bounces")
+        col.prop(s, "transmission_bounces")
+        col.prop(s, "volume_bounces")
+        layout.column(align=True).prop(s, "transparent_max_bounces")
+
+
+class RENDER_PT_bicycles_light_paths_clamping(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Clamping"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_light_paths"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        col = layout.column(align=True)
+        col.prop(s, "sample_clamp_direct", text="Direct Light")
+        col.prop(s, "clamp_indirect", text="Indirect Light")
+
+
+class RENDER_PT_bicycles_light_paths_caustics(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Caustics"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_light_paths"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        layout.column().prop(s, "blur_glossy")
+        col = layout.column(heading="Caustics", align=True)
+        col.prop(s, "caustics_reflective", text="Reflective")
+        col.prop(s, "caustics_refractive", text="Refractive")
+
+
+class RENDER_PT_bicycles_light_paths_fast_gi(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Fast GI Approximation"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_light_paths"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.bicycles, "use_fast_gi", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        layout.active = s.use_fast_gi
+        col = layout.column(align=True)
+        col.prop(s, "fast_gi_method", text="Method")
+        col.prop(s, "ao_bounces_render", text="Render Bounces")
+        world = context.scene.world
+        if world:
+            col = layout.column(align=True)
+            col.prop(world.light_settings, "ao_factor", text="AO Factor")
+            col.prop(world.light_settings, "distance", text="AO Distance")
 
 
 class RENDER_PT_bicycles_memory(BicyclesPanel, bpy.types.Panel):
@@ -144,6 +246,168 @@ class OBJECT_PT_bicycles_visibility_rays(BicyclesPanel, bpy.types.Panel):
         col.prop(ob, "visible_volume_scatter", text="Volume Scatter")
         if ob.type != 'LIGHT':
             col.prop(ob, "visible_shadow", text="Shadow")
+
+
+class WORLD_PT_bicycles_settings(BicyclesPanel, bpy.types.Panel):
+    """The world's Settings > Surface, as Blender's Cycles shows them."""
+    bl_label = "Settings"
+    bl_context = "world"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.world is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        w = context.world.bicycles
+        col = layout.column()
+        col.prop(w, "sampling_method", text="Sampling")
+        sub = col.column()
+        sub.active = w.sampling_method != 'NONE'
+        row = sub.row(align=True)
+        row.active = w.sampling_method == 'MANUAL'
+        row.prop(w, "sample_map_resolution")
+        sub.prop(w, "max_bounces")
+        sub.prop(w, "is_caustics_light", text="Shadow Caustics")
+        sub.prop(w, "use_shadows", text="Cast Shadow")
+
+
+class DATA_PT_bicycles_light(BicyclesPanel, bpy.types.Panel):
+    """A light's colour, power and size, as Blender's Cycles shows them
+    (Blender's own Light panel shows only the type for other engines)."""
+    bl_label = "Light"
+    bl_context = "data"
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.light is not None
+
+    def draw(self, context):
+        layout = self.layout
+        light = context.light
+        layout.row().prop(light, "type", expand=True)
+        layout.use_property_split = True
+        col = layout.column()
+        heading = col.column(align=True, heading="Temperature")
+        row = heading.column(align=True).row(align=True)
+        row.use_property_decorate = False
+        row.prop(light, "use_temperature", text="")
+        sub = row.row()
+        sub.active = light.use_temperature
+        sub.prop(light, "temperature", text="")
+        row.prop_decorator(light, "temperature")
+        col.prop(light, "color", text="Tint" if light.use_temperature else "Color")
+        layout.separator()
+        col = layout.column()
+        col.prop(light, "energy")
+        col.prop(light, "exposure")
+        col.prop(light, "normalize")
+        layout.separator()
+        col = layout.column()
+        if light.type in {'POINT', 'SPOT'}:
+            col.prop(light, "shadow_soft_size", text="Radius")
+            col.prop(light, "use_soft_falloff")
+        elif light.type == 'SUN':
+            col.prop(light, "angle")
+        elif light.type == 'AREA':
+            col.prop(light, "shape", text="Shape")
+            sub = col.column(align=True)
+            if light.shape in {'SQUARE', 'DISK'}:
+                sub.prop(light, "size")
+            else:
+                sub.prop(light, "size", text="Size X")
+                sub.prop(light, "size_y", text="Y")
+            col.prop(light, "spread", text="Spread")
+
+
+class DATA_PT_bicycles_light_settings(BicyclesPanel, bpy.types.Panel):
+    """A light's Settings, as Blender's Cycles shows them."""
+    bl_label = "Settings"
+    bl_context = "data"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.light is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        light = context.light
+        own = light.bicycles
+        portal = light.type == 'AREA' and own.is_portal
+        col = layout.column()
+        if not portal:
+            col.prop(own, "max_bounces")
+        sub = col.column(align=True)
+        sub.active = not portal
+        sub.prop(light, "use_shadow", text="Cast Shadow")
+        sub.prop(own, "use_multiple_importance_sampling", text="Multiple Importance")
+        sub.prop(own, "is_caustics_light", text="Shadow Caustics")
+        if light.type == 'AREA':
+            col.prop(own, "is_portal", text="Portal")
+
+
+class OBJECT_PT_bicycles_shading_gi(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Fast GI Approximation"
+    bl_context = "object"
+    bl_parent_id = "OBJECT_PT_shading"
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return super().poll(context) and ob is not None and ob.type in GEOMETRY_TYPES
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        col = layout.column()
+        col.active = context.scene.bicycles.use_fast_gi
+        col.prop(context.object.bicycles, "ao_distance")
+
+
+class OBJECT_PT_bicycles_shading_caustics(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Caustics"
+    bl_context = "object"
+    bl_parent_id = "OBJECT_PT_shading"
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return super().poll(context) and ob is not None and ob.type in GEOMETRY_TYPES
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        col = layout.column()
+        col.prop(context.object.bicycles, "is_caustics_caster")
+        col.prop(context.object.bicycles, "is_caustics_receiver")
+
+
+class VIEWLAYER_PT_bicycles_filter(BicyclesPanel, bpy.types.Panel):
+    """The view layer's Filter, as Blender's Cycles shows it. Curves are the
+    Fur objects; Bicycles renders no Volume or Grease Pencil objects."""
+    bl_label = "Filter"
+    bl_context = "view_layer"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        vl = context.view_layer
+        col = layout.column(heading="Include")
+        col.prop(vl, "use_sky", text="Environment")
+        col.prop(vl, "use_solid", text="Surfaces")
+        col.prop(vl, "use_strand", text="Curves")
+        col = layout.column(heading="Use")
+        sub = col.row()
+        sub.prop(vl, "use_motion_blur", text="Motion Blur")
+        sub.active = context.scene.render.use_motion_blur
 
 
 class WORLD_PT_bicycles_ray_visibility(BicyclesPanel, bpy.types.Panel):
@@ -371,7 +635,15 @@ def register():
             ("EEVEE_MATERIAL_PT_", "EEVEE_WORLD_PT_", "MATERIAL_PT_", "WORLD_PT_")) and "settings" not in name
         # The Passes panel itself; its Data and Light parts are the addon's.
         passes_panel = name == "VIEWLAYER_PT_layer_passes"
-        if 'BLENDER_RENDER' in engines or shading_panel or passes_panel:
+        # Blender's own Light panel shows only the type for other engines;
+        # the addon's Light panel shows it with the rest, as Cycles'. The
+        # node editor's light panel shares its engine set.
+        if engines is getattr(getattr(bpy.types, "DATA_PT_light", None), "COMPAT_ENGINES", None):
+            continue
+        # Object > Shading > Shadow Terminator (Geometry and Shading Offset),
+        # as for Cycles.
+        terminator_panel = name == "OBJECT_PT_shadow_terminator"
+        if 'BLENDER_RENDER' in engines or shading_panel or passes_panel or terminator_panel:
             engines.add(ENGINE)
             _shared_panels.append(panel)
     bpy.types.VIEW3D_MT_add.append(menu_add)
@@ -388,8 +660,12 @@ def unregister():
     _shared_panels.clear()
 
 
-classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
-           RENDER_PT_bicycles_film, WORLD_PT_bicycles_ray_visibility,
+classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_sampling_lights, RENDER_PT_bicycles_light_paths,
+           RENDER_PT_bicycles_light_paths_max_bounces, RENDER_PT_bicycles_light_paths_clamping,
+           RENDER_PT_bicycles_light_paths_caustics, RENDER_PT_bicycles_light_paths_fast_gi,
+           RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
+           RENDER_PT_bicycles_film, WORLD_PT_bicycles_settings, WORLD_PT_bicycles_ray_visibility,
+           DATA_PT_bicycles_light, DATA_PT_bicycles_light_settings, VIEWLAYER_PT_bicycles_filter,
            OBJECT_PT_bicycles_fur, OBJECT_PT_bicycles_lightgroup, WORLD_PT_bicycles_lightgroup,
            OBJECT_OT_bicycles_fur_add]
 
@@ -397,4 +673,5 @@ classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bic
 child_classes = [VIEWLAYER_PT_bicycles_passes_data, VIEWLAYER_PT_bicycles_passes_light,
                  VIEWLAYER_PT_bicycles_passes_crypto, VIEWLAYER_PT_bicycles_passes_aov,
                  VIEWLAYER_PT_bicycles_passes_lightgroups, MATERIAL_PT_bicycles_settings,
-                 OBJECT_PT_bicycles_visibility_mask, OBJECT_PT_bicycles_visibility_rays]
+                 OBJECT_PT_bicycles_visibility_mask, OBJECT_PT_bicycles_visibility_rays,
+                 OBJECT_PT_bicycles_shading_gi, OBJECT_PT_bicycles_shading_caustics]
