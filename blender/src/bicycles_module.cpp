@@ -372,6 +372,52 @@ float3 get_float3(PyObject *dict, const char *key, const float3 def)
 }
 
 /* Blender matrices: 16 floats, row major. */
+/* Ray visibility, as Blender's Cycles reads it from an object's Visibility
+ * panel: a sequence of 6 booleans, camera, diffuse, glossy, transmission,
+ * shadow and volume scatter. Missing, every ray sees it. */
+uint get_visibility(PyObject *dict, const char *key)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return PATH_RAY_VISIBILITY_ALL;
+  }
+  static const uint bits[6] = {PATH_RAY_VISIBILITY_CAMERA,
+                               PATH_RAY_VISIBILITY_DIFFUSE,
+                               PATH_RAY_VISIBILITY_GLOSSY,
+                               PATH_RAY_VISIBILITY_TRANSMIT,
+                               PATH_RAY_VISIBILITY_SHADOW,
+                               PATH_RAY_VISIBILITY_VOLUME_SCATTER};
+  PyObject *seq = PySequence_Check(v) && !PyUnicode_Check(v) ? PySequence_Fast(v, "") : nullptr;
+  if (seq == nullptr || PySequence_Fast_GET_SIZE(seq) != 6) {
+    Py_XDECREF(seq);
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must hold 6 booleans"};
+  }
+  uint visibility = PATH_RAY_VISIBILITY_NONE;
+  for (int i = 0; i < 6; i++) {
+    const int b = PyObject_IsTrue(PySequence_Fast_GET_ITEM(seq, i));
+    if (b < 0) {
+      Py_DECREF(seq);
+      PyErr_Clear();
+      throw InputError{string("'") + key + "' must hold 6 booleans"};
+    }
+    if (b) {
+      visibility |= bits[i];
+    }
+  }
+  Py_DECREF(seq);
+  return visibility;
+}
+
+/* Holdout, shadow catcher and ray visibility of an object, as Blender's
+ * Cycles sets them. */
+void set_object_visibility(Object *object, PyObject *d)
+{
+  object->set_visibility(get_visibility(d, "visibility"));
+  object->set_use_holdout(get_bool(d, "holdout", false));
+  object->set_is_shadow_catcher(get_bool(d, "shadow_catcher", false));
+}
+
 Transform to_transform(const float *m)
 {
   Transform t;
@@ -990,6 +1036,7 @@ const PassKind pass_kinds[] = {
     {"emission", PASS_EMISSION, 3},
     {"background", PASS_BACKGROUND, 3},
     {"ao", PASS_AO, 3},
+    {"shadow_catcher", PASS_SHADOW_CATCHER, 3},
     /* Shader AOVs, named as the view layer's AOVs: AOV Output nodes of the
      * same name write into them. */
     {"aov_color", PASS_AOV_COLOR, 4},
@@ -1298,6 +1345,24 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     scene->film->set_mist_falloff(get_float(mist, "falloff", 2.0f));
   }
 
+  /* Film > Transparent, as Blender's Cycles: the world is left out of the
+   * Combined pass's colour and alpha, and with Transparent Glass so are
+   * transmissive surfaces smoother than the threshold. */
+  const bool film_transparent = get_bool(desc, "film_transparent", false);
+  scene->background->set_transparent(film_transparent);
+  scene->background->set_transparent_glass(film_transparent &&
+                                           get_bool(desc, "film_transparent_glass", false));
+  scene->background->set_transparent_roughness_threshold(
+      film_transparent ? clamp(get_float(desc, "film_transparent_roughness", 0.1f), 0.0f, 1.0f) :
+                         0.0f);
+  /* Shadow catchers, as Blender's Cycles: without a Shadow Catcher pass the
+   * shadows they catch go into Combined (approximate); with one, Combined
+   * holds the scene without the catchers and the pass the shadows. */
+  scene->film->set_use_approximate_shadow_catcher(
+      std::none_of(passes.begin(), passes.end(), [](const PassRequest &p) {
+        return p.type == PASS_SHADOW_CATCHER;
+      }));
+
   /* Camera. Blender cameras look down -Z, Cycles cameras down +Z. */
   {
     PyObject *cam = required(desc, "camera");
@@ -1367,6 +1432,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       object->name = ustring("background_light");
       /* As Blender's Cycles lists the world in Cryptomatte Asset. */
       object->set_asset_name(ustring("World"));
+      /* As Blender's Cycles: the world lights shadow catchers. */
+      object->set_is_shadow_catcher(true);
       object->set_geometry(light);
     }
     else {
@@ -1381,6 +1448,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     scene->default_background->tag_update(scene);
     /* The world's light group, as Blender's Cycles. */
     scene->background->set_lightgroup(ustring(world ? get_string(world, "lightgroup", "") : ""));
+    /* The world's Ray Visibility (its shadow setting does not apply). */
+    scene->background->set_visibility(world ? get_visibility(world, "visibility") :
+                                              uint(PATH_RAY_VISIBILITY_ALL));
   }
 
   /* Lights, with Blender's units: colour times power, through a white
@@ -1416,6 +1486,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         spot->set_radius(get_float(l, "radius", 0.0f));
         spot->set_angle(get_float(l, "spot_size", 0.785f));
         spot->set_smooth(get_float(l, "spot_blend", 0.15f));
+        spot->set_is_sphere(get_bool(l, "is_sphere", true));
         light = spot;
       }
       else if (type == "AREA") {
@@ -1429,12 +1500,15 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       else if (type == "POINT") {
         PointLight *point = scene->create_node<PointLight>();
         point->set_radius(get_float(l, "radius", 0.0f));
+        point->set_is_sphere(get_bool(l, "is_sphere", true));
         light = point;
       }
       else {
         throw InputError{"unknown light type " + type};
       }
       light->set_strength(get_float3(l, "color", one_float3()) * get_float(l, "energy", 10.0f));
+      light->set_cast_shadow(get_bool(l, "cast_shadow", true));
+      light->set_use_mis(get_bool(l, "use_mis", true));
       array<Node *> shaders;
       shaders.push_back_slow(light_shader);
       light->set_used_shaders(shaders);
@@ -1442,6 +1516,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       object->name = ustring(get_string(l, "name", "light"));
       object->set_asset_name(ustring(get_string(l, "asset_name", object->name.string())));
       object->set_lightgroup(ustring(get_string(l, "lightgroup", "")));
+      /* A light lights shadow catchers when it is one itself, as in Blender's
+       * Cycles (lights are by default). */
+      set_object_visibility(object, l);
       object->set_geometry(light);
       object->set_tfm(m[m.size() / 2]);
     }
@@ -1585,6 +1662,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       object->set_asset_name(ustring(get_string(d, "asset_name", object->name.string())));
       object->set_geometry(mesh);
       object->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
+      set_object_visibility(object, d);
       /* Emission of the object goes to its light group's pass. */
       object->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
       object->set_tfm(m[m.size() / 2]);
@@ -1620,6 +1698,17 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         fur->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
       }
       fur->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
+      /* The Fur object's own visibility, holdout and shadow catcher; without
+       * them the fur takes its skin's. */
+      if (item(d, "visibility")) {
+        fur->set_visibility(int(get_visibility(d, "visibility")));
+      }
+      if (item(d, "holdout")) {
+        fur->set_holdout(get_bool(d, "holdout", false) ? 1 : 0);
+      }
+      if (item(d, "shadow_catcher")) {
+        fur->set_shadow_catcher(get_bool(d, "shadow_catcher", false) ? 1 : 0);
+      }
       fur->set_filepath(ustring(filepath));
       Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;
       fur->set_skin_object(skin_object);

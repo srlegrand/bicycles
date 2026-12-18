@@ -30,6 +30,15 @@ class BicyclesSceneSettings(bpy.types.PropertyGroup):
                     "large images; finished tiles wait in a file in Blender's temporary directory (as Cycles)")
     tile_size: IntProperty(name="Tile Size", default=2048, min=8, max=65536, subtype='PIXEL',
                            description="Width and height of a tile")
+    # Film > Transparent's settings, as Blender keeps them in Cycles' own scene
+    # settings (Transparent itself is Blender's Render > Film switch).
+    film_transparent_glass: BoolProperty(
+        name="Transparent Glass", default=False,
+        description="Render transmissive surfaces as transparent, for compositing glass over another "
+                    "background (as Cycles)")
+    film_transparent_roughness: FloatProperty(
+        name="Roughness Threshold", default=0.1, min=0.0, max=1.0,
+        description="For transparent transmission, keep surfaces with roughness above the threshold opaque")
 
 
 def _poll_skin(self, obj):
@@ -68,18 +77,34 @@ class BicyclesViewLayerSettings(bpy.types.PropertyGroup):
                                          description="Direct light scattered in volumes")
     use_pass_volume_indirect: BoolProperty(name="Volume Indirect", default=False,
                                            description="Indirect light scattered in volumes")
+    use_pass_shadow_catcher: BoolProperty(
+        name="Shadow Catcher", default=False,
+        description="Pass containing shadows and light which is to be multiplied into backdrop (as Cycles: "
+                    "Combined then leaves the shadow catchers out)")
 
 
-classes = [BicyclesSceneSettings, BicyclesFurSettings, BicyclesViewLayerSettings]
+class BicyclesWorldVisibility(bpy.types.PropertyGroup):
+    """The world's Ray Visibility, as Blender keeps it in Cycles' own world
+    settings."""
+    camera: BoolProperty(name="Camera", default=True)
+    diffuse: BoolProperty(name="Diffuse", default=True)
+    glossy: BoolProperty(name="Glossy", default=True)
+    transmission: BoolProperty(name="Transmission", default=True)
+    scatter: BoolProperty(name="Volume Scatter", default=True)
+
+
+classes = [BicyclesSceneSettings, BicyclesFurSettings, BicyclesViewLayerSettings, BicyclesWorldVisibility]
 
 
 def register():
     bpy.types.Scene.bicycles = PointerProperty(type=BicyclesSceneSettings)
     bpy.types.Object.bicycles_fur = PointerProperty(type=BicyclesFurSettings)
     bpy.types.ViewLayer.bicycles = PointerProperty(type=BicyclesViewLayerSettings)
+    bpy.types.World.bicycles_visibility = PointerProperty(type=BicyclesWorldVisibility)
 
 
 def unregister():
+    del bpy.types.World.bicycles_visibility
     del bpy.types.ViewLayer.bicycles
     del bpy.types.Object.bicycles_fur
     del bpy.types.Scene.bicycles

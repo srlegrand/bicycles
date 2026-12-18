@@ -32,6 +32,7 @@ PASSES = (
     ("use_pass_emit", "layer", "Emission", "RGB", 'COLOR', "emission"),
     ("use_pass_environment", "layer", "Environment", "RGB", 'COLOR', "background"),
     ("use_pass_ambient_occlusion", "layer", "Ambient Occlusion", "RGB", 'COLOR', "ao"),
+    ("use_pass_shadow_catcher", "bicycles", "Shadow Catcher", "RGB", 'COLOR', "shadow_catcher"),
 )
 
 # Blender's falloff of the mist pass, as Blender's Cycles turns it into a power.

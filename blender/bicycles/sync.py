@@ -193,6 +193,11 @@ def world_description(scene):
 
 def world_with_graph(scene, warnings):
     d = world_description(scene)
+    v = getattr(scene.world, "bicycles_visibility", None) if scene.world is not None else None
+    if v is not None:
+        # Ray Visibility; shadow rays never see the world.
+        d["visibility"] = [bool(v.camera), bool(v.diffuse), bool(v.glossy), bool(v.transmission), True,
+                           bool(v.scatter)]
     d["lightgroup"] = (getattr(scene.world, "lightgroup", "") or "") if scene.world is not None else ""
     g = shading.world_graph(scene.world, warnings) if scene.world is not None else None
     if g is not None:
@@ -241,10 +246,51 @@ def lightgroup(inst):
     return group
 
 
+def ray_visibility(ob):
+    """Ray Visibility of an object, in the order the module reads it: camera,
+    diffuse, glossy, transmission, shadow, volume scatter."""
+    return [bool(ob.visible_camera), bool(ob.visible_diffuse), bool(ob.visible_glossy),
+            bool(ob.visible_transmission), bool(ob.visible_shadow), bool(ob.visible_volume_scatter)]
+
+
+def masks(ob, parent, view_layer):
+    """Ray visibility, holdout and shadow catcher of an object, as Blender's
+    Cycles sets them: the object's visibility and its instancer's (`parent`,
+    the object itself when it is not an instance) together; holdout from the
+    instancer, its collection's Holdout too; a collection's Indirect Only hides
+    it from the camera; a shadow catcher when either is one."""
+    ob, parent = ob.original, parent.original
+    vis = ray_visibility(ob)
+    if parent is not ob:
+        vis = [a and b for a, b in zip(vis, ray_visibility(parent))]
+    holdout = bool(parent.is_holdout)
+    indirect_only = False
+    if view_layer is not None:
+        try:
+            holdout = holdout or bool(parent.holdout_get(view_layer=view_layer))
+            indirect_only = bool(parent.indirect_only_get(view_layer=view_layer))
+        except (RuntimeError, TypeError):
+            pass
+    if indirect_only and not holdout:
+        vis[0] = False
+    return {"visibility": vis, "holdout": holdout,
+            "shadow_catcher": bool(ob.is_shadow_catcher or parent.is_shadow_catcher)}
+
+
+def instance_masks(inst, view_layer):
+    parent = inst.parent if inst.is_instance and inst.parent is not None else inst.object
+    return masks(inst.object, parent, view_layer)
+
+
 def light_description(obj, matrices, group=""):
     light = obj.data
     d = {"name": obj.name, "type": light.type, "matrices": matrices, "color": tuple(light.color[:3]),
-         "energy": float(light.energy), "asset_name": asset_name(obj), "lightgroup": group}
+         "energy": float(light.energy), "asset_name": asset_name(obj), "lightgroup": group,
+         "cast_shadow": bool(light.use_shadow),
+         # Multiple importance sampling, as Blender's Cycles keeps it in its
+         # own light settings (on by default): the light is also found by
+         # rays that hit it, so the camera and glossy surfaces see it.
+         "use_mis": bool(getattr(getattr(light, "cycles", None), "use_multiple_importance_sampling", True))}
     if light.type == 'SUN':
         d["angle"] = float(light.angle)
     elif light.type in {'POINT', 'SPOT'}:
@@ -252,6 +298,8 @@ def light_description(obj, matrices, group=""):
         if light.type == 'SPOT':
             d["spot_size"] = float(light.spot_size)
             d["spot_blend"] = float(light.spot_blend)
+        # A sphere, as Blender's Cycles, unless Soft Falloff is on.
+        d["is_sphere"] = not bool(getattr(light, "use_soft_falloff", True))
     elif light.type == 'AREA':
         square = light.shape in {'SQUARE', 'DISK'}
         d["size_x"] = float(light.size)
@@ -331,6 +379,9 @@ def scene_description(engine, depsgraph, module):
         "samples": settings.samples, "threads": settings.threads,
         "use_adaptive_sampling": settings.use_adaptive_sampling, "adaptive_threshold": settings.adaptive_threshold,
         "seed": settings.seed, "clamp_indirect": settings.clamp_indirect,
+        "film_transparent": bool(r.film_transparent),
+        "film_transparent_glass": bool(settings.film_transparent_glass),
+        "film_transparent_roughness": float(settings.film_transparent_roughness),
         "motion_blur": motion_blur and steps > 1, "motion_steps": steps, "shutter": shutter,
         "camera": {
             "matrices": np.concatenate(cam_matrices),
@@ -361,6 +412,12 @@ def scene_description(engine, depsgraph, module):
 
     mesh_index = {}
     warnings = []
+    view_layer = depsgraph.view_layer
+    # Skins of Fur objects stay in the scene when no ray sees them, so their
+    # fur can still bind to them.
+    skins = {ob.bicycles_fur.skin.name for ob in scene.objects
+             if getattr(ob, "bicycles_fur", None) is not None and ob.bicycles_fur.enabled
+             and ob.bicycles_fur.skin is not None}
     materials_cache = {}
     desc["world"] = world_with_graph(scene, warnings)
     for inst in depsgraph.object_instances:
@@ -371,9 +428,16 @@ def scene_description(engine, depsgraph, module):
             matrices = [matrix16(inst.matrix_world)]
         matrices = np.concatenate(matrices)
         if ob.type == 'LIGHT':
-            desc["lights"].append(light_description(ob, matrices, lightgroup(inst)))
+            light = light_description(ob, matrices, lightgroup(inst))
+            light.update(instance_masks(inst, view_layer))
+            if any(light["visibility"]):
+                desc["lights"].append(light)
             continue
         if ob.type not in MESH_TYPES:
+            continue
+        object_masks = instance_masks(inst, view_layer)
+        if not any(object_masks["visibility"]) and (inst.is_instance or ob.original.name not in skins):
+            # As Blender's Cycles: an object no ray sees is left out.
             continue
         materials = [material_with_graph(slot.material, warnings, materials_cache) for slot in ob.material_slots] \
             or [material_with_graph(None, warnings, materials_cache)]
@@ -388,6 +452,7 @@ def scene_description(engine, depsgraph, module):
                  # Cryptomatte Object and Asset names, as Blender's Cycles:
                  # instances share their object's name.
                  "object_name": ob.original.name, "asset_name": asset_name(ob)}
+        entry.update(object_masks)
         if steps > 1:
             motion = []
             for i in range(steps):
@@ -419,6 +484,8 @@ def scene_description(engine, depsgraph, module):
              "pass_index": int(ob.pass_index),
              # The Fur object's light group; empty takes the skin's.
              "lightgroup": ob.lightgroup or ""}
+        # The Fur object's own Visibility settings, as a Curves object's.
+        d.update(masks(ob, ob, view_layer))
         if fur.material is not None:
             d["material_pass_index"] = int(fur.material.pass_index)
             d["material_name"] = fur.material.name

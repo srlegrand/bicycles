@@ -69,6 +69,102 @@ class RENDER_PT_bicycles_motion_blur(BicyclesPanel, bpy.types.Panel):
         layout.prop(context.scene.bicycles, "motion_steps")
 
 
+class RENDER_PT_bicycles_film(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Film"
+    bl_context = "render"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        rd = context.scene.render
+        s = context.scene.bicycles
+        layout.prop(rd, "film_transparent", text="Transparent")
+        col = layout.column()
+        col.active = rd.film_transparent
+        col.prop(s, "film_transparent_glass", text="Transparent Glass")
+        sub = col.column()
+        sub.active = rd.film_transparent and s.film_transparent_glass
+        sub.prop(s, "film_transparent_roughness", text="Roughness Threshold")
+
+
+# Object types whose Visibility settings Bicycles renders: what Blender's
+# Cycles shows them for, and Fur objects.
+GEOMETRY_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}
+
+
+def _is_fur(ob):
+    fur = getattr(ob, "bicycles_fur", None)
+    return ob.type == 'EMPTY' and fur is not None and fur.enabled
+
+
+class OBJECT_PT_bicycles_visibility_mask(BicyclesPanel, bpy.types.Panel):
+    """Shadow Catcher under Blender's own Mask > Holdout, as Blender's Cycles
+    Visibility panel has them."""
+    bl_label = "Shadow Catcher"
+    bl_context = "object"
+    bl_parent_id = "OBJECT_PT_visibility"
+    bl_options = {'HIDE_HEADER'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return super().poll(context) and ob is not None and (ob.type in GEOMETRY_TYPES or _is_fur(ob))
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        ob = context.object
+        # Blender's own Visibility panel ends with Mask > Holdout.
+        layout.column(heading=" ").prop(ob, "is_shadow_catcher")
+
+
+class OBJECT_PT_bicycles_visibility_rays(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Ray Visibility"
+    bl_context = "object"
+    bl_parent_id = "OBJECT_PT_visibility"
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return super().poll(context) and ob is not None and (
+            ob.type in GEOMETRY_TYPES or ob.type == 'LIGHT' or _is_fur(ob))
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        ob = context.object
+        col = layout.column()
+        col.prop(ob, "visible_camera", text="Camera")
+        col.prop(ob, "visible_diffuse", text="Diffuse")
+        col.prop(ob, "visible_glossy", text="Glossy")
+        col.prop(ob, "visible_transmission", text="Transmission")
+        col.prop(ob, "visible_volume_scatter", text="Volume Scatter")
+        if ob.type != 'LIGHT':
+            col.prop(ob, "visible_shadow", text="Shadow")
+
+
+class WORLD_PT_bicycles_ray_visibility(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Ray Visibility"
+    bl_context = "world"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.world is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        v = context.world.bicycles_visibility
+        col = layout.column()
+        for prop in ("camera", "diffuse", "glossy", "transmission", "scatter"):
+            col.prop(v, prop)
+
+
 class OBJECT_PT_bicycles_fur(BicyclesPanel, bpy.types.Panel):
     bl_label = "Bicycles Fur"
     bl_context = "object"
@@ -146,6 +242,7 @@ class VIEWLAYER_PT_bicycles_passes_light(BicyclesPanel, bpy.types.Panel):
         col.prop(vl, "use_pass_emit", text="Emission")
         col.prop(vl, "use_pass_environment")
         col.prop(vl, "use_pass_ambient_occlusion", text="Ambient Occlusion")
+        col.prop(own, "use_pass_shadow_catcher")
 
 
 class VIEWLAYER_PT_bicycles_passes_crypto(BicyclesPanel, bpy.types.Panel):
@@ -292,10 +389,12 @@ def unregister():
 
 
 classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
+           RENDER_PT_bicycles_film, WORLD_PT_bicycles_ray_visibility,
            OBJECT_PT_bicycles_fur, OBJECT_PT_bicycles_lightgroup, WORLD_PT_bicycles_lightgroup,
            OBJECT_OT_bicycles_fur_add]
 
 # Registered after Blender's own Passes panel has Bicycles among its engines.
 child_classes = [VIEWLAYER_PT_bicycles_passes_data, VIEWLAYER_PT_bicycles_passes_light,
                  VIEWLAYER_PT_bicycles_passes_crypto, VIEWLAYER_PT_bicycles_passes_aov,
-                 VIEWLAYER_PT_bicycles_passes_lightgroups, MATERIAL_PT_bicycles_settings]
+                 VIEWLAYER_PT_bicycles_passes_lightgroups, MATERIAL_PT_bicycles_settings,
+                 OBJECT_PT_bicycles_visibility_mask, OBJECT_PT_bicycles_visibility_rays]
