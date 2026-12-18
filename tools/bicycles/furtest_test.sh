@@ -173,6 +173,14 @@ check ladder_subdiv 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.0 BICYCLES_
   "$BIN" "${L[@]}" --subdiv 1 --output "$OUT/ladder_subdiv.png" "${R[@]}"
 check_log ladder_subdiv "^Degradation: motion_keys$"
 check_peak ladder_subdiv 1.0
+# The skin is tessellated again after the step down, so its BVH is built again
+# instead of refitted over freed vertex buffers (a crash in about half of the
+# runs before, in builds without OpenSubdiv): run it a few more times.
+for r in 2 3 4 5; do
+  check "ladder_subdiv_$r" 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.0 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+    "$BIN" "${L[@]}" --subdiv 1 --output "$OUT/x.png" "${R[@]}"
+  check_log "ladder_subdiv_$r" "^Degradation: motion_keys$"
+done
 check ladder_early 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.4 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" "${L[@]}" --output "$OUT/ladder_early.png" "${R[@]}"
 check_log ladder_early "chosen before its keys were made"
