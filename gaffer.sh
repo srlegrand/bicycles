@@ -64,6 +64,8 @@ SCRIPT="$OUT/alab_fur.gfr"
 if [ "$MODE" = render ]; then
   "$GAFFER_ROOT/bin/gaffer" execute -script "$SCRIPT" -nodes Render
   echo "Rendered $OUT/alab_fur.exr"
+  # What the render took to fit its memory budget, and the fur it rendered.
+  "$GAFFER_ROOT/bin/gaffer" env oiiotool --info -v "$OUT/alab_fur.exr" 2>/dev/null | grep -E '^ *bicycles:' || true
   exit 0
 fi
 
