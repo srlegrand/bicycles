@@ -94,15 +94,19 @@ if [ "$GAFFER" = 1 ]; then
   "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":"$PWD":Z -v "$GAFFER_BICYCLES_SOURCE":"$GAFFER_BICYCLES_SOURCE":Z \
     -e GAFFER_ROOT="$GAFFER_ROOT" -e GAFFER_BICYCLES_SOURCE="$GAFFER_BICYCLES_SOURCE" \
     -w "$PWD" "$IMAGE" bash -euo pipefail -c '
-# Bicycles against the OpenImageIO, OpenColorIO, Embree, oneTBB and OpenSubdiv of the Gaffer release,
-# in namespace bcl and position independent, so it links into a Gaffer
-# extension next to the Cycles that Gaffer ships.
-cmake -G Ninja -S "$PWD" -B "$PWD/build/gaffer-bicycles" \
+# Bicycles against the OpenImageIO, OpenColorIO, Embree, oneTBB, OpenSubdiv, OSL and OpenVDB of the
+# Gaffer release, in namespace bcl and position independent, so it links into a Gaffer
+# extension next to the Cycles that Gaffer ships. Gaffer's oslc compiles the OSL shaders,
+# so it runs with Gaffer's libraries (Cycles' CMake puts its LD_LIBRARY_PATH variable in
+# the environment of the tools it runs at build time).
+cmake -G Ninja -S "$PWD" -B "$PWD/build/gaffer-bicycles" -DLD_LIBRARY_PATH="$GAFFER_ROOT/lib" \
   -DCMAKE_BUILD_TYPE=Release -DWITH_LIBS_PRECOMPILED=OFF -DCMAKE_PREFIX_PATH="$GAFFER_ROOT" \
   -DEMBREE_ROOT_DIR="$GAFFER_ROOT" -DTBB_ROOT_DIR="$GAFFER_ROOT" \
   -DCYCLES_NAMESPACE=bcl -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DOPENSUBDIV_ROOT_DIR="$GAFFER_ROOT" \
+  -DOSL_ROOT_DIR="$GAFFER_ROOT" -DOSL_SHADER_DIR="$GAFFER_ROOT/shaders" \
+  -DOPENVDB_ROOT_DIR="$GAFFER_ROOT" -DNANOVDB_ROOT_DIR="$GAFFER_ROOT" \
   -DWITH_CYCLES_ALEMBIC=OFF -DWITH_CYCLES_OPENIMAGEDENOISE=OFF -DWITH_CYCLES_OPENSUBDIV=ON \
-  -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_USD=OFF \
+  -DWITH_CYCLES_OPENVDB=ON -DWITH_CYCLES_NANOVDB=ON -DWITH_CYCLES_OSL=ON -DWITH_CYCLES_USD=OFF \
   -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
   -DWITH_CYCLES_DEVICE_HIP=OFF -DWITH_CYCLES_DEVICE_HIPRT=OFF -DWITH_CYCLES_DEVICE_METAL=OFF \
   -DWITH_CYCLES_DEVICE_ONEAPI=OFF -DWITH_CYCLES_NATIVE_ONLY=ON -DWITH_CYCLES_PATH_GUIDING=OFF \
