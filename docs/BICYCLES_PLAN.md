@@ -50,7 +50,7 @@ Open:
 ### 7. Blender addon
 Render engine `BICYCLES` for stock Blender 5.2.0, own scene sync, Fur object.
 The addon lives in `blender/` in this repo. Its compiled module is built by `build.sh` against Blender 5.2.0's Python 3.13 and library versions, so stock Blender 5.2.0 loads it. Blender itself is never forked or changed.
-Status: slice 3 done 18/12/2026 (see Done): material, world and fur node trees, UV maps, colour attributes, image textures. Slice 2 done 18/12/2026 (see Done): the render shown while it runs, render regions, tiles as Cycles. Slice 1 done 18/12/2026 (see Done): render engine `BICYCLES`, scene sync at every motion step, Fur objects, `./blender.sh`, `./build.sh --blender`, Blender `-b` tests.
+Status: slice 4 (render passes and EXR output with metadata) in progress 18/12/2026 05:24 UTC. Slice 3 done 18/12/2026 (see Done): material, world and fur node trees, UV maps, colour attributes, image textures. Slice 2 done 18/12/2026 (see Done): the render shown while it runs, render regions, tiles as Cycles. Slice 1 done 18/12/2026 (see Done): render engine `BICYCLES`, scene sync at every motion step, Fur objects, `./blender.sh`, `./build.sh --blender`, Blender `-b` tests.
 Open:
 - Render passes and EXR output with metadata.
 - Shading left for later: packed and generated images (Bicycles reads image files only), RGB, Vector and Float Curve nodes, Script nodes, light node trees, object attributes in Attribute nodes. Each renders as a missing image or is left out, with a warning.
