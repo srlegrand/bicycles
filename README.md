@@ -37,7 +37,7 @@ The same shot with the fur material's node tree changed to a Principled Hair BSD
 
 ![The ALab stoat at frame 1030, its fur colour graded with RGB Curves and a Float Curve by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_graded.png)
 
-The same shot with the fur colour graded in the fur material by curve nodes, which Bicycles now renders: an RGB Curves S curve on the groom's `strand_color`, times a Float Curve on Hair Info Intercept that darkens each strand toward its root (`./blender.sh --render OUT.png --fur-grade`, 18/12/2026). All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 71 s of rendering on the 2-core test box. Mean brightness 155.9 of 255 against 159.2 without the grade; the render without `--fur-grade`, made in the same run, is the same to the byte as the one above. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+The same shot with the fur colour graded in the fur material by curve nodes, which Bicycles now renders: an RGB Curves S curve on the groom's `strand_color`, times a Float Curve on Hair Info Intercept that darkens each strand toward its root (`./blender.sh --render OUT.png --fur-grade`, 18/12/2026). All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 71 s of rendering on the 2-core test box. Mean brightness 155.9 of 255 against 159.2 without the grade; the render without `--fur-grade`, made in the same run, is the same to the byte as the first Blender render above. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ![The ALab stoat at frame 1030 through the shot camera, rendered by Bicycles in Blender 5.2.0](docs/blender_alab_stoat_1030_shot.png)
 
