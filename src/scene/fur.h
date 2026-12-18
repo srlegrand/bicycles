@@ -91,6 +91,15 @@ class FurProcedural : public Procedural {
   NODE_SOCKET_API(ustring, prim_path)
   /* Object whose mesh the fur is bound to. Its transform and motion are used. */
   NODE_SOCKET_API(Object *, skin_object)
+  /* Further objects that place the same skin mesh elsewhere (instances of a
+   * furred character): each gets the same fur, made once. Their objects share
+   * the fur's Hair nodes, so the keys and the BVH of the fur are in memory once
+   * however many instances there are, as Cycles shares instanced geometry. Each
+   * takes its own transform and motion, and its own visibility, holdout,
+   * shadow catcher, asset name, pass index, light group, AO distance and
+   * shadow caustics wherever the fur takes the skin's. An object whose
+   * geometry is not the skin object's mesh gets no fur, with a warning. */
+  NODE_SOCKET_API_ARRAY(array<Node *>, instance_objects)
   /* Surface shader for the fur. */
   NODE_SOCKET_API(Shader *, shader)
   /* Strands per Hair node. Each chunk gets its own BVH, which bounds the memory
@@ -177,10 +186,16 @@ class FurProcedural : public Procedural {
     return num_strands_linear_;
   }
 
-  /* Statistics of the last generate. */
+  /* Statistics of the last generate. Strands are counted once for the fur,
+   * however many objects place it: `num_placements_rendered` is how many do
+   * (the skin object and the instance objects some ray sees). */
   size_t num_strands_rendered() const
   {
     return num_strands_rendered_;
+  }
+  size_t num_placements_rendered() const
+  {
+    return chunks_.empty() ? 0 : placements_.size();
   }
   size_t num_strands_dropped() const
   {
@@ -198,7 +213,8 @@ class FurProcedural : public Procedural {
  private:
   struct Chunk {
     Hair *hair = nullptr;
-    Object *object = nullptr;
+    /* One object per placement (`placements_`), all sharing `hair`. */
+    vector<Object *> objects;
     /* Range in `order_`. */
     size_t first = 0;
     size_t count = 0;
@@ -223,7 +239,15 @@ class FurProcedural : public Procedural {
   /* Whether `chunk`, as its keys are now and placed by `tfm`, is far enough from
    * `camera` for linear curves (see can_use_linear_curves). */
   bool chunk_far_enough(const Chunk &chunk, const Transform &tfm, const Camera *camera) const;
-  void build_chunks(Scene *scene);
+  /* The same at every placement of the chunk. */
+  bool chunk_far_enough_everywhere(const Chunk &chunk, const Camera *camera) const;
+  /* The ray visibility the fur's objects get at a placement: the fur's own, or
+   * that object's. */
+  uint fur_visibility_at(const Object *placement) const;
+  /* The objects that place the fur: the skin object and the instance objects
+   * that hold its mesh, those some ray sees, without repeats. */
+  vector<Object *> find_placements() const;
+  void build_chunks(Scene *scene, size_t num_placements);
   void clear_chunks(Scene *scene);
 
   FurGroom groom_;
@@ -241,6 +265,8 @@ class FurProcedural : public Procedural {
   vector<float3> local_;
 
   vector<Chunk> chunks_;
+  /* Objects placing the fur at the last generate (see find_placements). */
+  vector<Object *> placements_;
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
   bool motion_keys_reduced_ = false;

@@ -94,6 +94,7 @@ NODE_DEFINE(FurProcedural)
   SOCKET_STRING(filepath, "Filepath", ustring());
   SOCKET_STRING(prim_path, "Prim Path", ustring());
   SOCKET_NODE(skin_object, "Skin Object", Object::get_node_type());
+  SOCKET_NODE_ARRAY(instance_objects, "Instance Objects", Object::get_node_type());
   SOCKET_NODE(shader, "Shader", Shader::get_node_type());
   SOCKET_INT(strands_per_chunk, "Strands Per Chunk", 1000000);
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
@@ -399,8 +400,8 @@ void FurProcedural::clear_chunks(Scene *scene)
   std::set<Object *> objects;
   std::set<Geometry *> geometry;
   for (Chunk &chunk : chunks_) {
-    if (chunk.object) {
-      objects.insert(chunk.object);
+    for (Object *object : chunk.objects) {
+      objects.insert(object);
     }
     if (chunk.hair) {
       geometry.insert(chunk.hair);
@@ -413,42 +414,66 @@ void FurProcedural::clear_chunks(Scene *scene)
     scene->delete_nodes(geometry, this);
   }
   chunks_.clear();
+  placements_.clear();
   num_strands_rendered_ = 0;
   num_chunks_linear_ = 0;
   num_strands_linear_ = 0;
 }
 
-void FurProcedural::build_chunks(Scene *scene)
+void FurProcedural::build_chunks(Scene *scene, const size_t num_placements)
 {
   const size_t per_chunk = size_t(max(strands_per_chunk, 1000));
   const size_t num = order_.size();
   const size_t num_chunks = (num + per_chunk - 1) / per_chunk;
-  if (chunks_.size() == num_chunks) {
-    return;
-  }
-  clear_chunks(scene);
-  chunks_.resize(num_chunks);
-  for (size_t c = 0; c < num_chunks; c++) {
-    Chunk &chunk = chunks_[c];
-    chunk.first = c * per_chunk;
-    chunk.count = std::min(per_chunk, num - chunk.first);
-    chunk.num_cvs = 0;
-    for (size_t i = chunk.first; i < chunk.first + chunk.count; i++) {
-      chunk.num_cvs += size_t(groom_.strand_num_cvs[order_[i]]);
+  auto add_object = [&](Chunk &chunk) {
+    Object *object = scene->create_node<Object>();
+    object->set_owner(this);
+    /* Every chunk carries the fur's own name, so Cryptomatte and anything
+     * else keyed on object names sees one fur object, not one per chunk or
+     * per instance. */
+    object->name = name;
+    object->set_geometry(chunk.hair);
+    chunk.objects.push_back(object);
+  };
+  if (chunks_.size() != num_chunks) {
+    clear_chunks(scene);
+    chunks_.resize(num_chunks);
+    for (size_t c = 0; c < num_chunks; c++) {
+      Chunk &chunk = chunks_[c];
+      chunk.first = c * per_chunk;
+      chunk.count = std::min(per_chunk, num - chunk.first);
+      chunk.num_cvs = 0;
+      for (size_t i = chunk.first; i < chunk.first + chunk.count; i++) {
+        chunk.num_cvs += size_t(groom_.strand_num_cvs[order_[i]]);
+      }
+      chunk.hair = scene->create_node<Hair>();
+      chunk.hair->set_owner(this);
+      chunk.hair->name = ustring(string_printf("%s_fur_%zu", name.c_str(), c));
+      /* Each chunk's objects right after its Hair, so with one placement the
+       * scene holds its nodes in the same order as before instances. */
+      while (chunk.objects.size() < num_placements) {
+        add_object(chunk);
+      }
     }
-    chunk.hair = scene->create_node<Hair>();
-    chunk.hair->set_owner(this);
-    chunk.hair->name = ustring(string_printf("%s_fur_%zu", name.c_str(), c));
-    chunk.object = scene->create_node<Object>();
-    chunk.object->set_owner(this);
-    /* Every chunk carries the fur's own name, so Cryptomatte and anything else
-     * keyed on object names sees one fur object, not one per chunk. */
-    chunk.object->name = name;
-    chunk.object->set_geometry(chunk.hair);
+  }
+  /* One object per placement and chunk, every placement's sharing the chunk's
+   * Hair: Cycles then builds the chunk's BVH once and instances it. */
+  std::set<Object *> surplus;
+  for (Chunk &chunk : chunks_) {
+    while (chunk.objects.size() > num_placements) {
+      surplus.insert(chunk.objects.back());
+      chunk.objects.pop_back();
+    }
+    while (chunk.objects.size() < num_placements) {
+      add_object(chunk);
+    }
+  }
+  if (!surplus.empty()) {
+    scene->delete_nodes(surplus, this);
   }
 }
 
-uint FurProcedural::fur_visibility() const
+uint FurProcedural::fur_visibility_at(const Object *placement) const
 {
   if (visibility >= 0) {
     return uint(visibility) & PATH_RAY_VISIBILITY_ALL;
@@ -456,8 +481,42 @@ uint FurProcedural::fur_visibility() const
   /* Only the ray visibility bits: a host that sets more on the skin (all bits
    * set, say) would make the fur seen by the shadow catcher's rays as well,
    * as if it were a shadow catcher. */
-  return (skin_object ? skin_object->get_visibility() : uint(PATH_RAY_VISIBILITY_ALL)) &
+  return (placement ? placement->get_visibility() : uint(PATH_RAY_VISIBILITY_ALL)) &
          PATH_RAY_VISIBILITY_ALL;
+}
+
+vector<Object *> FurProcedural::find_placements() const
+{
+  vector<Object *> placements;
+  const Geometry *skin = skin_object ? skin_object->get_geometry() : nullptr;
+  auto add = [&](Object *object) {
+    if (std::find(placements.begin(), placements.end(), object) == placements.end() &&
+        fur_visibility_at(object) != PATH_RAY_VISIBILITY_NONE)
+    {
+      placements.push_back(object);
+    }
+  };
+  if (skin_object) {
+    add(skin_object);
+  }
+  for (Node *node : instance_objects) {
+    Object *object = static_cast<Object *>(node);
+    if (object == nullptr) {
+      continue;
+    }
+    if (object->get_geometry() != skin) {
+      LOG_WARNING << "Fur " << name << ": instance object " << object->name
+                  << " does not hold the skin object's mesh, no fur there.";
+      continue;
+    }
+    add(object);
+  }
+  return placements;
+}
+
+uint FurProcedural::fur_visibility() const
+{
+  return fur_visibility_at(skin_object);
 }
 
 void FurProcedural::generate(Scene *scene, Progress &progress)
@@ -470,7 +529,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     clear_chunks(scene);
     return;
   }
-  if (fur_visibility() == PATH_RAY_VISIBILITY_NONE) {
+  const vector<Object *> placements = find_placements();
+  if (placements.empty()) {
     /* As Blender's Cycles leaves out objects no ray sees: nothing to build. */
     LOG_INFO << "Fur " << name << " is visible to no ray, left out.";
     clear_chunks(scene);
@@ -521,7 +581,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     return;
   }
 
-  build_chunks(scene);
+  build_chunks(scene, placements.size());
+  placements_ = placements;
 
   const array<int> &triangles = *surface.triangles;
   const size_t num_verts = surface.num_verts;
@@ -714,7 +775,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     /* Degradation ladder: linear curves for the chunks far enough from the
      * camera, decided from the keys just made. */
     chunk.linear = linear_curves_ && scene->params.hair_shape == CURVE_THICK &&
-                   chunk_far_enough(chunk, skin_object->get_tfm(), scene->camera);
+                   chunk_far_enough_everywhere(chunk, scene->camera);
     hair->curve_shape = chunk.linear ? CURVE_THICK_LINEAR : scene->params.hair_shape;
     if (chunk.linear) {
       num_chunks_linear_++;
@@ -727,24 +788,32 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     hair->tag_curve_shader_modified();
     hair->tag_update(scene, true);
 
-    Object *object = chunk.object;
-    object->set_tfm(skin_object->get_tfm());
-    object->set_motion(skin_object->get_motion());
-    object->set_visibility(fur_visibility());
-    object->set_use_holdout(holdout >= 0 ? holdout != 0 : skin_object->get_use_holdout());
-    object->set_is_shadow_catcher(shadow_catcher >= 0 ? shadow_catcher != 0 :
-                                                        skin_object->get_is_shadow_catcher());
-    if (object->is_shadow_catcher_is_modified()) {
-      scene->tag_shadow_catcher_modified();
+    /* Each placement's object takes that placement's transform and motion,
+     * and its settings wherever the fur takes the skin's. */
+    for (size_t k = 0; k < placements_.size(); k++) {
+      const Object *place = placements_[k];
+      Object *object = chunk.objects[k];
+      object->set_tfm(place->get_tfm());
+      /* Socket array setters take over the array: hand over a copy. */
+      array<Transform> motion = place->get_motion();
+      object->set_motion(motion);
+      object->set_visibility(fur_visibility_at(place));
+      object->set_use_holdout(holdout >= 0 ? holdout != 0 : place->get_use_holdout());
+      object->set_is_shadow_catcher(shadow_catcher >= 0 ? shadow_catcher != 0 :
+                                                          place->get_is_shadow_catcher());
+      if (object->is_shadow_catcher_is_modified()) {
+        scene->tag_shadow_catcher_modified();
+      }
+      object->set_asset_name(place->get_asset_name());
+      object->set_pass_id(pass_id >= 0 ? pass_id : place->get_pass_id());
+      object->set_lightgroup(lightgroup.empty() ? place->get_lightgroup() : lightgroup);
+      object->set_ao_distance(ao_distance >= 0.0f ? ao_distance : place->get_ao_distance());
+      object->set_is_caustics_caster(caustics_caster >= 0 ? caustics_caster != 0 :
+                                                            place->get_is_caustics_caster());
+      object->set_is_caustics_receiver(caustics_receiver >= 0 ?
+                                           caustics_receiver != 0 :
+                                           place->get_is_caustics_receiver());
     }
-    object->set_asset_name(skin_object->get_asset_name());
-    object->set_pass_id(pass_id >= 0 ? pass_id : skin_object->get_pass_id());
-    object->set_lightgroup(lightgroup.empty() ? skin_object->get_lightgroup() : lightgroup);
-    object->set_ao_distance(ao_distance >= 0.0f ? ao_distance : skin_object->get_ao_distance());
-    object->set_is_caustics_caster(caustics_caster >= 0 ? caustics_caster != 0 :
-                                                          skin_object->get_is_caustics_caster());
-    object->set_is_caustics_receiver(caustics_receiver >= 0 ? caustics_receiver != 0 :
-                                                              skin_object->get_is_caustics_receiver());
 
     num_strands_rendered_ += chunk.count;
   }
@@ -758,7 +827,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
                 << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves.";
   }
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
-           << " chunks, " << num_attr_steps << " motion step(s)"
+           << " chunks, placed " << placements_.size() << " time(s), " << num_attr_steps
+           << " motion step(s)"
            << (reduce ? " (degradation ladder: shutter open and close only)." : ".");
 }
 
@@ -1093,14 +1163,28 @@ bool FurProcedural::can_use_linear_curves(const Camera *camera) const
     return false;
   }
   for (const Chunk &chunk : chunks_) {
-    if (chunk.hair != nullptr && chunk.object != nullptr &&
-        chunk.hair->curve_shape == CURVE_THICK &&
-        chunk_far_enough(chunk, chunk.object->get_tfm(), camera))
+    if (chunk.hair != nullptr && chunk.hair->curve_shape == CURVE_THICK &&
+        chunk_far_enough_everywhere(chunk, camera))
     {
       return true;
     }
   }
   return false;
+}
+
+bool FurProcedural::chunk_far_enough_everywhere(const Chunk &chunk, const Camera *camera) const
+{
+  /* A chunk shared by several placements is one Hair: it goes linear only when
+   * it is far enough at every one of them. */
+  if (chunk.objects.empty()) {
+    return false;
+  }
+  for (const Object *object : chunk.objects) {
+    if (!chunk_far_enough(chunk, object->get_tfm(), camera)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool FurProcedural::use_linear_curves(const Camera *camera)
