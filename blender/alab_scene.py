@@ -73,6 +73,11 @@ def main():
                     help="Cryptomatte Object, Material and Asset passes (Levels 6): the fur is the object "
                          "'stoat_fur', its material 'stoat_fur', its asset the skin's. A --render file ending in .exr holds "
                          "them with their manifests")
+    ap.add_argument("--lightgroups", action="store_true",
+                    help="light groups: the key sun in 'key', the sky in 'sky' (passes Combined_key, Combined_sky)")
+    ap.add_argument("--aovs", action="store_true",
+                    help="shader AOVs from the fur material: 'strand_color' (colour) and 'intercept' (Hair Info "
+                         "Intercept, 0 at the root, 1 at the tip)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
@@ -299,6 +304,29 @@ def setup(a):
         fur_mat.pass_index = 2
         mist = scene.world.mist_settings
         mist.start, mist.depth, mist.falloff = 50.0, 400.0, 'LINEAR'
+
+    if a.lightgroups:
+        vl = scene.view_layers[0]
+        for name in ("key", "sky"):
+            vl.lightgroups.add(name=name)
+        sun.lightgroup = "key"
+        world.lightgroup = "sky"
+
+    if a.aovs:
+        vl = scene.view_layers[0]
+        for name, kind in (("strand_color", 'COLOR'), ("intercept", 'VALUE')):
+            aov = vl.aovs.add()
+            aov.name, aov.type = name, kind
+        out_color = nt.nodes.new("ShaderNodeOutputAOV")
+        out_color.aov_name = "strand_color"
+        out_color.location = (0, -150)
+        nt.links.new(strand.outputs["Color"], out_color.inputs["Color"])
+        info = nt.nodes.new("ShaderNodeHairInfo")
+        info.location = (-450, -350)
+        out_value = nt.nodes.new("ShaderNodeOutputAOV")
+        out_value.aov_name = "intercept"
+        out_value.location = (0, -350)
+        nt.links.new(info.outputs["Intercept"], out_value.inputs["Value"])
 
     if a.cryptomatte:
         vl = scene.view_layers[0]
