@@ -81,6 +81,10 @@ class MemoryGovernor {
   /* Bytes currently placed in file-backed spill. */
   size_t spilled_bytes() const;
   void add_spilled(int64_t bytes);
+  /* Most bytes on the scratch disk at once since the last reset, for render
+   * reports and image metadata. */
+  size_t spilled_peak() const;
+  void reset_spilled_peak();
 
   /* One line for logs and render metadata. */
   std::string describe() const;
@@ -104,6 +108,7 @@ class MemoryGovernor {
   std::atomic<bool> embree_refused_{false};
   std::atomic<int64_t> embree_last_refused_{0};
   std::atomic<int64_t> spilled_bytes_{0};
+  std::atomic<int64_t> spilled_peak_{0};
 };
 
 /* Low-level readers, exposed for tests. All return 0 / SIZE_MAX when unknown. */

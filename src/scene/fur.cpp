@@ -90,6 +90,7 @@ NODE_DEFINE(FurProcedural)
   SOCKET_NODE(shader, "Shader", Shader::get_node_type());
   SOCKET_INT(strands_per_chunk, "Strands Per Chunk", 1000000);
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
+  SOCKET_INT(pass_id, "Pass ID", -1);
 
   return type;
 }
@@ -100,6 +101,7 @@ FurProcedural::FurProcedural() : Procedural(get_node_type())
   shader = nullptr;
   strands_per_chunk = 1000000;
   radius_scale = 1.0f;
+  pass_id = -1;
 }
 
 FurProcedural::~FurProcedural() = default;
@@ -595,6 +597,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     object->set_visibility(skin_object->get_visibility());
     object->set_use_holdout(skin_object->get_use_holdout());
     object->set_asset_name(skin_object->get_asset_name());
+    object->set_pass_id(pass_id >= 0 ? pass_id : skin_object->get_pass_id());
 
     num_strands_rendered_ += chunk.count;
   }

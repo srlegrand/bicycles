@@ -97,6 +97,8 @@ class FurProcedural : public Procedural {
   NODE_SOCKET_API(int, strands_per_chunk)
   /* Multiplier on all radii. */
   NODE_SOCKET_API(float, radius_scale)
+  /* Pass index of the fur (Object Index pass); -1 takes the skin's. */
+  NODE_SOCKET_API(int, pass_id)
 
   FurProcedural();
   ~FurProcedural() override;

@@ -427,6 +427,16 @@ size_t MemoryGovernor::embree_last_refused_bytes() const
   return size_t(std::max<int64_t>(0, embree_last_refused_.load()));
 }
 
+size_t MemoryGovernor::spilled_peak() const
+{
+  return size_t(std::max<int64_t>(0, spilled_peak_.load()));
+}
+
+void MemoryGovernor::reset_spilled_peak()
+{
+  spilled_peak_ = std::max<int64_t>(0, spilled_bytes_.load());
+}
+
 size_t MemoryGovernor::spilled_bytes() const
 {
   return size_t(std::max<int64_t>(0, spilled_bytes_.load()));
@@ -434,7 +444,10 @@ size_t MemoryGovernor::spilled_bytes() const
 
 void MemoryGovernor::add_spilled(const int64_t bytes)
 {
-  spilled_bytes_ += bytes;
+  const int64_t now = spilled_bytes_ += bytes;
+  int64_t peak = spilled_peak_.load();
+  while (now > peak && !spilled_peak_.compare_exchange_weak(peak, now)) {
+  }
 }
 
 std::string MemoryGovernor::describe() const
