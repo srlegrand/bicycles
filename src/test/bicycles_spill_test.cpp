@@ -25,6 +25,7 @@
 #include "util/guarded_allocator.h"
 #include "util/log.h"
 #include "util/memory_governor.h"
+#include "util/progress.h"
 #include "util/spill_alloc.h"
 #include "util/vector.h"
 
@@ -268,6 +269,69 @@ static void test_concurrent(const std::string &scratch)
   SPILL_CHECK(spill_movable_bytes() == 0);
 }
 
+/* The degradation ladder's scopes and the error it clears again. */
+static void test_ladder()
+{
+  Progress progress_a, progress_b;
+  std::string message;
+
+  /* No scope: no step down. */
+  SPILL_CHECK(!DegradationLadder::request_step_down(&progress_a, "x", message));
+
+  /* A scope without a lower rung refuses, and asks only when asked. */
+  int asked = 0;
+  DegradationLadder::begin(&progress_a, [&]() {
+    asked++;
+    return false;
+  });
+  SPILL_CHECK(asked == 0);
+  SPILL_CHECK(!DegradationLadder::request_step_down(&progress_a, "x", message));
+  SPILL_CHECK(asked == 1);
+  SPILL_CHECK(!DegradationLadder::end(&progress_a, message));
+
+  /* Two builds ask (on two threads): both get the first one's message. Another
+   * session's scope is not touched. */
+  DegradationLadder::begin(&progress_a, []() { return true; });
+  DegradationLadder::begin(&progress_b, []() { return false; });
+  std::string m1, m2;
+  std::thread t1([&]() { DegradationLadder::request_step_down(&progress_a, "first", m1); });
+  t1.join();
+  std::thread t2([&]() { DegradationLadder::request_step_down(&progress_a, "second", m2); });
+  t2.join();
+  SPILL_CHECK(m1 == "first" && m2 == "first");
+  SPILL_CHECK(!DegradationLadder::end(&progress_b, message));
+  SPILL_CHECK(DegradationLadder::end(&progress_a, message) && message == "first");
+  /* Closed: nothing more to ask. */
+  SPILL_CHECK(!DegradationLadder::end(&progress_a, message));
+  SPILL_CHECK(!DegradationLadder::request_step_down(&progress_a, "x", message));
+
+  /* The error clears only when it is the ladder's and no cancel was asked for,
+   * before or after it. */
+  Progress p1;
+  p1.set_error("ladder");
+  SPILL_CHECK(!p1.clear_error_if("other"));
+  SPILL_CHECK(p1.clear_error_if("ladder"));
+  SPILL_CHECK(!p1.get_error() && !p1.get_cancel() && p1.get_error_message().empty());
+  /* A cancel asked for before or after the ladder's error: the error goes, the
+   * cancel stays with its own message, and the scene is not updated again. */
+  Progress p2;
+  p2.set_cancel("user");
+  p2.set_error("ladder");
+  SPILL_CHECK(!p2.clear_error_if("ladder"));
+  SPILL_CHECK(p2.get_cancel() && !p2.get_error() && p2.get_cancel_message() == "user");
+  Progress p3;
+  p3.set_error("ladder");
+  p3.set_cancel("user");
+  SPILL_CHECK(!p3.clear_error_if("ladder"));
+  SPILL_CHECK(p3.get_cancel() && !p3.get_error() && p3.get_cancel_message() == "user");
+  /* Another error stays as it is. */
+  Progress p4;
+  p4.set_error("other");
+  SPILL_CHECK(!p4.clear_error_if("ladder"));
+  SPILL_CHECK(p4.get_error() && p4.get_error_message() == "other");
+  printf("Degradation ladder checks done\n");
+}
+
 int main(int argc, const char **argv)
 {
   log_init(nullptr);
@@ -289,6 +353,7 @@ int main(int argc, const char **argv)
 #endif
   test_guarded_allocator(scratch);
   test_concurrent(scratch);
+  test_ladder();
 
   if (failures) {
     printf("%d checks failed\n", failures);

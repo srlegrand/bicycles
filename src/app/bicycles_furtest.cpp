@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <new>
 #include <random>
+#include <atomic>
 #include <thread>
 
 #ifndef _WIN32
@@ -58,6 +59,8 @@ struct Args {
   int height = 480;
   int chunk = 1000000;
   bool motion = true;
+  /* Motion steps of the skin (time steps, shutter open to close), odd. */
+  int motion_steps = 3;
   /* Leave the fur without a skin object. */
   bool no_skin = false;
   /* 1: the skin is a Catmull-Clark subdivision mesh (linear in builds without
@@ -86,8 +89,8 @@ static void usage()
 {
   fprintf(stderr,
           "Usage: bicycles_furtest [--strands N] [--cvs N] [--samples N] [--width N] [--height N]\n"
-          "                        [--chunk N] [--motion 0|1] [--no-skin 0|1] [--subdiv 0|1|2]\n"
-          "                        [--cancel-after SECONDS] [--output FILE]\n");
+          "                        [--chunk N] [--motion 0|1] [--motion-steps N] [--no-skin 0|1]\n"
+          "                        [--subdiv 0|1|2] [--cancel-after SECONDS] [--output FILE]\n");
 }
 
 static bool parse(const int argc, const char **argv, Args &a)
@@ -120,6 +123,10 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--motion") {
       a.motion = atoi(v) != 0;
+    }
+    else if (k == "--motion-steps") {
+      ok &= parse_int(v, a.motion_steps) && a.motion_steps >= 3 && a.motion_steps <= 129 &&
+            a.motion_steps % 2 == 1;
     }
     else if (k == "--output") {
       a.output = v;
@@ -296,9 +303,14 @@ int main(const int argc, const char **argv)
   scene_params.hair_shape = CURVE_THICK;
 
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
-  session->set_output_driver(make_unique<OIIOOutputDriver>(
-      args.output, "combined", [](const string &s) { printf("%s\n", s.c_str()); }));
+  unique_ptr<OIIOOutputDriver> output_driver = make_unique<OIIOOutputDriver>(
+      args.output, "combined", [](const string &s) { printf("%s\n", s.c_str()); });
   Scene *scene = session->scene.get();
+  /* The degradation ladder's rungs, in the image as in Blender's and Gaffer's. */
+  output_driver->set_metadata_function([scene]() {
+    return vector<std::pair<string, string>>{{"bicycles:degradation", scene->degradation()}};
+  });
+  session->set_output_driver(std::move(output_driver));
 
   /* Camera looking at the origin from -Z. */
   Camera *camera = scene->camera;
@@ -362,17 +374,22 @@ int main(const int argc, const char **argv)
 
   if (args.motion) {
     skin->set_use_motion_blur(true);
-    skin->set_motion_steps(3);
+    skin->set_motion_steps(args.motion_steps);
     Attribute *attr_P = skin->attributes.find(ATTR_STD_POSITION);
     attr_P->add_motion(skin);
     const packed_float3 *rest = skin->get_position();
     const size_t nverts = skin->num_verts();
-    /* Attribute step 1 is shutter open, 2 is shutter close. */
-    const float times[2] = {-1.0f, 1.0f};
-    for (int step = 1; step <= 2; step++) {
+    /* Time steps run from shutter open (-1) to close (1); the centre one is
+     * the rest pose in attribute step 0, the others follow it in time order. */
+    for (int t = 0; t < args.motion_steps; t++) {
+      const int step = attr_P->time_step_to_attr_step(t, args.motion_steps);
+      if (step == 0) {
+        continue;
+      }
+      const float time = skin->motion_time(t);
       packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
       for (size_t i = 0; i < nverts; i++) {
-        dst[i] = deform(rest[i], times[step - 1]);
+        dst[i] = deform(rest[i], time);
       }
     }
   }
@@ -414,7 +431,7 @@ int main(const int argc, const char **argv)
   printf("Strands %d, CVs per strand %d, motion %s, chunk %d, skin %s\n",
          args.strands,
          args.cvs,
-         args.motion ? "on" : "off",
+         args.motion ? string_printf("%d steps", args.motion_steps).c_str() : "off",
          args.chunk,
          args.subdiv ? "subdivision" : "triangles");
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
@@ -423,17 +440,20 @@ int main(const int argc, const char **argv)
   session->reset(session_params, buffer_params);
   session->start();
   if (args.cancel_after > 0.0) {
-    /* Cancel from another thread, the way a host stops a render. */
+    /* Cancel from another thread, the way a host stops a render, unless the
+     * render ended first. A transient error the degradation ladder clears
+     * again does not end it. */
+    std::atomic<bool> done{false};
     std::thread canceller([&]() {
-      while (time_dt() - t0 < args.cancel_after) {
-        if (session->progress.get_cancel() || !session->progress.get_error_message().empty()) {
-          return;
-        }
+      while (!done && time_dt() - t0 < args.cancel_after) {
         time_sleep(0.01);
       }
-      session->progress.set_cancel("Cancelled by --cancel-after");
+      if (!done) {
+        session->progress.set_cancel("Cancelled by --cancel-after");
+      }
     });
     session->wait();
+    done = true;
     canceller.join();
   }
   else {
@@ -452,6 +472,7 @@ int main(const int argc, const char **argv)
   printf("Fur: %zu strands rendered, %zu dropped\n",
          fur->num_strands_rendered(),
          fur->num_strands_dropped());
+  printf("Degradation: %s\n", scene->degradation().c_str());
   printf("Time %.2f s\n", t1 - t0);
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 #ifndef _WIN32

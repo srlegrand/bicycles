@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <thread>
 #include <utility>
 
@@ -285,9 +286,13 @@ int main(const int argc, const char **argv)
   const int height = max(16, int(lroundf(float(width) * e.v_aperture / e.h_aperture)));
 
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
-  session->set_output_driver(make_unique<OIIOOutputDriver>(
-      args.output, "combined", [](const string &s) { printf("%s\n", s.c_str()); }));
+  unique_ptr<OIIOOutputDriver> output_driver = make_unique<OIIOOutputDriver>(
+      args.output, "combined", [](const string &s) { printf("%s\n", s.c_str()); });
   Scene *scene = session->scene.get();
+  output_driver->set_metadata_function([scene]() {
+    return vector<std::pair<string, string>>{{"bicycles:degradation", scene->degradation()}};
+  });
+  session->set_output_driver(std::move(output_driver));
 
   /* USD camera: row vectors, looks down -Z. Cycles: column vectors, looks
    * down +Z, hence the flip of the third column. */
@@ -524,16 +529,20 @@ int main(const int argc, const char **argv)
   session->reset(session_params, buffer_params);
   session->start();
   if (args.cancel_after > 0.0) {
+    /* Cancel from another thread, the way a host stops a render, unless the
+     * render ended first. A transient error the degradation ladder clears
+     * again does not end it. */
+    std::atomic<bool> done{false};
     std::thread canceller([&]() {
-      while (time_dt() - t0 < args.cancel_after) {
-        if (session->progress.get_cancel() || !session->progress.get_error_message().empty()) {
-          return;
-        }
+      while (!done && time_dt() - t0 < args.cancel_after) {
         time_sleep(0.01);
       }
-      session->progress.set_cancel("Cancelled by --cancel-after");
+      if (!done) {
+        session->progress.set_cancel("Cancelled by --cancel-after");
+      }
     });
     session->wait();
+    done = true;
     canceller.join();
   }
   else {
@@ -554,6 +563,7 @@ int main(const int argc, const char **argv)
            fur->num_strands_rendered(),
            fur->num_strands_dropped());
   }
+  printf("Degradation: %s\n", scene->degradation().c_str());
   printf("Time %.2f s\n", t1 - t0);
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 #ifndef _WIN32

@@ -33,6 +33,17 @@ check() {
   fi
 }
 
+# The log of case NAME holds no line matching PATTERN (grep -E).
+check_no_log() {
+  local name="$1" pattern="$2"
+  if grep -Eq "$pattern" "$OUT/$name.log"; then
+    echo "FAIL  $name: a line matches \"$pattern\" in $OUT/$name.log"
+    FAILED=1
+  else
+    echo "ok    $name log has no: $pattern"
+  fi
+}
+
 # The log of case NAME holds a line matching PATTERN (grep -E).
 check_log() {
   local name="$1" pattern="$2"
@@ -104,6 +115,47 @@ check scratch_missing 0 env BICYCLES_SCRATCH="$OUT/no/such/dir" \
   "$BIN" --strands 5000 --cvs 8 --output "$OUT/scratch_missing.png" "${R[@]}"
 check cancelled 3 "$BIN" --strands 50000 --cvs 8 --samples 4096 --width 640 --height 480 \
   --cancel-after 0.05 --output "$OUT/x.png"
+
+# Degradation ladder: a skin with 33 motion steps whose fur's BVH does not fit
+# the cap. The fur drops to 2 motion keys and renders, the rung in the log and
+# in the image's metadata (bicycles:degradation). Without a scratch directory
+# the spill rung cannot help; with one, both rungs are taken. Under a smaller cap
+# even 2 keys do not fit: a clean error after the step down. Without motion
+# blur there is no rung to take. A cancel during the step down ends the render.
+check bad_motion_steps_even 1 "$BIN" --motion-steps 4
+check bad_motion_steps_one 1 "$BIN" --motion-steps 1
+check bad_motion_steps_huge 1 "$BIN" --motion-steps 131
+L=(--strands 50000 --cvs 16 --motion-steps 33)
+check ladder_motion_keys 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${L[@]}" --output "$OUT/ladder_motion_keys.png" "${R[@]}"
+check_log ladder_motion_keys "Stepping down the degradation ladder"
+check_log ladder_motion_keys "degradation ladder: fur uses 2 motion keys"
+check_log ladder_motion_keys "^Degradation: motion_keys$"
+check_log ladder_motion_keys "^Fur: 50000 strands rendered"
+if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_motion_keys.png" > "$OUT/ladder_motion_keys_meta.log" 2>&1; then
+  check_log ladder_motion_keys_meta 'bicycles:degradation: "motion_keys"'
+fi
+check ladder_spill_and_keys 0 env BICYCLES_SCRATCH="$OUT" BICYCLES_SPILL_MIN_MB=8 BICYCLES_MEMORY_CAP_GB=0.6 \
+  BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${L[@]}" --output "$OUT/ladder_spill_and_keys.png" "${R[@]}"
+check_log ladder_spill_and_keys "^Degradation: spill,motion_keys$"
+check ladder_subdiv 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.0 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${L[@]}" --subdiv 1 --output "$OUT/ladder_subdiv.png" "${R[@]}"
+check_log ladder_subdiv "^Degradation: motion_keys$"
+check ladder_exhausted 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.3 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_exhausted "Stepping down the degradation ladder"
+check_log ladder_exhausted "^Error: Embree BVH build failed"
+check ladder_no_motion 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.3 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" --strands 400000 --cvs 16 --motion 0 --output "$OUT/x.png" "${R[@]}"
+check_no_log ladder_no_motion "Stepping down"
+check_log ladder_no_motion "^Error: Embree BVH build failed"
+check_log ladder_no_motion "^Degradation: none$"
+check ladder_cancelled 3 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${L[@]}" --samples 100000 --width 160 --height 120 --cancel-after 1.0 --output "$OUT/x.png"
+for c in 0.3 0.4 0.5 0.6 0.7; do
+  check "ladder_cancelled_$c" 3 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+    "$BIN" "${L[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
+done
 
 if [ "$FAILED" = 0 ]; then
   echo "All furtest cases passed."
