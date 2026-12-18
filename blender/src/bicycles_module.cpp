@@ -1168,7 +1168,11 @@ struct RenderOutput {
   /* Rungs of the degradation ladder the render used (Scene::degradation). */
   string degradation = "none";
   int samples = 0;
-  vector<std::pair<size_t, size_t>> fur_counts;
+  /* Strands each Fur object rendered, dropped and rendered as linear curves. */
+  struct FurCount {
+    size_t rendered = 0, dropped = 0, linear = 0;
+  };
+  vector<FurCount> fur_counts;
   /* Pass name, channels, pixels (rows bottom to top). */
   vector<std::tuple<string, int, vector<float>>> passes;
   /* Cryptomatte type and its manifest (names and their hashes, JSON). */
@@ -1813,7 +1817,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     out.error = thread_error;
   }
   for (const FurResult &f : furs) {
-    out.fur_counts.emplace_back(f.node->num_strands_rendered(), f.node->num_strands_dropped());
+    out.fur_counts.push_back({f.node->num_strands_rendered(),
+                              f.node->num_strands_dropped(),
+                              f.node->num_strands_linear()});
   }
   /* A cancelled render keeps what it rendered, as in Blender's Cycles. Free the
    * scene before taking the GIL back: it can be large. */
@@ -1951,7 +1957,13 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   set("log", log);
   PyObject *fur = PyList_New(0);
   for (const auto &c : out.fur_counts) {
-    PyObject *t = Py_BuildValue("{s:n,s:n}", "rendered", Py_ssize_t(c.first), "dropped", Py_ssize_t(c.second));
+    PyObject *t = Py_BuildValue("{s:n,s:n,s:n}",
+                                "rendered",
+                                Py_ssize_t(c.rendered),
+                                "dropped",
+                                Py_ssize_t(c.dropped),
+                                "linear",
+                                Py_ssize_t(c.linear));
     PyList_Append(fur, t);
     Py_DECREF(t);
   }

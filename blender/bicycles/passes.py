@@ -193,7 +193,8 @@ def metadata(view_layer_name, res, module_version, fur_names=()):
     }
     # The rungs of the degradation ladder the render took to fit its memory
     # budget (plan item 2): "none", or "spill" (buffers on the scratch disk,
-    # same image) and "motion_keys" (fur with 2 motion keys), comma separated.
+    # same image), "motion_keys" (fur with 2 motion keys) and "linear_curves"
+    # (fur far from the camera as linear curves), comma separated.
     degradation = res.get("degradation")
     if not degradation:
         degradation = "spill" if res.get("spilled_peak", 0) > 0 else "none"
@@ -202,4 +203,5 @@ def metadata(view_layer_name, res, module_version, fur_names=()):
         name = fur_names[i] if i < len(fur_names) else "fur%d" % i
         fields[prefix + "fur.%s.strands" % name] = str(f.get("rendered", 0))
         fields[prefix + "fur.%s.dropped" % name] = str(f.get("dropped", 0))
+        fields[prefix + "fur.%s.linear" % name] = str(f.get("linear", 0))
     return fields

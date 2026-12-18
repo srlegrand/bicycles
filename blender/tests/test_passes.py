@@ -247,10 +247,12 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
             fur_colour[0] > 0.2 and np.allclose(fur_colour / fur_colour[0], (1.0, 0.5 / 0.9, 0.2 / 0.9), atol=0.05) and \
             vec == 0.0 and \
             has_warning(res, "Vector pass is empty with motion blur") and \
-            attrs.get("bicycles.ViewLayer.fur.fur.strands") == str(n)
+            attrs.get("bicycles.ViewLayer.fur.fur.strands") == str(n) and \
+            attrs.get("bicycles.ViewLayer.fur.fur.linear") == "0" and res["fur"][0].get("linear") == 0
         note = "fur on %.1f%% of pixels (index 9), skin %.1f%% (index 2), fur Diffuse Color %s, Vector max %g, " \
-               "metadata fur strands %s" % (100 * fur_px, 100 * skin_px, np.round(fur_colour, 3).tolist(), vec,
-                                            attrs.get("bicycles.ViewLayer.fur.fur.strands"))
+               "metadata fur strands %s, linear %s" % (100 * fur_px, 100 * skin_px, np.round(fur_colour, 3).tolist(),
+                                                        vec, attrs.get("bicycles.ViewLayer.fur.fur.strands"),
+                                                        attrs.get("bicycles.ViewLayer.fur.fur.linear"))
         return ok, note, res
 
     if case == "passes_fur_vector":
