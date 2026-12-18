@@ -1821,7 +1821,18 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     }
   }
 
-  /* Fur. */
+  /* Fur. Instances of one Fur object (a furred character as a collection
+   * instance) share a groom file and a skin: the file is read and bound once,
+   * kept while instances still to come share it ("groom_key", "groom_shares"),
+   * and copied into each. */
+  struct SharedGroom {
+    long key = -1;
+    long remaining = 0;
+    vector<float3> rest;
+    vector<int> tris;
+    FurGroom groom;
+  };
+  vector<SharedGroom> shared_grooms;
   vector<FurResult> furs;
   if (PyObject *fur_list = item(desc, "furs")) {
     if (!PyList_Check(fur_list)) {
@@ -1896,14 +1907,59 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         }
         const array<int> &t = skin_mesh->get_triangles();
         vector<int> tris(t.begin(), t.end());
-        ExportFile e;
+        const long groom_key = item(d, "groom_key") ? get_int(d, "groom_key", -1, -1, LONG_MAX) : -1;
+        const long groom_shares = item(d, "groom_shares") ? get_int(d, "groom_shares", 1, 1, LONG_MAX) : 1;
+        auto same_rest = [](const vector<float3> &a, const vector<float3> &b) {
+          if (a.size() != b.size()) {
+            return false;
+          }
+          for (size_t k = 0; k < a.size(); k++) {
+            if (a[k].x != b[k].x || a[k].y != b[k].y || a[k].z != b[k].z) {
+              return false;
+            }
+          }
+          return true;
+        };
+        SharedGroom *shared = nullptr;
+        for (SharedGroom &g : shared_grooms) {
+          if (groom_key >= 0 && g.key == groom_key && g.remaining > 0 && g.tris == tris &&
+              same_rest(g.rest, rest))
+          {
+            shared = &g;
+          }
+        }
         FurGroom groom;
-        string error;
-        if (!read_file(filepath, e, error) ||
-            !groom_for_skin(e, rest, tris, strand_step, groom, error))
-        {
-          out.error = "Fur " + name + ": " + error;
-          return;
+        if (shared != nullptr) {
+          /* The last instance takes the kept groom, so no copy outlives the
+           * scene's own. */
+          if (--shared->remaining == 0) {
+            groom = std::move(shared->groom);
+            shared->groom = FurGroom();
+            shared->rest.clear();
+            shared->tris.clear();
+          }
+          else {
+            groom = shared->groom;
+          }
+        }
+        else {
+          ExportFile e;
+          string error;
+          if (!read_file(filepath, e, error) ||
+              !groom_for_skin(e, rest, tris, strand_step, groom, error))
+          {
+            out.error = "Fur " + name + ": " + error;
+            return;
+          }
+          if (groom_key >= 0 && groom_shares > 1) {
+            SharedGroom g;
+            g.key = groom_key;
+            g.remaining = groom_shares - 1;
+            g.rest = rest;
+            g.tris = std::move(tris);
+            g.groom = groom;
+            shared_grooms.push_back(std::move(g));
+          }
         }
         has_strand_color = !groom.strand_color.empty();
         fur->set_groom(std::move(groom));
@@ -1934,6 +1990,10 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       furs.push_back(r);
     }
   }
+  /* A kept groom no later instance took (its skin differed) is not kept
+   * through the render. */
+  shared_grooms.clear();
+  shared_grooms.shrink_to_fit();
 
   Pass *pass = scene->create_node<Pass>();
   pass->set_name(ustring("combined"));
