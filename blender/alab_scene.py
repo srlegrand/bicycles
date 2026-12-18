@@ -78,6 +78,10 @@ def main():
     ap.add_argument("--aovs", action="store_true",
                     help="shader AOVs from the fur material: 'strand_color' (colour) and 'intercept' (Hair Info "
                          "Intercept, 0 at the root, 1 at the tip)")
+    ap.add_argument("--shadow-catcher", action="store_true",
+                    help="a ground under the stoat as a shadow catcher, the film transparent: the image holds the "
+                         "stoat and the shadows its fur and skin cast on the ground (with an .exr, also the "
+                         "Shadow Catcher pass)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
@@ -192,6 +196,26 @@ def setup(a):
         if o.type == 'MESH':
             o.data.materials.clear()
             o.data.materials.append(grey)
+
+    if a.shadow_catcher:
+        # A ground at the stoat's lowest point, wide enough for its shadow,
+        # catching the shadows on a transparent film.
+        import mathutils
+        dg = bpy.context.evaluated_depsgraph_get()
+        skin_eval = skin.evaluated_get(dg)
+        corners = [skin_eval.matrix_world @ mathutils.Vector(c) for c in skin_eval.bound_box]
+        lo = mathutils.Vector([min(c[i] for c in corners) for i in range(3)])
+        hi = mathutils.Vector([max(c[i] for c in corners) for i in range(3)])
+        half = 3.0 * max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z)
+        cx, cy = 0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)
+        ground_mesh = bpy.data.meshes.new("ground")
+        ground_mesh.from_pydata([(cx - half, cy - half, lo.z), (cx + half, cy - half, lo.z),
+                                 (cx + half, cy + half, lo.z), (cx - half, cy + half, lo.z)], [], [(0, 1, 2, 3)])
+        ground_mesh.materials.append(grey)
+        ground = bpy.data.objects.new("ground", ground_mesh)
+        scene.collection.objects.link(ground)
+        ground.is_shadow_catcher = True
+        scene.render.film_transparent = True
 
     fur = bpy.data.objects.new("stoat_fur", None)
     fur.empty_display_type = 'SPHERE'
@@ -327,6 +351,9 @@ def setup(a):
         out_value.aov_name = "intercept"
         out_value.location = (0, -350)
         nt.links.new(info.outputs["Intercept"], out_value.inputs["Value"])
+
+    if a.shadow_catcher and a.render and a.render.lower().endswith(".exr"):
+        scene.view_layers[0].bicycles.use_pass_shadow_catcher = True
 
     if a.cryptomatte:
         vl = scene.view_layers[0]
