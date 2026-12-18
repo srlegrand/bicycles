@@ -66,7 +66,7 @@ POSITIONS = {
     "AimCamera": (-14, -2), "Parent3": (8, 2), "AimFilter": (24, -4), "Aim": (8, -4),
     "Options": (8, -10), "CyclesOptions": (8, -16),
     "Outputs": (0, -24), "Render": (0, -32),
-    "InteractiveOutputs": (18, -24), "InteractiveRender": (18, -32), "Catalogue": (36, -32),
+    "InteractiveOutputs": (18, -24), "InteractiveRender": (18, -32), "Catalogue": (36, -32), "Cryptomatte": (36, -40),
     # --aovs and --lightgroups
     "AovColour": (-44, 28), "HairInfo": (-58, 22), "AovIntercept": (-44, 22),
     "AovColourAssignment": (-14, 28), "AovInterceptAssignment": (-14, 22),
@@ -113,6 +113,9 @@ def main():
                          "Info Intercept into the value AOV intercept (IMAGE_strand_color.exr, "
                          "IMAGE_intercept.exr); sets the shading system to SVM, since Cycles 5.2 renders "
                          "AOVs in SVM only")
+    ap.add_argument("--cryptomatte", action="store_true",
+                    help="also write Cryptomatte Object, Material and Asset (IMAGE_cryptomatte_object.exr, ...), "
+                         "and send them to the Catalogue, where a Cryptomatte node after it picks the fur (/fur)")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
@@ -347,6 +350,8 @@ def main():
         extra += [("lg_key", "lg key", "key"), ("lg_sky", "lg sky", "sky")]
     if a.aovs:
         extra += [("aov_strand_color", "color strand_color", "strand_color"), ("aov_intercept", "float intercept", "intercept")]
+    if a.cryptomatte:
+        extra += [("crypto_" + kind, "cryptomatte " + kind, "cryptomatte_" + kind) for kind in ("object", "material", "asset")]
     for name, data, suffix in extra:
         s["Outputs"].addOutput(name, IECoreScene.Output("%s_%s.exr" % (stem, suffix), "exr", data, {}))
 
@@ -377,6 +382,13 @@ def main():
     s["InteractiveRender"]["in"].setInput(s["InteractiveOutputs"]["out"])
     s["InteractiveRender"]["renderer"].setValue("Bicycles")
     s["Catalogue"] = GafferImage.Catalogue()
+    if a.cryptomatte:
+        # Gaffer's Cryptomatte node on the Catalogue's image, the fur picked
+        # from the manifest Bicycles sends with it.
+        s["Cryptomatte"] = GafferScene.Cryptomatte()
+        s["Cryptomatte"]["in"].setInput(s["Catalogue"]["out"])
+        s["Cryptomatte"]["layer"].setValue("cryptomatte_object")
+        s["Cryptomatte"]["matteNames"].setValue(IECore.StringVectorData(["/fur"]))
 
     s["Notice"] = Gaffer.Backdrop()
     s["Notice"]["title"].setValue("ALab fur through Bicycles")

@@ -7,6 +7,9 @@
 #   ./gaffer.sh --test     run the GafferBicycles tests (gaffer test GafferBicyclesTest)
 #   --lightgroups          also put the key light and the sky in light groups key and sky, and with
 #                          --render write their light group passes (alab_fur_key.exr, alab_fur_sky.exr)
+#   --cryptomatte          also render Cryptomatte Object, Material and Asset, with --render into
+#                          alab_fur_cryptomatte_object.exr and so on; in the UI they reach the Catalogue
+#                          with their manifests, and a Cryptomatte node after it picks the fur (/fur)
 #   --aovs                 also have the fur write shader AOVs strand_color and intercept (Hair Info),
 #                          with --render into alab_fur_strand_color.exr and alab_fur_intercept.exr; sets
 #                          the shading system to SVM (Cycles 5.2 renders AOVs in SVM only)
@@ -27,6 +30,7 @@ for a in "$@"; do
     --test) MODE=test ;;
     --lightgroups) EXTRA+=(--lightgroups) ;;
     --aovs) EXTRA+=(--aovs) ;;
+    --cryptomatte) EXTRA+=(--cryptomatte) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac
@@ -73,7 +77,8 @@ SCRIPT="$OUT/alab_fur.gfr"
 if [ "$MODE" = render ]; then
   "$GAFFER_ROOT/bin/gaffer" execute -script "$SCRIPT" -nodes Render
   echo "Rendered $OUT/alab_fur.exr"
-  for f in "$OUT"/alab_fur_key.exr "$OUT"/alab_fur_sky.exr "$OUT"/alab_fur_strand_color.exr "$OUT"/alab_fur_intercept.exr; do
+  for f in "$OUT"/alab_fur_key.exr "$OUT"/alab_fur_sky.exr "$OUT"/alab_fur_strand_color.exr "$OUT"/alab_fur_intercept.exr \
+    "$OUT"/alab_fur_cryptomatte_object.exr "$OUT"/alab_fur_cryptomatte_material.exr "$OUT"/alab_fur_cryptomatte_asset.exr; do
     if [ -f "$f" ] && [ "$f" -nt "$SCRIPT" ]; then echo "Rendered $f"; fi
   done
   # What the render took to fit its memory budget, and the fur it rendered.
