@@ -45,7 +45,7 @@ Status: in progress 17/12/2026 23:45 UTC.
 ### 7. Blender addon
 Render engine `BICYCLES` for stock Blender 5.2.0, own scene sync, Fur object.
 The addon lives in `blender/` in this repo. Its compiled module is built by `build.sh` against Blender 5.2.0's Python 3.13 and library versions, so stock Blender 5.2.0 loads it. Blender itself is never forked or changed.
-Status: open.
+Status: in progress 18/12/2026 00:30 UTC (slice 1: render engine, scene sync, Fur object, launcher).
 
 ### 8. Wind and secondary motion (optional)
 Damped springs per guide segment from pre-roll, curl noise wind at every shutter time.
