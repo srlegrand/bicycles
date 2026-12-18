@@ -58,8 +58,8 @@ def fail(message):
 # the left, mesh shading on the right.
 POSITIONS = {
     "Geo": (0, 60), "Camera": (16, 60), "Merge": (8, 52),
-    "AllMeshes": (24, 46), "MeshType": (8, 46),
-    "MeshShader": (26, 40), "MeshAssignment": (8, 40),
+    "AllMeshes": (24, 48), "MeshType": (8, 48), "SkinFilter": (24, 44), "SkinType": (8, 44),
+    "MeshShader": (26, 38), "MeshAssignment": (8, 38),
     "Fur": (-14, 46), "FurColour": (-44, 40), "FurShader": (-30, 40), "FurFilter": (-28, 34),
     "FurAssignment": (-14, 34), "Parent": (8, 28), "FurSwitch": (8, 22),
     "Sky": (-22, 16), "Key": (-8, 16), "Lights": (-14, 10), "Parent2": (8, 10),
@@ -95,6 +95,8 @@ def main():
     ap.add_argument("--samples", type=int, default=32)
     ap.add_argument("--shutter", type=float, default=0.5, help="shutter length in frames, centred on the frame")
     ap.add_argument("--no-fur", action="store_true", help="leave the fur out (for comparisons)")
+    ap.add_argument("--skin-polygons", action="store_true",
+                    help="render the skin as its polygon cage instead of subdivided")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
@@ -122,15 +124,21 @@ def main():
     s["Merge"]["in"][0].setInput(s["Geo"]["out"])
     s["Merge"]["in"][1].setInput(s["Camera"]["out"])
 
-    # The skin and props render as their polygon cages, as in bicycles_alabtest.
-    # FurProcedural binds to the skin's triangles, which a subdivided skin only
-    # gets after the fur is made.
+    # The props render as their polygon cages, as in bicycles_alabtest. The
+    # skin renders subdivided (Catmull-Clark, Gaffer's default max level 1):
+    # FurProcedural binds the fur to its cage, before Cycles subdivides it.
     s["AllMeshes"] = GafferScene.PathFilter()
     s["AllMeshes"]["paths"].setValue(IECore.StringVectorData(["/root/..."]))
     s["MeshType"] = GafferScene.MeshType()
     s["MeshType"]["in"].setInput(s["Merge"]["out"])
     s["MeshType"]["filter"].setInput(s["AllMeshes"]["out"])
     s["MeshType"]["meshType"].setValue("linear")
+    s["SkinFilter"] = GafferScene.PathFilter()
+    s["SkinFilter"]["paths"].setValue(IECore.StringVectorData([SKIN]))
+    s["SkinType"] = GafferScene.MeshType()
+    s["SkinType"]["in"].setInput(s["MeshType"]["out"])
+    s["SkinType"]["filter"].setInput(s["SkinFilter"]["out"])
+    s["SkinType"]["meshType"].setValue("linear" if a.skin_polygons else "catmullClark")
 
     # Meshes: mid grey, as bicycles_alabtest gives meshes without a display colour
     # (the stoat's geocache has none).
@@ -139,7 +147,7 @@ def main():
     s["MeshShader"]["parameters"]["base_color"].setValue(imath.Color3f(0.5))
     s["MeshShader"]["parameters"]["roughness"].setValue(0.6)
     s["MeshAssignment"] = GafferScene.ShaderAssignment()
-    s["MeshAssignment"]["in"].setInput(s["MeshType"]["out"])
+    s["MeshAssignment"]["in"].setInput(s["SkinType"]["out"])
     s["MeshAssignment"]["filter"].setInput(s["AllMeshes"]["out"])
     s["MeshAssignment"]["shader"].setInput(s["MeshShader"]["out"]["BSDF"])
 
