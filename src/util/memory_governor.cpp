@@ -176,17 +176,46 @@ size_t memory_read_cgroup_limit()
   return limit;
 }
 
+/* Sum of the given keys in a cgroup memory.stat file. */
+static size_t read_cgroup_stat(const std::string &path, const char *key_a, const char *key_b)
+{
+  std::ifstream f(path);
+  if (!f) {
+    return 0;
+  }
+  size_t total = 0;
+  std::string key;
+  size_t value = 0;
+  while (f >> key >> value) {
+    if (key == key_a || key == key_b) {
+      total += value;
+    }
+  }
+  return total;
+}
+
 size_t memory_read_cgroup_usage()
 {
+  /* memory.current and memory.usage_in_bytes include the page cache: files
+   * read or written lately (scene files, textures, this process's own spill
+   * files). The kernel drops those pages under pressure, so they are left out:
+   * counted as other memory they would shrink the budget for nothing. */
   std::string rel, line;
   if (cgroup_relative_path(true, rel)) {
-    if (read_first_line("/sys/fs/cgroup" + rel + "/memory.current", line)) {
-      return parse_cgroup_value(line) == SIZE_MAX ? 0 : parse_cgroup_value(line);
+    const std::string dir = "/sys/fs/cgroup" + rel;
+    if (read_first_line(dir + "/memory.current", line)) {
+      const size_t usage = parse_cgroup_value(line) == SIZE_MAX ? 0 : parse_cgroup_value(line);
+      const size_t file = read_cgroup_stat(dir + "/memory.stat", "active_file", "inactive_file");
+      return usage > file ? usage - file : 0;
     }
   }
   if (cgroup_relative_path(false, rel)) {
-    if (read_first_line("/sys/fs/cgroup/memory" + rel + "/memory.usage_in_bytes", line)) {
-      return parse_cgroup_value(line) == SIZE_MAX ? 0 : parse_cgroup_value(line);
+    const std::string dir = "/sys/fs/cgroup/memory" + rel;
+    if (read_first_line(dir + "/memory.usage_in_bytes", line)) {
+      const size_t usage = parse_cgroup_value(line) == SIZE_MAX ? 0 : parse_cgroup_value(line);
+      const size_t file = read_cgroup_stat(
+          dir + "/memory.stat", "total_active_file", "total_inactive_file");
+      return usage > file ? usage - file : 0;
     }
   }
   return 0;
