@@ -11,6 +11,10 @@
  * standalone) renders the same result. Hosts only set the groom source and the
  * skin object.
  *
+ * The skin may be a polygon mesh or a subdivision mesh. A subdivision skin binds
+ * to its cage, fanned into the same triangles as the polygon mesh (see
+ * SkinSurface in fur.cpp), so the fur is made before Cycles subdivides it.
+ *
  * A missing skin mesh or a groom without strands logs a warning and renders
  * without fur, as stock Cycles does with missing data. A groom that cannot be
  * read or does not validate stops the render with an error. */
@@ -31,6 +35,7 @@ CCL_NAMESPACE_BEGIN
  * them to Node pointers. */
 class Hair;
 class Mesh;
+struct SkinSurface;
 
 /* Groom in rest pose, in the skin object's space. */
 struct FurGroom {
@@ -43,7 +48,9 @@ struct FurGroom {
   float default_radius = 0.0005f;
 
   /* Binding: skin triangle of each strand root and its barycentric coordinates
-   * (u, v), so that root = (1 - u - v) * p0 + u * p1 + v * p2. */
+   * (u, v), so that root = (1 - u - v) * p0 + u * p1 + v * p2. Triangles are
+   * numbered as the mesh's own triangles, or for a subdivision skin as its cage
+   * faces fanned from their first corner (p0, pj, pj+1), face by face. */
   vector<int> root_triangle;
   vector<float2> root_bary;
 
@@ -135,13 +142,16 @@ class FurProcedural : public Procedural {
   };
 
   bool load_groom(Progress &progress);
-  bool bind(const Mesh *skin, Progress &progress);
+  bool bind(const SkinSurface &surface, Progress &progress);
   void build_chunks(Scene *scene);
   void clear_chunks(Scene *scene);
 
   FurGroom groom_;
   bool groom_loaded_ = false;
   bool bound_ = false;
+  /* Skin topology the groom was bound to. */
+  size_t bound_num_verts_ = 0;
+  size_t bound_num_triangles_ = 0;
 
   /* Strands that bound correctly, Morton-sorted by rest root position. */
   vector<int> order_;

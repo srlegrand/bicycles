@@ -220,12 +220,76 @@ static uint32_t morton_code(const float3 p)
   return (morton_expand(x) << 2) | (morton_expand(y) << 1) | morton_expand(z);
 }
 
-bool FurProcedural::bind(const Mesh *skin, Progress &progress)
+/* The surface fur binds to. For a polygon mesh, its triangles and vertex
+ * positions. For a subdivision mesh, its cage: the faces fanned from their
+ * first corner in face order, which are the triangles Cortex's
+ * MeshAlgo::triangulate makes of the same polygons, so a groom bound to the
+ * polygon mesh binds the same way to it subdivided. The fur is made before
+ * Cycles subdivides the mesh and carries each strand's offset from the cage in
+ * its root frame, so it follows the subdivided surface as the cage deforms. */
+struct SkinSurface {
+  const array<int> *triangles = nullptr;
+  const Attribute *P = nullptr;
+  size_t num_verts = 0;
+  /* Cage triangles of a subdivision mesh. */
+  array<int> cage_triangles;
+};
+
+static bool skin_surface(const Mesh *skin, SkinSurface &r, string &r_error)
+{
+  const size_t num_faces = skin->get_num_subd_faces();
+  if (skin->get_subdivision_type() == Mesh::SUBDIVISION_NONE || num_faces == 0) {
+    r.triangles = &skin->get_triangles();
+    r.P = skin->attributes.find(ATTR_STD_POSITION);
+    r.num_verts = skin->num_verts();
+    return true;
+  }
+
+  r.P = skin->subd_attributes.find(ATTR_STD_POSITION);
+  r.num_verts = r.P ? size_t(r.P->size) : 0;
+  const array<int> &corners = skin->get_subd_face_corners();
+  const array<int> &start = skin->get_subd_start_corner();
+  const array<int> &count = skin->get_subd_num_corners();
+  if (start.size() < num_faces || count.size() < num_faces) {
+    r_error = "the subdivision skin's face arrays are shorter than its face count";
+    return false;
+  }
+  size_t num_tris = 0;
+  for (size_t f = 0; f < num_faces; f++) {
+    const int n = count[f];
+    if (start[f] < 0 || n < 0 || size_t(start[f]) + size_t(n) > corners.size()) {
+      r_error = string_printf("subdivision skin face %zu points outside its corners", f);
+      return false;
+    }
+    num_tris += n >= 3 ? size_t(n - 2) : 0;
+  }
+  r.cage_triangles.resize(num_tris * 3);
+  int *t = r.cage_triangles.data();
+  for (size_t f = 0; f < num_faces; f++) {
+    const int *c = corners.data() + start[f];
+    for (int j = 1; j + 1 < count[f]; j++) {
+      *t++ = c[0];
+      *t++ = c[j];
+      *t++ = c[j + 1];
+    }
+  }
+  for (const int v : r.cage_triangles) {
+    if (v < 0 || size_t(v) >= r.num_verts) {
+      r_error = string_printf(
+          "subdivision skin corner %d is not one of its %zu vertices", v, r.num_verts);
+      return false;
+    }
+  }
+  r.triangles = &r.cage_triangles;
+  return true;
+}
+
+bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
 {
   progress.set_status("Updating Fur", "Binding strands");
 
-  const size_t num_verts = skin->num_verts();
-  const array<int> &triangles = skin->get_triangles();
+  const size_t num_verts = surface.num_verts;
+  const array<int> &triangles = *surface.triangles;
   const size_t num_tris = triangles.size() / 3;
 
   string error;
@@ -236,7 +300,7 @@ bool FurProcedural::bind(const Mesh *skin, Progress &progress)
 
   /* Rest skin: from the groom, or the skin's centre step. */
   const float3 *rest_verts = groom_.skin_rest.empty() ? nullptr : groom_.skin_rest.data();
-  const packed_float3 *rest_packed = skin->get_position();
+  const packed_float3 *rest_packed = surface.P->data<packed_float3>();
   vector<float3> rest_normals;
   if (rest_verts) {
     vector<packed_float3> packed(groom_.skin_rest.begin(), groom_.skin_rest.end());
@@ -308,6 +372,8 @@ bool FurProcedural::bind(const Mesh *skin, Progress &progress)
   /* The rest control points are no longer needed. */
   vector<float3>().swap(groom_.cvs);
 
+  bound_num_verts_ = num_verts;
+  bound_num_triangles_ = num_tris;
   bound_ = true;
   return true;
 }
@@ -373,6 +439,35 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     return;
   }
   const Mesh *skin = static_cast<const Mesh *>(skin_object->get_geometry());
+  SkinSurface surface;
+  string surface_error;
+  if (!skin_surface(skin, surface, surface_error)) {
+    LOG_WARNING << "Fur " << name << ": " << surface_error << ", rendering without fur.";
+    clear_chunks(scene);
+    return;
+  }
+  if (surface.P == nullptr || surface.num_verts == 0 || surface.triangles->empty()) {
+    LOG_WARNING << "Fur " << name << ": the skin mesh has no faces, rendering without fur.";
+    clear_chunks(scene);
+    return;
+  }
+  if (bound_ && (surface.num_verts != bound_num_verts_ ||
+                 surface.triangles->size() / 3 != bound_num_triangles_))
+  {
+    /* The skin's topology changed since the groom was bound (an interactive
+     * edit): the binding no longer fits it. A polygon skin and the same skin
+     * subdivided share their triangles, so switching between them keeps it. */
+    bound_ = false;
+    if (filepath.empty()) {
+      LOG_WARNING << "Fur " << name
+                  << ": the skin's topology changed and the groom was given without a file to "
+                     "read it again, rendering without fur.";
+      clear_chunks(scene);
+      return;
+    }
+    groom_loaded_ = false;
+    groom_ = FurGroom();
+  }
 
   if (!load_groom(progress)) {
     clear_chunks(scene);
@@ -383,7 +478,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     clear_chunks(scene);
     return;
   }
-  if (!bound_ && !bind(skin, progress)) {
+  if (!bound_ && !bind(surface, progress)) {
     clear_chunks(scene);
     return;
   }
@@ -392,9 +487,9 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
 
   progress.set_status("Updating Fur", "Deforming strands");
 
-  const array<int> &triangles = skin->get_triangles();
-  const size_t num_verts = skin->num_verts();
-  const Attribute *skin_P = skin->attributes.find(ATTR_STD_POSITION);
+  const array<int> &triangles = *surface.triangles;
+  const size_t num_verts = surface.num_verts;
+  const Attribute *skin_P = surface.P;
   const bool use_motion = skin->get_use_motion_blur() && skin_P->has_motion();
   const int motion_steps = use_motion ? int(skin->get_motion_steps()) : 1;
   const int num_attr_steps = use_motion ? skin_P->num_motion_steps() : 1;
