@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Runs the Blender addon tests, each case in its own stock Blender 5.2.0
+# process, the right way and the wrong way: blender/tests/run_tests.sh BLENDER OUT_DIR
+# Exit code 0 when every case behaved as expected. A Blender that crashes,
+# hangs (10 minutes) or is killed counts as a failure.
+set -uo pipefail
+BLENDER=${1:?usage: run_tests.sh BLENDER OUT_DIR}
+OUT=${2:?usage: run_tests.sh BLENDER OUT_DIR}
+HERE=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$OUT"
+export BICYCLES_MEMORY_HEADROOM_GB=${BICYCLES_MEMORY_HEADROOM_GB:-0.5}
+
+FAILED=0
+run() { # name, then env assignments
+  local name=$1; shift
+  local log="$OUT/$name.log"
+  env "$@" timeout 600 "$BLENDER" -b --factory-startup --python "$HERE/test_addon.py" -- "$name" "$OUT" >"$log" 2>&1
+  local code=$?
+  local line
+  line=$(grep '^RESULT ' "$log" | tail -1)
+  if [ "$code" -eq 0 ]; then
+    echo "ok    $name  ${line#RESULT }"
+  else
+    FAILED=$((FAILED + 1))
+    echo "FAIL  $name (exit code $code, log $log)  ${line#RESULT }"
+  fi
+}
+
+run basic
+run motion_blur
+run fur
+run fur_deforming
+run fur_no_skin
+run fur_skin_hidden
+run fur_empty
+run fur_zero_cv
+run fur_one_cv
+run fur_missing_file
+run fur_truncated
+run fur_corrupt
+run fur_wrong_skin
+run fur_moved_skin
+run no_camera
+run cancel
+run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
+
+echo "Blender addon tests: $FAILED failed"
+[ "$FAILED" -eq 0 ]
