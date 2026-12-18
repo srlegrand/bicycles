@@ -84,7 +84,7 @@ def main():
                          "Shadow Catcher pass)")
     ap.add_argument("--fast-gi", action="store_true",
                     help="Light Paths > Fast GI Approximation (Replace) after one bounce, World > AO Distance 30 "
-                         "cm; the key sun at 4500 K, its strength 0.75 at Exposure 2 (3 in all, as without the option)")
+                         "(centimetres, ALab's units); the key sun at 4500 K, its strength 0.75 at Exposure 2 (3 in all, as without the option)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
