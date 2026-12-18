@@ -1,0 +1,218 @@
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Sets up the ALab stoat fur test scene in stock Blender 5.2.0 with the
+Bicycles addon from this folder. Run by ./blender.sh:
+
+  blender --python blender/alab_scene.py -- --alab DIR --groom FILE.balb [--render OUT.png]
+
+The skin, the props of the stoat's geocache and the shot camera come from the
+ALab USD files through Blender's own USD importer, animated. The fur is a
+Bicycles Fur object reading the groom alab_export.py wrote, bound to the skin
+at render time with the test-only closest-point binding (not the production
+binding schema).
+
+ALab: Netflix Animation Studios ALab, ASWF Asset License. Every image made from
+it carries the notice below, burnt in through Blender's stamp note.
+"""
+
+import argparse
+import os
+import sys
+
+import bpy
+
+NOTICE = "Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved."
+GEOCACHE = ("techvar_assets/fragment/geocache/animbase/stoat/render_high/cache/"
+            "mk020_0281_geocache_animbase_stoat_render_high_cache/cache.usda")
+CAMERA = ("techvar_assets/fragment/cameracache/animbase/camera01/base/cache/"
+          "mk020_0281_cameracache_animbase_camera01_base_cache.usd")
+SKIN = "body_M_geo"
+
+
+def fail(message):
+    print("Error: " + message, file=sys.stderr)
+    if bpy.app.background:
+        sys.exit(1)
+    raise SystemExit(1)
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(prog="alab_scene.py")
+    ap.add_argument("--alab", required=True, help="folder holding the extracted ALab files")
+    ap.add_argument("--groom", required=True, help="groom written by tools/bicycles/alab_export.py")
+    ap.add_argument("--frame", type=int, default=1024)
+    ap.add_argument("--samples", type=int, default=32)
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--percentage", type=int, default=100)
+    ap.add_argument("--strand-step", type=int, default=1)
+    ap.add_argument("--zoom", type=float, default=2.0,
+                    help="above 0 (default 2, as the Gaffer script): add a camera at the shot camera's position, aimed at the stoat, with the "
+                         "focal length times this, and render through it")
+    ap.add_argument("--no-motion-blur", action="store_true")
+    ap.add_argument("--render", help="render to this file and quit")
+    a = ap.parse_args(argv)
+
+    for rel in (GEOCACHE, CAMERA):
+        if not os.path.isfile(os.path.join(a.alab, rel)):
+            fail("ALab file missing: %s" % os.path.join(a.alab, rel))
+    if not os.path.isfile(a.groom):
+        fail("groom missing: %s" % a.groom)
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bicycles
+    if not hasattr(bpy.types.Scene, "bicycles"):
+        bicycles.register()
+
+    if bpy.app.background:
+        setup(a)
+        return
+    # No splash screen over the scene (--factory-startup would show it).
+    bpy.context.preferences.view.show_splash = False
+    # With the UI, the importers need a window: set up once it is there.
+    def later():
+        wm = bpy.context.window_manager
+        if not wm.windows:
+            return 0.2
+        window = wm.windows[0]
+        area = max(window.screen.areas, key=lambda ar: ar.width * ar.height)
+        try:
+            with bpy.context.temp_override(window=window, area=area):
+                setup(a)
+        except SystemExit:
+            pass
+        return None
+    bpy.app.timers.register(later, first_interval=0.1)
+
+
+def setup(a):
+    # Start from the factory scene without its cube, light and camera.
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o)
+    for coll in (bpy.data.meshes, bpy.data.lights, bpy.data.cameras, bpy.data.materials):
+        for d in list(coll):
+            if d.users == 0:
+                coll.remove(d)
+    scene = bpy.context.scene
+
+    # USD units as they are (centimetres), so the groom file and the skin agree.
+    common = dict(scale=1.0, apply_unit_conversion_scale=False, import_materials=False,
+                  import_subdivision=False, import_proxy=False, import_guide=False, import_render=True,
+                  import_lights=False)
+    bpy.ops.wm.usd_import(filepath=os.path.join(a.alab, GEOCACHE), set_frame_range=False, import_cameras=False,
+                          **common)
+    skin = bpy.data.objects.get(SKIN)
+    if skin is None or skin.type != 'MESH':
+        fail("the geocache has no %s mesh" % SKIN)
+    bpy.ops.wm.usd_import(filepath=os.path.join(a.alab, CAMERA), set_frame_range=False, import_cameras=True,
+                          **common)
+    cams = [o for o in scene.objects if o.type == 'CAMERA']
+    if not cams:
+        fail("the camera cache has no camera")
+    shot = cams[0]
+    scene.camera = shot
+    scene.frame_start, scene.frame_end = a.frame - 10, a.frame + 10
+    scene.frame_set(a.frame)
+
+    if a.zoom > 0.0:
+        # Same position as the shot camera, aimed at the skin's centre.
+        import mathutils
+        dg = bpy.context.evaluated_depsgraph_get()
+        skin_eval = skin.evaluated_get(dg)
+        corners = [skin_eval.matrix_world @ mathutils.Vector(c) for c in skin_eval.bound_box]
+        centre = sum(corners, mathutils.Vector()) / 8.0
+        cam_data = shot.data.copy()
+        cam_data.lens = shot.data.lens * a.zoom
+        close = bpy.data.objects.new("fur_closeup", cam_data)
+        scene.collection.objects.link(close)
+        pos = shot.matrix_world.translation.copy()
+        close.location = pos
+        close.rotation_mode = 'QUATERNION'
+        close.rotation_quaternion = (centre - pos).to_track_quat('-Z', 'Y')
+        scene.camera = close
+
+    # Light as bicycles_alabtest: a soft sky and a key sun.
+    world = bpy.data.worlds.new("sky")
+    if not world.node_tree:
+        world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    bg.inputs["Color"].default_value = (0.55, 0.6, 0.7, 1.0)
+    bg.inputs["Strength"].default_value = 0.6
+    scene.world = world
+    sun_data = bpy.data.lights.new("key", 'SUN')
+    sun_data.energy = 3.0
+    sun_data.color = (1.0, 0.95, 0.88)
+    sun_data.angle = 0.15
+    sun = bpy.data.objects.new("key", sun_data)
+    scene.collection.objects.link(sun)
+    # Shine down and away from the camera's side of the set (USD is Y up; the
+    # importer turns the stage Z up).
+    import mathutils
+    travel = mathutils.Vector((0.4, 0.45, -0.8)).normalized()
+    sun.rotation_mode = 'QUATERNION'
+    sun.rotation_quaternion = travel.to_track_quat('-Z', 'Y')
+
+    # Meshes in mid grey, as bicycles_alabtest and the Gaffer script give them.
+    grey = bpy.data.materials.new("mesh_grey")
+    grey.diffuse_color = (0.5, 0.5, 0.5, 1.0)
+    if grey.node_tree is None:
+        grey.use_nodes = True
+    for node in grey.node_tree.nodes:
+        if node.type == 'BSDF_PRINCIPLED':
+            node.inputs["Base Color"].default_value = (0.5, 0.5, 0.5, 1.0)
+    for o in scene.objects:
+        if o.type == 'MESH':
+            o.data.materials.clear()
+            o.data.materials.append(grey)
+
+    fur = bpy.data.objects.new("stoat_fur", None)
+    fur.empty_display_type = 'SPHERE'
+    scene.collection.objects.link(fur)
+    fur.bicycles_fur.enabled = True
+    fur.bicycles_fur.filepath = os.path.abspath(a.groom)
+    fur.bicycles_fur.skin = skin
+    fur.bicycles_fur.strand_step = a.strand_step
+    fur.location = skin.matrix_world.translation
+
+    r = scene.render
+    r.engine = 'BICYCLES'
+    sensor_ratio = shot.data.sensor_height / shot.data.sensor_width if shot.data.sensor_width > 0 else 9 / 16
+    r.resolution_x = a.width
+    r.resolution_y = max(16, int(round(a.width * sensor_ratio)))
+    r.resolution_percentage = a.percentage
+    r.use_motion_blur = not a.no_motion_blur
+    r.motion_blur_shutter = 0.5
+    scene.bicycles.samples = a.samples
+    scene.view_settings.view_transform = 'Standard'
+    r.use_stamp = True
+    for flag in ("use_stamp_date", "use_stamp_time", "use_stamp_render_time", "use_stamp_frame",
+                 "use_stamp_camera", "use_stamp_lens", "use_stamp_scene", "use_stamp_filename",
+                 "use_stamp_memory", "use_stamp_hostname", "use_stamp_marker", "use_stamp_frame_range",
+                 "use_stamp_sequencer_strip"):
+        if hasattr(r, flag):
+            setattr(r, flag, False)
+    r.use_stamp_note = True
+    r.stamp_note_text = NOTICE
+
+    # Select the fur so its panel is the one open in Object Properties.
+    for o in scene.objects:
+        o.select_set(False)
+    fur.select_set(True)
+    bpy.context.view_layer.objects.active = fur
+
+    if a.render:
+        r.filepath = os.path.abspath(a.render)
+        r.image_settings.file_format = 'PNG'
+        bpy.ops.render.render(write_still=True)
+        from bicycles import engine
+        last = engine.LAST
+        print("ALab render: error %r, cancelled %s, fur %s, time %.1f s" % (
+            last.get("error"), last.get("cancelled"), last.get("fur"), last.get("time", 0.0)))
+        for line in last.get("log", []):
+            print("  " + line)
+        sys.exit(0 if not last.get("error") and not last.get("cancelled") else 2)
+
+
+main()

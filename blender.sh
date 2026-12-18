@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Opens stock Blender 5.2.0 with the Bicycles addon from blender/ and the ALab stoat
+# fur scene (frame 1030, fur bound at 1024, motion blur), ready to render (F12):
+#   ./blender.sh [--render OUT.png] [--zoom Z] [--samples N] [--width N] [--percentage N] [--strand-step N]
+#   ./blender.sh --test [OUT_DIR]     runs the Blender addon tests (blender/tests/run_tests.sh)
+# --render renders without the UI and quits; the other options go to blender/alab_scene.py.
+# ALab data: ALAB_DIR, default ~/Software/alab, filled by tools/bicycles/alab_prepare.sh.
+# Blender: BLENDER, build/blender-5.2.0-linux-x64 (./build.sh --blender), ~/Software/blender-5.2.0-linux-x64
+# or blender on the PATH.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")" && pwd)
+. "$ROOT/tools/bicycles/blender_env.sh"
+ALAB_DIR=${ALAB_DIR:-$HOME/Software/alab}
+
+if ! find_blender "$ROOT"; then
+  echo "Error: $(blender_missing_message)"
+  exit 1
+fi
+if ! ls "$ROOT"/blender/bicycles/lib/_bicycles.cpython-313*.so >/dev/null 2>&1; then
+  echo "Error: the Bicycles module is not built. Run ./build.sh, which builds it into blender/bicycles/lib."
+  exit 1
+fi
+if [ "${1:-}" = --test ]; then
+  exec "$ROOT/blender/tests/run_tests.sh" "$BLENDER" "${2:-$ROOT/build/linux/out/blendertest}"
+fi
+
+GROOM=$ALAB_DIR/stoat_1030_from_1024.balb
+NEEDED=(
+  "$GROOM"
+  "$ALAB_DIR/techvar_assets/fragment/geocache/animbase/stoat/render_high/cache/mk020_0281_geocache_animbase_stoat_render_high_cache/cache.usda"
+  "$ALAB_DIR/techvar_assets/fragment/cameracache/animbase/camera01/base/cache/mk020_0281_cameracache_animbase_camera01_base_cache.usd"
+)
+for f in "${NEEDED[@]}"; do
+  if [ ! -f "$f" ]; then
+    echo "Error: ALab data missing: $f"
+    echo "Get it (about 8 GB, once) with: $ROOT/tools/bicycles/alab_prepare.sh $ALAB_DIR"
+    echo "or set ALAB_DIR to the folder alab_prepare.sh filled."
+    exit 1
+  fi
+done
+
+BACKGROUND=()
+for a in "$@"; do
+  [ "$a" = --render ] && BACKGROUND=(-b)
+done
+exec "$BLENDER" "${BACKGROUND[@]}" --factory-startup --python "$ROOT/blender/alab_scene.py" -- \
+  --alab "$ALAB_DIR" --groom "$GROOM" --frame 1030 "$@"
