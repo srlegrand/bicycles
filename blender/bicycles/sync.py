@@ -199,6 +199,13 @@ def world_with_graph(scene, warnings):
         d["visibility"] = [bool(v.camera), bool(v.diffuse), bool(v.glossy), bool(v.transmission), True,
                            bool(v.scatter)]
     d["lightgroup"] = (getattr(scene.world, "lightgroup", "") or "") if scene.world is not None else ""
+    own = getattr(scene.world, "bicycles", None) if scene.world is not None else None
+    if own is not None:
+        # The world's Settings, as Blender keeps them in Cycles' own world
+        # settings: the world as a light, its sampling, bounces and shadows.
+        d.update({"sampling_method": own.sampling_method, "map_resolution": int(own.sample_map_resolution),
+                  "max_bounces": int(own.max_bounces), "is_caustics_light": bool(own.is_caustics_light),
+                  "use_shadows": bool(own.use_shadows)})
     g = shading.world_graph(scene.world, warnings) if scene.world is not None else None
     if g is not None:
         d["graph"] = g
@@ -277,20 +284,50 @@ def masks(ob, parent, view_layer):
             "shadow_catcher": bool(ob.is_shadow_catcher or parent.is_shadow_catcher)}
 
 
+def object_shading(ob, inst):
+    """Shadow terminator offsets, AO distance (the instancer's when the
+    object's is 0) and shadow caustics of an object, as Blender's Cycles reads
+    them."""
+    ob = ob.original
+    own = getattr(ob, "bicycles", None)
+    ao = float(own.ao_distance) if own is not None else 0.0
+    parent = inst.parent.original if inst.is_instance and inst.parent is not None else None
+    if ao == 0.0 and parent is not None and getattr(parent, "bicycles", None) is not None:
+        ao = float(parent.bicycles.ao_distance)
+    return {"shadow_terminator_shading_offset": float(ob.shadow_terminator_shading_offset),
+            "shadow_terminator_geometry_offset": float(ob.shadow_terminator_geometry_offset),
+            "ao_distance": ao,
+            "is_caustics_caster": bool(own.is_caustics_caster) if own is not None else False,
+            "is_caustics_receiver": bool(own.is_caustics_receiver) if own is not None else False}
+
+
 def instance_masks(inst, view_layer):
     parent = inst.parent if inst.is_instance and inst.parent is not None else inst.object
     return masks(inst.object, parent, view_layer)
 
 
+def light_colour(light):
+    """Colour times power of a light, as Blender's Cycles: Temperature's
+    colour when it is on, the power times 2 to the Exposure."""
+    color = np.asarray(light.color[:3], dtype=np.float64)
+    if getattr(light, "use_temperature", False):
+        color = color * np.asarray(light.temperature_color[:3], dtype=np.float64)
+    return tuple(float(c) for c in color), float(light.energy) * 2.0 ** float(getattr(light, "exposure", 0.0))
+
+
 def light_description(obj, matrices, group=""):
     light = obj.data
-    d = {"name": obj.name, "type": light.type, "matrices": matrices, "color": tuple(light.color[:3]),
-         "energy": float(light.energy), "asset_name": asset_name(obj), "lightgroup": group,
-         "cast_shadow": bool(light.use_shadow),
-         # Multiple importance sampling, as Blender's Cycles keeps it in its
-         # own light settings (on by default): the light is also found by
-         # rays that hit it, so the camera and glossy surfaces see it.
-         "use_mis": bool(getattr(getattr(light, "cycles", None), "use_multiple_importance_sampling", True))}
+    own = getattr(light, "bicycles", None)
+    color, energy = light_colour(light)
+    d = {"name": obj.name, "type": light.type, "matrices": matrices, "color": color,
+         "energy": energy, "asset_name": asset_name(obj), "lightgroup": group,
+         "cast_shadow": bool(light.use_shadow), "normalize": bool(getattr(light, "normalize", True)),
+         # Blender's Cycles' own light settings. Multiple importance sampling
+         # (on by default): the light is also found by rays that hit it, so
+         # the camera and glossy surfaces see it.
+         "use_mis": bool(own.use_multiple_importance_sampling) if own is not None else True,
+         "max_bounces": int(own.max_bounces) if own is not None else 1024,
+         "is_caustics_light": bool(own.is_caustics_light) if own is not None else False}
     if light.type == 'SUN':
         d["angle"] = float(light.angle)
     elif light.type in {'POINT', 'SPOT'}:
@@ -306,6 +343,7 @@ def light_description(obj, matrices, group=""):
         d["size_y"] = float(light.size if square else light.size_y)
         d["ellipse"] = light.shape in {'DISK', 'ELLIPSE'}
         d["spread"] = float(getattr(light, "spread", math.pi))
+        d["is_portal"] = bool(own.is_portal) if own is not None else False
     return d
 
 
@@ -339,11 +377,14 @@ def scene_description(engine, depsgraph, module):
         raise SyncError("the scene has no camera")
 
     frame = scene.frame_current
-    motion_blur = bool(r.use_motion_blur)
+    view_layer = depsgraph.view_layer
+    # Motion blur, as Blender's Cycles: Output > Motion Blur and the view
+    # layer's Filter > Motion Blur.
+    motion_blur = bool(r.use_motion_blur) and bool(view_layer.use_motion_blur)
     steps = settings.motion_steps | 1 if motion_blur else 1
     shutter = float(r.motion_blur_shutter)
     times = shutter_times(frame, shutter, steps)
-    if not motion_blur and depsgraph.view_layer.use_pass_vector:
+    if not motion_blur and view_layer.use_pass_vector:
         # The Vector pass, as Blender's Cycles: the scene at the frames before
         # and after gives the motion.
         steps, times = 3, [frame - 1.0, float(frame), frame + 1.0]
@@ -379,6 +420,20 @@ def scene_description(engine, depsgraph, module):
         "samples": settings.samples, "threads": settings.threads,
         "use_adaptive_sampling": settings.use_adaptive_sampling, "adaptive_threshold": settings.adaptive_threshold,
         "seed": settings.seed, "clamp_indirect": settings.clamp_indirect,
+        # Light Paths, as Blender's Cycles reads them.
+        "max_bounces": settings.max_bounces, "diffuse_bounces": settings.diffuse_bounces,
+        "glossy_bounces": settings.glossy_bounces, "transmission_bounces": settings.transmission_bounces,
+        "volume_bounces": settings.volume_bounces, "transparent_max_bounces": settings.transparent_max_bounces,
+        "min_light_bounces": settings.min_light_bounces,
+        "min_transparent_bounces": settings.min_transparent_bounces,
+        "clamp_direct": settings.sample_clamp_direct, "blur_glossy": settings.blur_glossy,
+        "caustics_reflective": settings.caustics_reflective, "caustics_refractive": settings.caustics_refractive,
+        "use_light_tree": settings.use_light_tree, "light_sampling_threshold": settings.light_sampling_threshold,
+        # Fast GI Approximation needs a world, as in Blender's Cycles.
+        "fast_gi": settings.fast_gi_method if settings.use_fast_gi and scene.world is not None else "",
+        "ao_bounces": settings.ao_bounces_render,
+        # The view layer's Filter > Environment.
+        "use_sky": bool(view_layer.use_sky),
         "film_transparent": bool(r.film_transparent),
         "film_transparent_glass": bool(settings.film_transparent_glass),
         "film_transparent_roughness": float(settings.film_transparent_roughness),
@@ -409,10 +464,10 @@ def scene_description(engine, depsgraph, module):
                         "falloff": passes.MIST_FALLOFF.get(mist.falloff, 2.0)}
         # Reach of the Ambient Occlusion pass, as Blender's Cycles reads it.
         desc["ao_distance"] = float(scene.world.light_settings.distance)
+        desc["ao_factor"] = float(scene.world.light_settings.ao_factor)
 
     mesh_index = {}
     warnings = []
-    view_layer = depsgraph.view_layer
     # Skins of Fur objects stay in the scene when no ray sees them, so their
     # fur can still bind to them.
     skins = {ob.bicycles_fur.skin.name for ob in scene.objects
@@ -436,6 +491,11 @@ def scene_description(engine, depsgraph, module):
         if ob.type not in MESH_TYPES:
             continue
         object_masks = instance_masks(inst, view_layer)
+        if not view_layer.use_solid:
+            # The view layer's Filter > Surfaces off: no ray sees a surface, as
+            # in Blender's Cycles. A Fur object's skin stays for its fur to
+            # bind to.
+            object_masks["visibility"] = [False] * 6
         if not any(object_masks["visibility"]) and (inst.is_instance or ob.original.name not in skins):
             # As Blender's Cycles: an object no ray sees is left out.
             continue
@@ -453,6 +513,7 @@ def scene_description(engine, depsgraph, module):
                  # instances share their object's name.
                  "object_name": ob.original.name, "asset_name": asset_name(ob)}
         entry.update(object_masks)
+        entry.update(object_shading(ob, inst))
         if steps > 1:
             motion = []
             for i in range(steps):
@@ -470,8 +531,9 @@ def scene_description(engine, depsgraph, module):
             mesh_index[ob.original.name] = len(desc["meshes"])
         desc["meshes"].append(entry)
 
-    # Fur objects: Empties with Bicycles fur on.
-    for ob in scene.objects:
+    # Fur objects: Empties with Bicycles fur on. The view layer's Filter >
+    # Curves off leaves them out, as Blender's Cycles leaves hair out.
+    for ob in (scene.objects if view_layer.use_strand else ()):
         fur = getattr(ob, "bicycles_fur", None)
         if fur is None or not fur.enabled or ob.type != 'EMPTY':
             continue

@@ -247,6 +247,17 @@ float get_float(PyObject *dict, const char *key, const float def)
   return float(r);
 }
 
+/* A number that must lie from lo to hi, as Blender's own limits on the
+ * setting it comes from. */
+float get_float_in(PyObject *dict, const char *key, const float def, const float lo, const float hi)
+{
+  const float r = get_float(dict, key, def);
+  if (r < lo || r > hi) {
+    throw InputError{string_printf("'%s' is %g, it must be from %g to %g", key, r, lo, hi)};
+  }
+  return r;
+}
+
 bool get_bool(PyObject *dict, const char *key, const bool def)
 {
   PyObject *v = item(dict, key);
@@ -1338,6 +1349,47 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   if (item(desc, "ao_distance")) {
     scene->integrator->set_ao_distance(max(get_float(desc, "ao_distance", 10.0f), 1e-4f));
   }
+
+  /* Light Paths, as Blender's Cycles reads them, with its defaults (a bare
+   * Cycles scene has 7 bounces of every kind, no glossy filter and no light
+   * threshold). */
+  {
+    Integrator *integrator = scene->integrator;
+    integrator->set_min_bounce(int(get_int(desc, "min_light_bounces", 0, 0, 1024)));
+    integrator->set_max_bounce(int(get_int(desc, "max_bounces", 12, 0, 1024)));
+    integrator->set_max_diffuse_bounce(int(get_int(desc, "diffuse_bounces", 4, 0, 1024)));
+    integrator->set_max_glossy_bounce(int(get_int(desc, "glossy_bounces", 4, 0, 1024)));
+    integrator->set_max_transmission_bounce(int(get_int(desc, "transmission_bounces", 12, 0, 1024)));
+    integrator->set_max_volume_bounce(int(get_int(desc, "volume_bounces", 0, 0, 1024)));
+    integrator->set_transparent_min_bounce(int(get_int(desc, "min_transparent_bounces", 0, 0, 1024)));
+    integrator->set_transparent_max_bounce(int(get_int(desc, "transparent_max_bounces", 8, 0, 1024)));
+    integrator->set_caustics_reflective(get_bool(desc, "caustics_reflective", true));
+    integrator->set_caustics_refractive(get_bool(desc, "caustics_refractive", true));
+    integrator->set_filter_glossy(get_float_in(desc, "blur_glossy", 1.0f, 0.0f, 10.0f));
+    integrator->set_sample_clamp_direct(get_float_in(desc, "clamp_direct", 0.0f, 0.0f, 1e8f));
+    integrator->set_use_light_tree(get_bool(desc, "use_light_tree", true));
+    integrator->set_light_sampling_threshold(
+        get_float_in(desc, "light_sampling_threshold", 0.01f, 0.0f, 1.0f));
+    /* Fast GI Approximation: ambient occlusion tinted by the world after
+     * `ao_bounces` bounces, replacing indirect light or added to it, with
+     * World > Ambient Occlusion's factor, as Blender's Cycles. */
+    const string fast_gi = get_string(desc, "fast_gi", "");
+    const float ao_factor = get_float_in(desc, "ao_factor", 1.0f, 0.0f, 1e8f);
+    const int ao_bounces = int(get_int(desc, "ao_bounces", 1, 0, 1024));
+    if (fast_gi.empty()) {
+      integrator->set_ao_factor(0.0f);
+      integrator->set_ao_additive_factor(0.0f);
+      integrator->set_ao_bounces(0);
+    }
+    else if (fast_gi == "REPLACE" || fast_gi == "ADD") {
+      integrator->set_ao_factor(fast_gi == "REPLACE" ? ao_factor : 0.0f);
+      integrator->set_ao_additive_factor(fast_gi == "ADD" ? ao_factor : 0.0f);
+      integrator->set_ao_bounces(ao_bounces);
+    }
+    else {
+      throw InputError{"'fast_gi' must be '', 'REPLACE' or 'ADD', not '" + fast_gi + "'"};
+    }
+  }
   if (PyObject *mist = item(desc, "mist"); mist != nullptr && mist != Py_None) {
     /* World > Mist Pass, as Blender's Cycles reads it. */
     scene->film->set_mist_start(get_float(mist, "start", 5.0f));
@@ -1413,17 +1465,42 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     }
     unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
     if (PyObject *g = world ? item(world, "graph") : nullptr; g != nullptr && g != Py_None) {
-      /* The world's node tree, importance sampled as Blender's Cycles does
-       * by default (Cycles turns the sampling off for a constant world). */
+      /* The world's node tree. */
       vector<string> warnings;
       string displacement;
       build_graph(g, graph.get(), warnings, displacement);
       for (const string &w : warnings) {
         LOG_WARNING << w;
       }
+    }
+    else {
+      const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
+      const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
+      BackgroundNode *bg = graph->create_node<BackgroundNode>();
+      bg->set_color(color);
+      bg->set_strength(strength);
+      graph->connect(bg->output("Background"), graph->output()->input("Surface"));
+    }
+    scene->default_background->set_graph(std::move(graph));
+    scene->default_background->tag_update(scene);
+    /* The world as a light, as Blender's Cycles makes it for any world unless
+     * its Sampling Method is None: importance sampled through a map of
+     * Map Resolution (Manual) or of a size Cycles chooses (Auto). Cycles turns
+     * the sampling off for a world that does not vary, unless a portal needs
+     * it. */
+    const string sampling = world ? get_string(world, "sampling_method", "AUTOMATIC") : "NONE";
+    if (sampling != "NONE" && sampling != "AUTOMATIC" && sampling != "MANUAL") {
+      throw InputError{"the world's 'sampling_method' must be NONE, AUTOMATIC or MANUAL, not '" +
+                       sampling + "'"};
+    }
+    if (sampling != "NONE") {
       BackgroundLight *light = scene->create_node<BackgroundLight>();
       light->set_use_mis(true);
-      light->set_map_resolution(0);
+      light->set_map_resolution(
+          sampling == "MANUAL" ? int(get_int(world, "map_resolution", 1024, 4, 8192)) : 0);
+      light->set_max_bounces(int(get_int(world, "max_bounces", 1024, 0, 1024)));
+      light->set_use_caustics(get_bool(world, "is_caustics_light", false));
+      light->set_cast_shadow(get_bool(world, "use_shadows", true));
       /* The light emits through the world's shader. */
       array<Node *> used_shaders;
       used_shaders.push_back_slow(scene->default_background);
@@ -1436,16 +1513,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       object->set_is_shadow_catcher(true);
       object->set_geometry(light);
     }
-    else {
-      const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
-      const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
-      BackgroundNode *bg = graph->create_node<BackgroundNode>();
-      bg->set_color(color);
-      bg->set_strength(strength);
-      graph->connect(bg->output("Background"), graph->output()->input("Surface"));
-    }
-    scene->default_background->set_graph(std::move(graph));
-    scene->default_background->tag_update(scene);
+    /* The view layer's Filter > Environment: off, the world neither shows
+     * nor lights, as Blender's Cycles. */
+    scene->background->set_use_shader(get_bool(desc, "use_sky", true));
     /* The world's light group, as Blender's Cycles. */
     scene->background->set_lightgroup(ustring(world ? get_string(world, "lightgroup", "") : ""));
     /* The world's Ray Visibility (its shadow setting does not apply). */
@@ -1495,6 +1565,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         area->set_sizev(get_float(l, "size_y", 1.0f));
         area->set_ellipse(get_bool(l, "ellipse", false));
         area->set_spread(get_float(l, "spread", M_PI_F));
+        /* A portal guides the world's sampling and does not emit. */
+        area->set_is_portal(get_bool(l, "is_portal", false));
         light = area;
       }
       else if (type == "POINT") {
@@ -1509,6 +1581,10 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       light->set_strength(get_float3(l, "color", one_float3()) * get_float(l, "energy", 10.0f));
       light->set_cast_shadow(get_bool(l, "cast_shadow", true));
       light->set_use_mis(get_bool(l, "use_mis", true));
+      /* Blender's Cycles' own light settings, and Normalize. */
+      light->set_max_bounces(int(get_int(l, "max_bounces", 1024, 0, 1024)));
+      light->set_use_caustics(get_bool(l, "is_caustics_light", false));
+      light->set_normalize(get_bool(l, "normalize", true));
       array<Node *> shaders;
       shaders.push_back_slow(light_shader);
       light->set_used_shaders(shaders);
@@ -1663,6 +1739,14 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       object->set_geometry(mesh);
       object->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
       set_object_visibility(object, d);
+      /* Shading settings, as Blender's Cycles reads them from the object. */
+      object->set_shadow_terminator_shading_offset(
+          get_float_in(d, "shadow_terminator_shading_offset", 0.0f, 0.0f, 1.0f));
+      object->set_shadow_terminator_geometry_offset(
+          get_float_in(d, "shadow_terminator_geometry_offset", 0.1f, 0.0f, 1.0f));
+      object->set_ao_distance(get_float_in(d, "ao_distance", 0.0f, 0.0f, FLT_MAX));
+      object->set_is_caustics_caster(get_bool(d, "is_caustics_caster", false));
+      object->set_is_caustics_receiver(get_bool(d, "is_caustics_receiver", false));
       /* Emission of the object goes to its light group's pass. */
       object->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
       object->set_tfm(m[m.size() / 2]);
