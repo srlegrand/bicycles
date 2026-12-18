@@ -238,7 +238,7 @@ def main():
         write_groom(groom, world, tris, 100)
         add_fur(scene, groom, None)
         res = render(scene, img)
-        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0}] and \
+        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0, "placements": 0}] and \
             has_warning(res, "no skin mesh") and res.get("image")
         note = "renders without fur and warns"
     elif case == "fur_skin_hidden":
@@ -248,7 +248,7 @@ def main():
         add_fur(scene, groom, skin)
         skin.hide_render = True
         res = render(scene, img)
-        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0}] and \
+        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0, "placements": 0}] and \
             has_warning(res, "no skin mesh")
         note = "skin left out of the render: renders without fur and warns"
     elif case == "fur_empty":
