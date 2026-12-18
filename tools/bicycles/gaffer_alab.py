@@ -63,10 +63,15 @@ POSITIONS = {
     "Fur": (-14, 46), "FurColour": (-44, 40), "FurShader": (-30, 40), "FurFilter": (-28, 34),
     "FurAssignment": (-14, 34), "Parent": (8, 28), "FurSwitch": (8, 22),
     "Sky": (-22, 16), "Key": (-8, 16), "Lights": (-14, 10), "Parent2": (8, 10),
-    "AimCamera": (-14, 2), "Parent3": (8, 2), "AimFilter": (24, -4), "Aim": (8, -4),
+    "AimCamera": (-14, -2), "Parent3": (8, 2), "AimFilter": (24, -4), "Aim": (8, -4),
     "Options": (8, -10), "CyclesOptions": (8, -16),
     "Outputs": (0, -24), "Render": (0, -32),
     "InteractiveOutputs": (18, -24), "InteractiveRender": (18, -32), "Catalogue": (36, -32),
+    # --aovs and --lightgroups
+    "AovColour": (-44, 28), "HairInfo": (-58, 22), "AovIntercept": (-44, 22),
+    "AovColourAssignment": (-14, 28), "AovInterceptAssignment": (-14, 22),
+    "LightGroupFilter_key": (-30, 6.5), "LightGroup_key": (-14, 6.5),
+    "LightGroupFilter_sky": (-30, 3), "LightGroup_sky": (-14, 3),
 }
 
 
@@ -99,6 +104,15 @@ def main():
                     help="Cycles shading system; left unset, Gaffer's default (OSL) applies")
     ap.add_argument("--skin-polygons", action="store_true",
                     help="render the skin as its polygon cage instead of subdivided")
+    ap.add_argument("--lightgroups", action="store_true",
+                    help="put the key light in light group key and the sky in sky, and write their light group "
+                         "passes next to the image (IMAGE_key.exr, IMAGE_sky.exr); the fur, in no group of "
+                         "its own, takes its skin's (none)")
+    ap.add_argument("--aovs", action="store_true",
+                    help="the fur writes the groom's strand_color into the colour AOV strand_color and Hair "
+                         "Info Intercept into the value AOV intercept (IMAGE_strand_color.exr, "
+                         "IMAGE_intercept.exr); sets the shading system to SVM, since Cycles 5.2 renders "
+                         "AOVs in SVM only")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
@@ -176,6 +190,29 @@ def main():
     s["FurAssignment"]["in"].setInput(s["Fur"]["out"])
     s["FurAssignment"]["filter"].setInput(s["FurFilter"]["out"])
     s["FurAssignment"]["shader"].setInput(s["FurShader"]["out"]["BSDF"])
+    if a.aovs:
+        # AOV Output shaders assigned to the fur become its cycles:aov: attributes.
+        s["AovColour"] = GafferCycles.CyclesShader()
+        s["AovColour"].loadShader("aov_output")
+        s["AovColour"]["parameters"]["name"].setValue("strand_color")
+        s["AovColour"]["parameters"]["color"].setInput(s["FurColour"]["out"]["color"])
+        s["HairInfo"] = GafferCycles.CyclesShader()
+        s["HairInfo"].loadShader("hair_info")
+        s["AovIntercept"] = GafferCycles.CyclesShader()
+        s["AovIntercept"].loadShader("aov_output")
+        s["AovIntercept"]["parameters"]["name"].setValue("intercept")
+        s["AovIntercept"]["parameters"]["value"].setInput(s["HairInfo"]["out"]["intercept"])
+        s["AovColourAssignment"] = GafferScene.ShaderAssignment()
+        s["AovColourAssignment"]["in"].setInput(s["FurAssignment"]["out"])
+        s["AovColourAssignment"]["filter"].setInput(s["FurFilter"]["out"])
+        s["AovColourAssignment"]["shader"].setInput(s["AovColour"]["out"])
+        s["AovInterceptAssignment"] = GafferScene.ShaderAssignment()
+        s["AovInterceptAssignment"]["in"].setInput(s["AovColourAssignment"]["out"])
+        s["AovInterceptAssignment"]["filter"].setInput(s["FurFilter"]["out"])
+        s["AovInterceptAssignment"]["shader"].setInput(s["AovIntercept"]["out"])
+        fur_out = s["AovInterceptAssignment"]["out"]
+    else:
+        fur_out = s["FurAssignment"]["out"]
     s["FurSwitch"] = Gaffer.Switch()
     s["FurSwitch"].setup(GafferScene.ScenePlug())
     s["FurSwitch"]["in"][0].setInput(s["MeshAssignment"]["out"])
@@ -183,7 +220,7 @@ def main():
     s["Parent"] = GafferScene.Parent()
     s["Parent"]["in"].setInput(s["MeshAssignment"]["out"])
     s["Parent"]["parent"].setValue("/")
-    s["Parent"]["children"][0].setInput(s["FurAssignment"]["out"])
+    s["Parent"]["children"][0].setInput(fur_out)
     s["FurSwitch"]["in"][1].setInput(s["Parent"]["out"])
     s["FurSwitch"]["index"].setValue(0 if a.no_fur else 1)
 
@@ -213,10 +250,22 @@ def main():
     s["Lights"]["name"].setValue("lights")
     s["Lights"]["in"][0].setInput(s["Sky"]["out"])
     s["Lights"]["in"][1].setInput(s["Key"]["out"])
+    lights_out = s["Lights"]["out"]
+    if a.lightgroups:
+        for light in ("key", "sky"):
+            s["LightGroupFilter_" + light] = GafferScene.PathFilter()
+            s["LightGroupFilter_" + light]["paths"].setValue(IECore.StringVectorData(["/lights/" + light]))
+            s["LightGroup_" + light] = GafferScene.CustomAttributes()
+            s["LightGroup_" + light]["in"].setInput(lights_out)
+            s["LightGroup_" + light]["filter"].setInput(s["LightGroupFilter_" + light]["out"])
+            s["LightGroup_" + light]["attributes"].addChild(
+                Gaffer.NameValuePlug("cycles:lightgroup", light, True, "lightgroup",
+                                     flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+            lights_out = s["LightGroup_" + light]["out"]
     s["Parent2"] = GafferScene.Parent()
     s["Parent2"]["in"].setInput(s["FurSwitch"]["out"])
     s["Parent2"]["parent"].setValue("/")
-    s["Parent2"]["children"][0].setInput(s["Lights"]["out"])
+    s["Parent2"]["children"][0].setInput(lights_out)
 
     # Resolution from the camera's aperture.
     with Gaffer.Context(s.context()) as c:
@@ -280,13 +329,26 @@ def main():
     # The sky shows behind the stoat.
     co["cycles:background:transparent"]["enabled"].setValue(True)
     co["cycles:background:transparent"]["value"].setValue(False)
-    if a.shading_system:
+    shading_system = a.shading_system
+    if a.aovs and shading_system != "SVM":
+        if shading_system:
+            print("--aovs: shading system SVM instead of %s (Cycles 5.2 renders AOVs in SVM only)" % shading_system)
+        shading_system = "SVM"
+    if shading_system:
         co["cycles:shadingsystem"]["enabled"].setValue(True)
-        co["cycles:shadingsystem"]["value"].setValue(a.shading_system)
+        co["cycles:shadingsystem"]["value"].setValue(shading_system)
 
     s["Outputs"] = GafferScene.Outputs()
     s["Outputs"]["in"].setInput(s["CyclesOptions"]["out"])
     s["Outputs"].addOutput("beauty", IECoreScene.Output(os.path.abspath(a.image), "exr", "rgba", {}))
+    stem = os.path.splitext(os.path.abspath(a.image))[0]
+    extra = []
+    if a.lightgroups:
+        extra += [("lg_key", "lg key", "key"), ("lg_sky", "lg sky", "sky")]
+    if a.aovs:
+        extra += [("aov_strand_color", "color strand_color", "strand_color"), ("aov_intercept", "float intercept", "intercept")]
+    for name, data, suffix in extra:
+        s["Outputs"].addOutput(name, IECoreScene.Output("%s_%s.exr" % (stem, suffix), "exr", data, {}))
 
     s["Render"] = GafferScene.Render()
     s["Render"]["in"].setInput(s["Outputs"]["out"])
@@ -302,6 +364,15 @@ def main():
             "displayPort": "${image:catalogue:port}",
             "remoteDisplayType": "GafferScene::GafferDisplayDriver",
         }))
+    # Light group and AOV passes go to the Catalogue too, one image each.
+    for name, data, suffix in extra:
+        s["InteractiveOutputs"].addOutput("interactive_" + suffix, IECoreScene.Output(
+            suffix, "ieDisplay", data, {
+                "driverType": "ClientDisplayDriver",
+                "displayHost": "localhost",
+                "displayPort": "${image:catalogue:port}",
+                "remoteDisplayType": "GafferScene::GafferDisplayDriver",
+            }))
     s["InteractiveRender"] = GafferScene.InteractiveRender()
     s["InteractiveRender"]["in"].setInput(s["InteractiveOutputs"]["out"])
     s["InteractiveRender"]["renderer"].setValue("Bicycles")
