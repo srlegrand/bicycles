@@ -63,6 +63,9 @@ def main():
     ap.add_argument("--fur-shader", choices=("principled", "hair"), default="principled",
                     help="fur material: the groom's strand colour into a Principled BSDF (as the Gaffer script "
                          "and bicycles_alabtest), or into a Principled Hair BSDF (Chiang, direct colouring)")
+    ap.add_argument("--fur-grade", action="store_true",
+                    help="grade the fur colour in its material: an RGB Curves contrast on the strand colour and "
+                         "a Float Curve on Hair Info Intercept darkening the roots")
     ap.add_argument("--passes", action="store_true",
                     help="render passes as well (data, indexes, light); the skin has object index 1, the fur 2, "
                          "the props 3. A --render file ending in .exr is a multilayer EXR holding them all")
@@ -197,6 +200,32 @@ def setup(a):
     strand = nt.nodes.new("ShaderNodeAttribute")
     strand.attribute_name = "strand_color"
     strand.location = (-450, 300)
+    color = strand.outputs["Color"]
+    if a.fur_grade:
+        strand.location = (-1100, 420)
+        curves = nt.nodes.new("ShaderNodeRGBCurve")
+        curves.location = (-900, 420)
+        c = curves.mapping.curves[3]
+        c.points.new(0.25, 0.17)
+        c.points.new(0.7, 0.82)
+        nt.links.new(color, curves.inputs["Color"])
+        info = nt.nodes.new("ShaderNodeHairInfo")
+        info.location = (-1100, 60)
+        ramp = nt.nodes.new("ShaderNodeFloatCurve")
+        ramp.location = (-900, 60)
+        rc = ramp.mapping.curves[0]
+        rc.points[0].location = (0.0, 0.3)
+        rc.points.new(0.35, 0.85)
+        rc.points[len(rc.points) - 1].location = (1.0, 1.0)
+        nt.links.new(info.outputs["Intercept"], ramp.inputs["Value"])
+        mul = nt.nodes.new("ShaderNodeMix")
+        mul.data_type = 'RGBA'
+        mul.blend_type = 'MULTIPLY'
+        mul.inputs["Factor"].default_value = 1.0
+        mul.location = (-550, 300)
+        nt.links.new(curves.outputs["Color"], mul.inputs[6])
+        nt.links.new(ramp.outputs["Value"], mul.inputs[7])
+        color = mul.outputs[2]
     if a.fur_shader == "hair":
         for n in [n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED']:
             nt.nodes.remove(n)
@@ -207,12 +236,12 @@ def setup(a):
         hair.inputs["Roughness"].default_value = 0.4
         hair.inputs["Radial Roughness"].default_value = 0.6
         hair.location = (-150, 300)
-        nt.links.new(strand.outputs["Color"], hair.inputs["Color"])
+        nt.links.new(color, hair.inputs["Color"])
         nt.links.new(hair.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
     else:
         bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
         bsdf.inputs["Roughness"].default_value = 1.0
-        nt.links.new(strand.outputs["Color"], bsdf.inputs["Base Color"])
+        nt.links.new(color, bsdf.inputs["Base Color"])
     fur.bicycles_fur.material = fur_mat
 
     r = scene.render
