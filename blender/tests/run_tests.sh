@@ -72,6 +72,7 @@ run passes_cancel
 run passes_unsupported
 run passes_bad
 run passes_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
 

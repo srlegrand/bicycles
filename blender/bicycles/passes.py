@@ -99,12 +99,13 @@ def metadata(view_layer_name, res, module_version, fur_names=()):
         prefix + "memory_budget": megabytes(res.get("memory_budget", 0)),
         prefix + "spilled_peak": megabytes(res.get("spilled_peak", 0)),
     }
-    # The degradation used to make the render fit its memory budget: only
-    # moving buffers to the scratch disk exists so far (plan item 2).
-    rungs = []
-    if res.get("spilled_peak", 0) > 0:
-        rungs.append("spill")
-    fields[prefix + "degradation"] = ",".join(rungs) if rungs else "none"
+    # The rungs of the degradation ladder the render took to fit its memory
+    # budget (plan item 2): "none", or "spill" (buffers on the scratch disk,
+    # same image) and "motion_keys" (fur with 2 motion keys), comma separated.
+    degradation = res.get("degradation")
+    if not degradation:
+        degradation = "spill" if res.get("spilled_peak", 0) > 0 else "none"
+    fields[prefix + "degradation"] = degradation
     for i, f in enumerate(res.get("fur", [])):
         name = fur_names[i] if i < len(fur_names) else "fur%d" % i
         fields[prefix + "fur.%s.strands" % name] = str(f.get("rendered", 0))

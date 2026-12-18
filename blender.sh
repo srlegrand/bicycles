@@ -3,7 +3,7 @@
 # fur scene (frame 1030, fur bound at 1024, motion blur), ready to render (F12):
 #   ./blender.sh [--render OUT.png] [--zoom Z] [--samples N] [--width N] [--percentage N] [--strand-step N]
 #                [--border MIN_X MAX_X MIN_Y MAX_Y [--crop]] [--tile-size N] [--fur-shader principled|hair]
-#                [--passes]
+#                [--passes] [--motion-steps N]
 #   --render OUT.exr writes a multilayer EXR; with --passes it holds every render pass and Bicycles' metadata.
 #   ./blender.sh --test [OUT_DIR]     runs the Blender addon tests (blender/tests/run_tests.sh)
 # --render renders without the UI and quits; the other options go to blender/alab_scene.py.

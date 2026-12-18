@@ -1054,6 +1054,8 @@ struct RenderOutput {
   double render_time = 0.0;
   size_t memory_peak = 0;
   size_t spilled_peak = 0;
+  /* Rungs of the degradation ladder the render used (Scene::degradation). */
+  string degradation = "none";
   int samples = 0;
   vector<std::pair<size_t, size_t>> fur_counts;
   /* Pass name, channels, pixels (rows bottom to top). */
@@ -1689,6 +1691,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   out.samples = samples;
   out.memory_peak = session->stats.mem_peak;
   out.spilled_peak = MemoryGovernor::instance().spilled_peak();
+  out.degradation = session->scene->degradation();
   session.reset();
   PyEval_RestoreThread(ts);
 }
@@ -1759,6 +1762,9 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   set("samples", PyLong_FromLong(out.samples));
   set("memory_peak", PyLong_FromSize_t(out.memory_peak));
   set("spilled_peak", PyLong_FromSize_t(out.spilled_peak));
+  set("degradation",
+      PyUnicode_DecodeUTF8(
+          out.degradation.data(), Py_ssize_t(out.degradation.size()), "replace"));
   set("memory_budget", PyLong_FromSize_t(MemoryGovernor::instance().budget()));
   PyObject *pass_dict = PyDict_New();
   for (const auto &[name, channels, data] : out.passes) {

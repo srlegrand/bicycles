@@ -52,6 +52,8 @@ def main():
                     help="above 0 (default 2, as the Gaffer script): add a camera at the shot camera's position, aimed at the stoat, with the "
                          "focal length times this, and render through it")
     ap.add_argument("--no-motion-blur", action="store_true")
+    ap.add_argument("--motion-steps", type=int, default=3,
+                    help="motion steps of the scene (Bicycles > Motion Steps, odd, 3 to 129)")
     ap.add_argument("--border", type=float, nargs=4, metavar=("MIN_X", "MAX_X", "MIN_Y", "MAX_Y"),
                     help="render only this part of the image, as fractions from the bottom left (Blender's "
                          "render region); the image keeps its size unless --crop")
@@ -221,6 +223,7 @@ def setup(a):
     r.resolution_percentage = a.percentage
     r.use_motion_blur = not a.no_motion_blur
     r.motion_blur_shutter = 0.5
+    scene.bicycles.motion_steps = a.motion_steps
     scene.bicycles.samples = a.samples
     if a.border:
         x0, x1, y0, y1 = a.border
