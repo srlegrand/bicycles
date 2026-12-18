@@ -1,18 +1,15 @@
-# Bicycles test build environment: Ubuntu 24.04 with distribution packages.
+# Bicycles test build environment: Ubuntu 24.04, with the libraries Bicycles
+# shares with stock Blender 5.2.0 built from source at Blender's versions.
 FROM docker.io/library/ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y \
       build-essential cmake ninja-build git ca-certificates \
-      libopenimageio-dev openimageio-tools libembree-dev libtbb-dev libpugixml-dev \
-      libzstd-dev libopenexr-dev libimath-dev libepoxy-dev libsdl2-dev \
-      libopencolorio-dev libgflags-dev libgoogle-glog-dev \
-    && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /include /usr/include/opencv4
-# The last line: Ubuntu's OpenImageIO CMake config lists these include
-# directories even though the packages do not create them.
+      libembree-dev libtbb-dev libpugixml-dev libzstd-dev libpng-dev zlib1g-dev libtiff-dev libjpeg-dev \
+      libepoxy-dev libsdl2-dev libgflags-dev libgoogle-glog-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-# OpenColorIO from source, at the version Blender 5.2.0 uses. Ubuntu's 2.1 is
-# too old for Cycles 5.2. Its own dependencies are fetched and built with it.
+# OpenColorIO 2.5.0, the version Blender 5.2.0 uses. Its own dependencies are
+# fetched and built with it.
 ARG OCIO_VERSION=2.5.0
 RUN git clone --depth 1 --branch v${OCIO_VERSION} \
       https://github.com/AcademySoftwareFoundation/OpenColorIO.git /tmp/ocio \
@@ -23,3 +20,15 @@ RUN git clone --depth 1 --branch v${OCIO_VERSION} \
     && cmake --build /tmp/ocio/build \
     && cmake --install /tmp/ocio/build \
     && rm -rf /tmp/ocio
+
+# Imath, OpenEXR and OpenImageIO at Blender 5.2.0's versions and library names.
+COPY build_blender_libs.sh /tmp/build_blender_libs.sh
+RUN JOBS=$(nproc) bash /tmp/build_blender_libs.sh /opt/blibs /tmp/blibs-src && rm -rf /tmp/blibs-src
+
+# Headers of Python 3.13.13, the Python stock Blender 5.2.0 runs, for the
+# addon's module. Only configured, not built.
+ARG PYTHON_VERSION=3.13.13
+RUN git clone --depth 1 --branch v${PYTHON_VERSION} https://github.com/python/cpython.git /tmp/cpython \
+    && cd /tmp/cpython && ./configure --prefix=/opt/python3.13 >/dev/null \
+    && make inclinstall >/dev/null \
+    && rm -rf /tmp/cpython

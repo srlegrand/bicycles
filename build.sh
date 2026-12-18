@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
-# Builds Bicycles for local testing on Linux: ./build.sh [--deps] [--gaffer] [--test]
-#   --deps    install what the build itself needs first: podman, through apt (Ubuntu 26.04) or dnf (Rocky Linux 9)
-#   --gaffer  also build GafferBicycles for Gaffer 1.7.7.0 (tools/bicycles/gaffer.env): downloads that Gaffer
-#             release into build/gaffer, builds Bicycles against its libraries into build/gaffer-bicycles and
-#             the GafferBicycles extension from ../gaffer-bicycles into build/gafferBicycles (./gaffer.sh runs it)
-#   --test    render the fur tests into build/linux/out and run the spill test when the build is done; with the
-#             ALab data (tools/bicycles/alab_prepare.sh), also render the ALab fur and open each image as it lands
+# Builds Bicycles for local testing on Linux: ./build.sh [--deps] [--blender] [--gaffer] [--test]
+#   --deps     install what the build itself needs first: podman, through apt (Ubuntu 26.04) or dnf (Rocky Linux 9)
+#   --blender  download stock Blender 5.2.0 into build/ when it is not found (see tools/bicycles/blender_env.sh)
+#   --gaffer   also build GafferBicycles for Gaffer 1.7.7.0 (tools/bicycles/gaffer.env): downloads that Gaffer
+#              release into build/gaffer, builds Bicycles against its libraries into build/gaffer-bicycles and
+#              the GafferBicycles extension from ../gaffer-bicycles into build/gafferBicycles (./gaffer.sh runs it)
+#   --test     render the fur tests into build/linux/out and run the spill test, the right-way and wrong-way
+#              cases and the Blender addon tests when the build is done; with the ALab data
+#              (tools/bicycles/alab_prepare.sh), also render the ALab fur standalone, through Blender and through
+#              Gaffer, and open each image as it lands
 # The build runs in an Ubuntu 24.04 container (podman, or docker if that is what is installed), so nothing else is
-# needed on this machine. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. The
+# needed on this machine. The container builds OpenColorIO, Imath, OpenEXR and OpenImageIO from source at the
+# versions stock Blender 5.2.0 ships, and takes Python 3.13.13's headers, so the Blender addon's compiled module
+# (blender/bicycles/lib) loads in stock Blender 5.2.0 and uses Blender's own copies of those libraries. The
 # binaries are tuned to this machine's CPU: they are for local testing, not for the farm.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 [ "$(uname -s)" = Linux ] || { echo "This is the Linux build."; exit 1; }
 
-DEPS=0 TEST=0 GAFFER=0
+DEPS=0 TEST=0 GAFFER=0 GET_BLENDER=0
 for a in "$@"; do
   case "$a" in
     --deps) DEPS=1 ;;
+    --blender) GET_BLENDER=1 ;;
     --test) TEST=1 ;;
     --gaffer) GAFFER=1 ;;
     \#*) break ;; # the rest of a line pasted with its comment: zsh passes "# ..." on as arguments
@@ -35,10 +41,18 @@ if [ "$DEPS" = 1 ]; then
   fi
 fi
 
+. tools/bicycles/blender_env.sh
+if [ "$GET_BLENDER" = 1 ] && ! find_blender "$PWD"; then
+  echo "Downloading stock Blender $BLENDER_VERSION into build/"
+  mkdir -p build
+  curl -fL --retry 3 "$BLENDER_URL" | tar -xJ -C build
+  find_blender "$PWD" || { echo "The Blender download did not give a working Blender $BLENDER_VERSION."; exit 1; }
+fi
+
 ENGINE=$(command -v podman || command -v docker || true)
 [ -n "$ENGINE" ] || { echo "podman or docker is missing (./build.sh --deps installs podman)"; exit 1; }
 
-IMAGE=bicycles-dev:ubuntu24.04-ocio2.5.0
+IMAGE=bicycles-dev:ubuntu24.04-blender5.2.0-libs
 if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
   "$ENGINE" build -t "$IMAGE" -f tools/bicycles/Containerfile tools/bicycles
 fi
@@ -52,14 +66,17 @@ fi
 
 "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -w /src "$IMAGE" bash -euo pipefail -c '
 cmake -G Ninja -S /src -B /src/build/linux \
-  -DCMAKE_BUILD_TYPE=Release -DWITH_LIBS_PRECOMPILED=OFF -DCMAKE_PREFIX_PATH=/opt/ocio \
+  -DCMAKE_BUILD_TYPE=Release -DWITH_LIBS_PRECOMPILED=OFF \
   -DWITH_CYCLES_ALEMBIC=OFF -DWITH_CYCLES_OPENIMAGEDENOISE=OFF -DWITH_CYCLES_OPENSUBDIV=OFF \
   -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_USD=OFF \
   -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
   -DWITH_CYCLES_DEVICE_HIP=OFF -DWITH_CYCLES_DEVICE_HIPRT=OFF -DWITH_CYCLES_DEVICE_METAL=OFF \
   -DWITH_CYCLES_DEVICE_ONEAPI=OFF -DWITH_CYCLES_NATIVE_ONLY=ON -DWITH_CYCLES_PATH_GUIDING=OFF \
-  -DWITH_GTESTS=OFF
+  -DWITH_GTESTS=OFF -DCMAKE_PREFIX_PATH="/opt/blibs;/opt/ocio" \
+  -DWITH_BICYCLES_BLENDER_ADDON=ON -DBICYCLES_PYTHON_INCLUDE_DIRS=/opt/python3.13/include/python3.13
 cmake --build /src/build/linux
+mkdir -p /src/blender/bicycles/lib
+cp /src/build/linux/blender/_bicycles.cpython-313-x86_64-linux-gnu.so /src/blender/bicycles/lib/
 '
 
 if [ "$GAFFER" = 1 ]; then
@@ -137,6 +154,17 @@ echo "Spill test exit code $? (0 means every check passed)."
   else
     echo "python3 is missing on this machine: skipped tools/bicycles/alab_test.sh."
   fi
+  # The Blender addon, in stock Blender 5.2.0 on this machine.
+  if find_blender "$PWD"; then
+    if blender/tests/run_tests.sh "$BLENDER" build/linux/out/blendertest; then
+      BLENDERTEST=0
+    else
+      BLENDERTEST=$?
+    fi
+    echo "Blender addon tests exit code $BLENDERTEST (0 means every case passed)."
+  else
+    echo "Skipped the Blender addon tests: $(blender_missing_message)"
+  fi
 fi
 
 if [ "$TEST" = 1 ]; then
@@ -157,6 +185,21 @@ if [ "$TEST" = 1 ]; then
       open_image build/linux/out/alab/stoat_1030_standalone.png
     else
       echo "bicycles_alabtest on the ALab stoat failed (exit code $?)."
+    fi
+    # Through stock Blender 5.2.0 and the addon, with motion blur: the shot and a close look.
+    if find_blender "$PWD"; then
+      for view in shot closeup; do
+        zoom=0
+        [ "$view" = closeup ] && zoom=2
+        out=build/linux/out/alab/stoat_1030_blender_$view.png
+        if ALAB_DIR="$ALAB_DIR" ./blender.sh --render "$out" --zoom "$zoom" >"${out%.png}.log" 2>&1; then
+          open_image "$out"
+        else
+          echo "The Blender ALab render ($view) failed (exit code $?), see ${out%.png}.log."
+        fi
+      done
+    else
+      echo "Skipped the ALab render through Blender: $(blender_missing_message)"
     fi
     if [ -f build/gafferBicycles/lib/libGafferBicycles.so ]; then
       # Through Gaffer 1.7.7.0 and GafferBicycles, with motion blur.
