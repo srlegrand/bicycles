@@ -99,6 +99,9 @@ NODE_DEFINE(FurProcedural)
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
   SOCKET_INT(pass_id, "Pass ID", -1);
   SOCKET_STRING(lightgroup, "Light Group", ustring());
+  SOCKET_INT(visibility, "Visibility", -1);
+  SOCKET_INT(holdout, "Holdout", -1);
+  SOCKET_INT(shadow_catcher, "Shadow Catcher", -1);
 
   return type;
 }
@@ -442,6 +445,14 @@ void FurProcedural::build_chunks(Scene *scene)
   }
 }
 
+uint FurProcedural::fur_visibility() const
+{
+  if (visibility >= 0) {
+    return uint(visibility) & PATH_RAY_VISIBILITY_ALL;
+  }
+  return skin_object ? skin_object->get_visibility() : uint(PATH_RAY_VISIBILITY_ALL);
+}
+
 void FurProcedural::generate(Scene *scene, Progress &progress)
 {
   if (skin_object == nullptr || skin_object->get_geometry() == nullptr ||
@@ -449,6 +460,12 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   {
     /* As stock Cycles does with missing data: warn and render without fur. */
     LOG_WARNING << "Fur " << name << ": no skin mesh to bind the groom to, rendering without fur.";
+    clear_chunks(scene);
+    return;
+  }
+  if (fur_visibility() == PATH_RAY_VISIBILITY_NONE) {
+    /* As Blender's Cycles leaves out objects no ray sees: nothing to build. */
+    LOG_INFO << "Fur " << name << " is visible to no ray, left out.";
     clear_chunks(scene);
     return;
   }
@@ -706,8 +723,13 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     Object *object = chunk.object;
     object->set_tfm(skin_object->get_tfm());
     object->set_motion(skin_object->get_motion());
-    object->set_visibility(skin_object->get_visibility());
-    object->set_use_holdout(skin_object->get_use_holdout());
+    object->set_visibility(fur_visibility());
+    object->set_use_holdout(holdout >= 0 ? holdout != 0 : skin_object->get_use_holdout());
+    object->set_is_shadow_catcher(shadow_catcher >= 0 ? shadow_catcher != 0 :
+                                                        skin_object->get_is_shadow_catcher());
+    if (object->is_shadow_catcher_is_modified()) {
+      scene->tag_shadow_catcher_modified();
+    }
     object->set_asset_name(skin_object->get_asset_name());
     object->set_pass_id(pass_id >= 0 ? pass_id : skin_object->get_pass_id());
     object->set_lightgroup(lightgroup.empty() ? skin_object->get_lightgroup() : lightgroup);

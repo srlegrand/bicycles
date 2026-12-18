@@ -103,12 +103,21 @@ class FurProcedural : public Procedural {
   /* Light group of the fur's emission (light group passes); empty takes the
    * skin's. */
   NODE_SOCKET_API(ustring, lightgroup)
+  /* Ray visibility of the fur (PathRayVisibility bits); -1 takes the skin's.
+   * Fur visible to no ray is left out of the scene. */
+  NODE_SOCKET_API(int, visibility)
+  /* Holdout and shadow catcher of the fur: 0 off, 1 on, -1 takes the skin's. */
+  NODE_SOCKET_API(int, holdout)
+  NODE_SOCKET_API(int, shadow_catcher)
 
   FurProcedural();
   ~FurProcedural() override;
 
   /* Provide the groom directly instead of through a file. */
   void set_groom(FurGroom &&groom);
+
+  /* The ray visibility the fur's objects get: its own, or its skin's. */
+  uint fur_visibility() const;
 
   void generate(Scene *scene, Progress &progress) override;
 

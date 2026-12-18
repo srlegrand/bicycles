@@ -260,10 +260,26 @@ void Scene::device_update(Device *device_, Progress &progress)
     return;
   }
 
+  const bool update_procedurals = procedural_manager->need_update() && !procedurals.empty();
   procedural_manager->update(this, progress);
 
   if (progress.get_cancel()) {
     return;
+  }
+
+  if (update_procedurals) {
+    /* Bicycles: procedurals (fur) make their objects after the passes and the
+     * kernel features were taken from the scene above. Take them again, so a
+     * procedural's objects count: a fur that is the scene's only shadow
+     * catcher used to catch no shadows and get no shadow catcher passes. */
+    film->update_passes(this);
+    update_kernel_features();
+    if (!kernels_loaded || loaded_kernel_features != dscene.data.kernel_features) {
+      load_kernels(progress);
+    }
+    if (progress.get_cancel() || device->have_error()) {
+      return;
+    }
   }
 
   progress.set_status("Updating Background");
