@@ -69,6 +69,14 @@ The same frame rendered by Bicycles from stock Blender 5.2.0 with the Bicycles a
 
 The same scene with the key sun selected: Light Properties > Light (Temperature, Tint, Strength, Exposure, Normalize, Angle) and Settings (Max Bounces, Cast Shadow, Multiple Importance, Shadow Caustics), as Blender's Cycles shows them; before, Blender showed only the light's type for Bicycles. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+![The ALab stoat at frame 1030 rendered by Bicycles through Blender 5.2.0 in a grey clay material through View Layer > Override > Material Override, its fur included](docs/blender_alab_stoat_1030_clay.png)
+
+`./blender.sh --render OUT.png --clay` on 18/12/2026: the same shot with View Layer > Override > Material Override set to a grey clay material (Principled BSDF, base colour 0.55, roughness 0.7). As in Blender's Cycles, every material slot of every object renders with it, and so does the Fur object: all 3,936,441 strands are in clay, which shows the fur's shape and density without its colours. Motion blur over a 0.5 frame shutter, 32 samples, 85 s of rendering on the 2-core test box (the BVH build moved 306 MB to the scratch disk), mean 0.6245. The plain render of the same shot, made again in this run, is the same to the pixel as the one above (`oiiotool --diff` passes). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with the clay render of the ALab stoat, View Layer > Override with Material Override, World Override and Samples, and Material > Settings > Surface and Volume for Bicycles](docs/blender_alab_ui_override_settings.png)
+
+`./blender.sh --clay`, then F12, on 18/12/2026, under Xvfb: the finished render, View Layer Properties > Override (Material Override set to the clay material, World Override, Samples) and the stoat body's Material Properties > Settings with Surface (Displacement, Emission Sampling, Transparent Shadows, Bump Map Correction) and Volume (Sampling, Interpolation; Step Rate shows once Render > Volumes > Biased is on), as Blender's Cycles shows them. In the UI, with Blender's own memory on top, the fur stepped down to 2 motion keys to fit the 6 GB box (the warning at the bottom of the window). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The degradation ladder on the ALab stoat
 
 ![The ALab stoat at frame 1030 rendered by Bicycles through Blender 5.2.0 with 9 motion steps, its fur stepped down to 2 motion keys to fit the memory budget](docs/blender_alab_stoat_1030_ladder.png)
