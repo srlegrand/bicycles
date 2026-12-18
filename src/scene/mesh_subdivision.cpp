@@ -27,6 +27,14 @@ void Mesh::tessellate(SubdParams &params)
   if (num_subd_added_verts > 0 && size_t(num_subd_added_verts) <= num_verts()) {
     resize_mesh(int(get_num_subd_base_verts()), 0);
   }
+  /* Bicycles: tessellating gives the mesh new vertex and triangle buffers, so
+   * its BVH must be built again, not refitted: a refit (dynamic BVHs, as in
+   * bicycles_furtest, Blender and Gaffer's interactive renders) kept Embree's
+   * shared pointers into the buffers of the earlier tessellation and read
+   * freed memory. `bicycles_furtest --subdiv 1` with 33 motion steps under a
+   * 1 GB cap crashed in 6 of 12 runs when the degradation ladder updated the
+   * scene again after the skin's BVH had been built (18/12/2026). */
+  need_update_rebuild = true;
   /* reset the number of subdivision vertices, in case the Mesh was not cleared
    * between calls or data updates */
   num_subd_added_verts = 0;
