@@ -11,6 +11,7 @@
 #include "subd/split.h"
 
 #include "util/algorithm.h"
+#include "util/log.h"
 #include "util/vector.h"
 
 CCL_NAMESPACE_BEGIN
@@ -26,6 +27,30 @@ void Mesh::tessellate(SubdParams &params)
    * subd position attribute may not exist. */
   if (num_faces == 0) {
     return;
+  }
+
+  /* Bicycles: a face corner outside the cage's vertices makes OpenSubdiv abort
+   * or read out of bounds. Leave such a mesh without triangles and warn. */
+  {
+    const Attribute *attr_P = subd_attributes.find(ATTR_STD_POSITION);
+    const size_t num_cage_verts = attr_P ? size_t(attr_P->size) : 0;
+    for (const int corner : subd_face_corners) {
+      if (corner < 0 || size_t(corner) >= num_cage_verts) {
+        LOG_WARNING << "Mesh " << name << ": subdivision face corner " << corner
+                    << " is not one of its " << num_cage_verts
+                    << " cage vertices, rendering it without faces.";
+        return;
+      }
+    }
+    for (int f = 0; f < num_faces; f++) {
+      if (subd_start_corner[f] < 0 || subd_num_corners[f] < 0 ||
+          size_t(subd_start_corner[f]) + size_t(subd_num_corners[f]) > subd_face_corners.size())
+      {
+        LOG_WARNING << "Mesh " << name << ": subdivision face " << f
+                    << " points outside its corners, rendering it without faces.";
+        return;
+      }
+    }
   }
 
 #ifdef WITH_OPENSUBDIV
