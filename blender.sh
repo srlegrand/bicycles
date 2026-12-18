@@ -2,6 +2,7 @@
 # Opens stock Blender 5.2.0 with the Bicycles addon from blender/ and the ALab stoat
 # fur scene (frame 1030, fur bound at 1024, motion blur), ready to render (F12):
 #   ./blender.sh [--render OUT.png] [--zoom Z] [--samples N] [--width N] [--percentage N] [--strand-step N]
+#                [--border MIN_X MAX_X MIN_Y MAX_Y [--crop]] [--tile-size N]
 #   ./blender.sh --test [OUT_DIR]     runs the Blender addon tests (blender/tests/run_tests.sh)
 # --render renders without the UI and quits; the other options go to blender/alab_scene.py.
 # ALab data: ALAB_DIR, default ~/Software/alab, filled by tools/bicycles/alab_prepare.sh.

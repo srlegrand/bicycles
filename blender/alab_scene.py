@@ -52,6 +52,12 @@ def main():
                     help="above 0 (default 2, as the Gaffer script): add a camera at the shot camera's position, aimed at the stoat, with the "
                          "focal length times this, and render through it")
     ap.add_argument("--no-motion-blur", action="store_true")
+    ap.add_argument("--border", type=float, nargs=4, metavar=("MIN_X", "MAX_X", "MIN_Y", "MAX_Y"),
+                    help="render only this part of the image, as fractions from the bottom left (Blender's "
+                         "render region); the image keeps its size unless --crop")
+    ap.add_argument("--crop", action="store_true", help="with --border: the image is the border alone")
+    ap.add_argument("--tile-size", type=int, default=0,
+                    help="render in tiles of this many pixels (8 and up), as Cycles' tiling; 0 keeps the default")
     ap.add_argument("--render", help="render to this file and quit")
     a = ap.parse_args(argv)
 
@@ -185,6 +191,18 @@ def setup(a):
     r.use_motion_blur = not a.no_motion_blur
     r.motion_blur_shutter = 0.5
     scene.bicycles.samples = a.samples
+    if a.border:
+        x0, x1, y0, y1 = a.border
+        if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+            fail("--border needs 0 <= MIN_X < MAX_X <= 1 and 0 <= MIN_Y < MAX_Y <= 1")
+        r.use_border = True
+        r.use_crop_to_border = a.crop
+        r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y = x0, x1, y0, y1
+    if a.tile_size:
+        if a.tile_size < 8:
+            fail("--tile-size must be 8 or more")
+        scene.bicycles.use_auto_tile = True
+        scene.bicycles.tile_size = a.tile_size
     scene.view_settings.view_transform = 'Standard'
     r.use_stamp = True
     for flag in ("use_stamp_date", "use_stamp_time", "use_stamp_render_time", "use_stamp_frame",
