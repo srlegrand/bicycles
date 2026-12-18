@@ -25,6 +25,16 @@ Frame 1030 of the ALab stoat rendered by Bicycles from stock Gaffer 1.7.7.0 with
 
 `./gaffer.sh --start` on 18/12/2026: Gaffer 1.7.7.0 with the interactive Bicycles render of frame 1030 (960x640, 16 samples, motion blur, the skin subdivided, OSL shading system) in the Viewer and the ALab fur script in the Graph Editor. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Bicycles' metadata and Cryptomatte in Gaffer's Catalogue
+
+![Gaffer 1.7.7.0 with the interactive Bicycles render of the ALab stoat in the Catalogue, and Bicycles' metadata in the Image Inspector](docs/gaffer_alab_ui_catalogue_metadata.png)
+
+`./gaffer.sh --start --cryptomatte` on 18/12/2026: the interactive render of frame 1030 (960x640, 16 samples, motion blur, all 3,936,441 strands) in the Catalogue, and the Catalogue image's metadata in Gaffer's Image Inspector. GafferBicycles now opens its display drivers with the first pixels, once the fur is built, so the image says what the render took: `bicycles:degradation` `none`, `bicycles:fur:/fur:strands` 3936441, none dropped or linear, the memory budget and the bytes on the scratch disk. Before, only file outputs said so. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Gaffer 1.7.7.0's Cryptomatte node picking the ALab stoat's fur from the Catalogue's image of the Bicycles render](docs/gaffer_alab_ui_catalogue_cryptomatte.png)
+
+The same render, with the script's Cryptomatte node after the Catalogue selected: Gaffer's own Cryptomatte node reads the `cryptomatte_object` layer and its manifest from the Catalogue's image and shows each object in its own colour, the fur `/fur` picked (white). Before this change, as with Gaffer 1.7.7.0's own Cycles, the Catalogue got one empty `cryptomatte_object` layer without a manifest, so nothing could be picked there. The batch render (`./gaffer.sh --render --cryptomatte`, 1280x853, 32 samples, 78 s) gives a beauty image identical to the byte, above the notice strip, to the picture at the top of this page. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### Light groups and shader AOVs through Gaffer 1.7.7.0
 
 ![The ALab stoat at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0: Combined, the key and sky light groups, the fur's strand colour and Hair Info Intercept as shader AOVs, and the two light groups added up](docs/gaffer_alab_stoat_1030_lightgroups_aovs.png)
