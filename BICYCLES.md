@@ -8,13 +8,13 @@ From this repository, on Ubuntu 26.04 or Rocky Linux 9 (podman or docker for the
 
 | Command | What it does |
 | --- | --- |
-| `./build.sh --test` | Builds Bicycles, runs the fur tests, renders the ALab stoat's fur and opens each image as it is written. |
+| `./build.sh --blender --test` | Builds Bicycles and the Blender addon's module, downloads stock Blender 5.2.0 into `build/` if it is not found, runs the fur tests and the Blender addon tests, renders the ALab stoat's fur standalone and through Blender, and opens each image as it is written. |
 | `./build.sh --gaffer --test` | Also downloads Gaffer 1.7.7.0, builds GafferBicycles and renders the ALab fur through Gaffer with motion blur. |
+| `./blender.sh` | Opens stock Blender 5.2.0 with the Bicycles addon from `blender/` and the ALab stoat fur scene (frame 1030, fur bound at 1024, motion blur), ready to render (F12). `--render OUT.png` renders without the UI, `--test` runs the Blender addon tests. |
 | `./gaffer.sh` | Opens Gaffer 1.7.7.0 with GafferBicycles and the ALab fur script, ready to render (`--start` starts the interactive render, `--render` renders in batch, `--test` runs the GafferBicycles tests). |
 | `tools/bicycles/alab_prepare.sh` | Downloads the ALab members the tests use (about 8 GB, into `~/Software/alab` or `ALAB_DIR`) and exports the fur. |
 
-The Blender addon has no launcher yet (plan item 7).
-Each launcher prints what is missing (Gaffer, GafferBicycles, the ALab data) and how to get it.
+Each launcher prints what is missing (Blender, Gaffer, the built module or extension, the ALab data) and how to get it.
 
 ## Changes from Cycles 5.2.0
 
@@ -29,6 +29,8 @@ Each launcher prints what is missing (Gaffer, GafferBicycles, the ALab data) and
 - The memory governor leaves the page cache out of the cgroup's other memory (recently read scene files, textures and this process's own spill files), since the kernel drops it under pressure. Before, reading a 3.4 GB USD file could shrink the budget by 3.4 GB.
 - Every Embree block is checked against the budget, small ones too. Before, blocks under 16 MB were never checked, so a BVH of many small blocks could grow past a cap.
 - GPU devices and Open Image Denoise are off by default.
+- Every Embree allocation is checked against the memory budget, small blocks too (only blocks of 16 MB and up were, so a build of many small blocks could run past `BICYCLES_MEMORY_CAP_GB`).
+- Blender addon (`blender/`), see below.
 
 ## Memory settings
 
@@ -45,7 +47,7 @@ An empty `BICYCLES_SCRATCH` also turns off moving buffers to disk on a failed BV
 
 ## Local build and test
 
-`./build.sh` builds in an Ubuntu 24.04 container (podman or docker) into `build/linux`. `./build.sh --deps` first installs podman. `./build.sh --test` also renders the fur tests into `build/linux/out`, and, when `ALAB_DIR` (default `~/Software/alab`) holds the ALab exports, renders the ALab stoat with `bicycles_alabtest` into `build/linux/out/alab` and, after `--gaffer`, through Gaffer into `build/gaffer-out`, opening each image with `xdg-open` as soon as it is written. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. These builds are tuned to the local CPU: local testing only.
+`./build.sh` builds in an Ubuntu 24.04 container (podman or docker) into `build/linux`. `./build.sh --deps` first installs podman; `./build.sh --blender` downloads stock Blender 5.2.0 into `build/` when it is not found. `./build.sh --test` also renders the fur tests into `build/linux/out`, runs the Blender addon tests when Blender 5.2.0 is found, and, when `ALAB_DIR` (default `~/Software/alab`) holds the ALab exports, renders the ALab stoat with `bicycles_alabtest` into `build/linux/out/alab`, through Blender into the same folder and, after `--gaffer`, through Gaffer into `build/gaffer-out`, opening each image with `xdg-open` as soon as it is written. The container builds OpenColorIO 2.5.0, Imath 3.2.2, OpenEXR 3.4.10 and OpenImageIO 3.1.13.1 from source (`tools/bicycles/build_blender_libs.sh`), the versions and library names stock Blender 5.2.0 ships, and takes the headers of Python 3.13.13, the Python Blender 5.2.0 runs. These builds are tuned to the local CPU: local testing only. The first build after this change rebuilds the container image (`bicycles-dev:ubuntu24.04-blender5.2.0-libs`), which takes a while.
 
 `bicycles_furtest` renders a deforming furred sphere through `FurProcedural`:
 
@@ -130,6 +132,23 @@ Tests, run with `./gaffer.sh --test` (`gaffer test GafferBicyclesTest`):
 - `FurTest`: fur the right way and the wrong way: deformation blur follows the skin; missing, wrong and non-mesh skin; empty groom; missing groom parameter and file; truncated, corrupt, wrong version and oversized grooms; 0, 1 and 2 control points per strand; a binding outside the skin; a rest skin of the wrong size; interactive edits that remove and add fur and skin; cancelling a render; a tiny memory cap with and without a scratch directory (clean error, exit code 2, never killed).
 
 `./gaffer.sh` writes the ALab script with `tools/bicycles/gaffer_alab.py`: the stoat's skin, props and camera from the ALab USD files through SceneReader, the fur as `bicycles:fur`, lighting as `bicycles_alabtest`, deformation and transform blur over a 0.5 frame shutter, a Render node (batch) and an InteractiveRender with a Catalogue. `WIDTH`, `SAMPLES` and `FRAME` change the render.
+
+## Blender addon
+
+`blender/bicycles` is an addon for stock Blender 5.2.0 (Blender is never forked or changed). It adds the render engine Bicycles (`BICYCLES`) and Fur objects: an Empty with Object Properties > Bicycles Fur on, a groom file and a skin mesh (Add > Bicycles Fur adds one bound to the active mesh). All fur work happens in `FurProcedural`, the same as from Gaffer.
+
+- The addon reads the scene at every motion step (Output > Motion Blur and its shutter, and Bicycles > Motion Steps, 3 by default): camera, world colour and strength, sun, point, spot and area lights, and every mesh-like object with its material slots (Principled BSDF base colour, roughness and metallic when not linked, else the viewport colour). Object motion and deformation blur both work. Images, textures and node trees beyond that are not read yet.
+- The compiled module `blender/bicycles/lib/_bicycles.cpython-313-x86_64-linux-gnu.so` is built by `build.sh` (CMake `-DWITH_BICYCLES_BLENDER_ADDON=ON -DBICYCLES_PYTHON_INCLUDE_DIRS=...`). It links Cycles statically, keeps those symbols private, and at run time uses the TBB, Embree, OpenColorIO, OpenImageIO, OpenEXR and Imath that Blender 5.2.0 ships. Built in the Ubuntu 24.04 container it needs the C++ library of GCC 13 or newer on the host: fine on Ubuntu 24.04 and 26.04, not on Rocky 9 (item 9 of the plan).
+- To use it in your own Blender 5.2.0: Preferences > Add-ons > Install from Disk is not needed; point Preferences > File Paths > Script Directories at a folder holding a link `addons/bicycles` to `blender/bicycles`, or run `blender --python-expr "import sys; sys.path.insert(0, '$PWD/blender'); import bicycles; bicycles.register()"`.
+- Grooms: test grooms written by `tools/bicycles/alab_export.py` (`.balb`) are bound to the skin at render time with the test-only closest-point binding: the file's skin at its bind frame must be the skin object's mesh at that frame (same vertices, same order, any transform); the addon reads the skin at the bind frame itself. A skin that does not match stops the render with an error. USD grooms wait for the binding schema (question 1).
+- As stock Cycles: a Fur object without a skin, with its skin left out of the render, or with an empty groom renders without fur and logs a warning (shown in Blender's status bar and the console). An unreadable, truncated or invalid groom (a strand with fewer than 2 points) stops the render with an error; Blender keeps running.
+- The memory settings above apply to the Blender process.
+
+`./blender.sh` sets up the ALab stoat at frame 1030 with its fur bound at 1024 (the same test as `bicycles_alabtest` and `./gaffer.sh`): the stoat geocache (skin and props) and the shot camera through Blender's own USD importer (units kept in centimetres), meshes in mid grey, a soft sky and a key sun as `bicycles_alabtest`, the Fur object on `body_M_geo` reading `$ALAB_DIR/stoat_1030_from_1024.balb` (from `tools/bicycles/alab_prepare.sh`; the addon reads the skin at frame 1024 itself and binds there), a camera at the shot camera's position aimed at the stoat with twice its focal length, motion blur with a 0.5 frame shutter, and the ALab notice burnt into every render through Blender's stamp note. Options: `--render OUT.png`, `--zoom Z` (0 renders through the shot camera), `--samples N`, `--width N`, `--percentage N`, `--strand-step N`, `--no-motion-blur`; `./blender.sh --test` runs the addon tests. `ALAB_DIR` defaults to `~/Software/alab`; `BLENDER` can point at the Blender binary. The scene is built in `blender/alab_scene.py`.
+
+Gaffer and Blender bind the test groom differently, both test-only: Gaffer reads the `.bfur` file, bound to the skin's triangles in the order Cortex triangulates them; Blender reads the `.balb` file and binds each root to its closest point on the triangles Blender gives (`groom_for_skin` in `src/app/alab_file.cpp`), so it does not depend on how Blender triangulates. The production binding (question 1) replaces both.
+
+`blender/tests/run_tests.sh BLENDER OUT_DIR` runs the addon in stock Blender 5.2.0 with `-b`, one Blender process per case: the default scene against stock Cycles in the same Blender (mean brightness within 10 %), motion blur, fur on a sphere bound to its skin, fur on a skin deforming through a shape key with motion blur (bound at frame 1, rendered at frame 2), and the wrong way: no skin, skin left out of the render, empty groom, strands with 0 and 1 points, missing, truncated and corrupt groom files, a skin of another mesh, a skin with a moved vertex, no camera, a cancelled render, a 0.05 GB memory cap and a missing scratch directory. `./build.sh --test` runs it when Blender 5.2.0 is found; results in `build/linux/out/blendertest`.
 
 ## Groom reader
 
