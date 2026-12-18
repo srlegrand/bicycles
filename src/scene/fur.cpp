@@ -102,6 +102,9 @@ NODE_DEFINE(FurProcedural)
   SOCKET_INT(visibility, "Visibility", -1);
   SOCKET_INT(holdout, "Holdout", -1);
   SOCKET_INT(shadow_catcher, "Shadow Catcher", -1);
+  SOCKET_FLOAT(ao_distance, "AO Distance", -1.0f);
+  SOCKET_INT(caustics_caster, "Caustics Caster", -1);
+  SOCKET_INT(caustics_receiver, "Caustics Receiver", -1);
 
   return type;
 }
@@ -737,6 +740,11 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     object->set_asset_name(skin_object->get_asset_name());
     object->set_pass_id(pass_id >= 0 ? pass_id : skin_object->get_pass_id());
     object->set_lightgroup(lightgroup.empty() ? skin_object->get_lightgroup() : lightgroup);
+    object->set_ao_distance(ao_distance >= 0.0f ? ao_distance : skin_object->get_ao_distance());
+    object->set_is_caustics_caster(caustics_caster >= 0 ? caustics_caster != 0 :
+                                                          skin_object->get_is_caustics_caster());
+    object->set_is_caustics_receiver(caustics_receiver >= 0 ? caustics_receiver != 0 :
+                                                              skin_object->get_is_caustics_receiver());
 
     num_strands_rendered_ += chunk.count;
   }

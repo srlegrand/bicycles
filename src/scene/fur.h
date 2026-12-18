@@ -109,6 +109,12 @@ class FurProcedural : public Procedural {
   /* Holdout and shadow catcher of the fur: 0 off, 1 on, -1 takes the skin's. */
   NODE_SOCKET_API(int, holdout)
   NODE_SOCKET_API(int, shadow_catcher)
+  /* AO distance of the fur (Fast GI Approximation, 0 uses the world's); below
+   * 0 takes the skin's. */
+  NODE_SOCKET_API(float, ao_distance)
+  /* Shadow caustics: casting and receiving, 0 off, 1 on, -1 takes the skin's. */
+  NODE_SOCKET_API(int, caustics_caster)
+  NODE_SOCKET_API(int, caustics_receiver)
 
   FurProcedural();
   ~FurProcedural() override;
