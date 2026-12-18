@@ -1,0 +1,955 @@
+/* SPDX-FileCopyrightText: 2026 Bicycles authors
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* _bicycles: the compiled half of the Bicycles Blender addon.
+ *
+ * The addon's Python half reads the Blender scene at every motion step and
+ * hands it over as one dict of plain values and float32/int32 buffers. This
+ * module builds a Bicycles scene from it, renders on the CPU and returns the
+ * pixels. All fur work happens in FurProcedural, as it does from Gaffer and
+ * the standalone tools.
+ *
+ * Nothing here may take Blender down: bad input raises a Python exception,
+ * render errors (memory budget, unreadable groom) and cancels come back in the
+ * result dict, and C++ exceptions are caught at the boundary. */
+
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <new>
+#include <thread>
+
+#include "device/device.h"
+#include "scene/background.h"
+#include "scene/camera.h"
+#include "scene/fur.h"
+#include "scene/integrator.h"
+#include "scene/light.h"
+#include "scene/mesh.h"
+#include "scene/object.h"
+#include "scene/pass.h"
+#include "scene/scene.h"
+#include "scene/shader.h"
+#include "scene/shader_graph.h"
+#include "scene/shader_nodes.h"
+#include "session/buffers.h"
+#include "session/output_driver.h"
+#include "session/session.h"
+
+#include "util/log.h"
+#include "util/memory_governor.h"
+#include "util/path.h"
+#include "util/string.h"
+#include "util/time.h"
+#include "util/transform.h"
+#include "util/unique_ptr.h"
+
+#include "app/alab_file.h"
+
+using namespace ccl;
+
+namespace {
+
+/* Warnings and errors logged during a render, handed back to the addon so it
+ * can show them in Blender. Cycles' log function has no user data, hence the
+ * globals. */
+std::mutex g_log_mutex;
+vector<string> g_log_lines;
+bool g_log_capture = false;
+
+void log_function(const LogLevel level, const char *file_line, const char *func, const char *msg)
+{
+  (void)file_line;
+  (void)func;
+  if (level > LOG_LEVEL_INFO_IMPORTANT) {
+    return;
+  }
+  const char *prefix = level <= LOG_LEVEL_ERROR ? "Error" :
+                       level <= LOG_LEVEL_DWARNING ? "Warning" :
+                                                     "Info";
+  fprintf(stderr, "Bicycles %s: %s\n", prefix, msg);
+  if (level <= LOG_LEVEL_DWARNING) {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_log_capture && g_log_lines.size() < 1000) {
+      g_log_lines.push_back(string(prefix) + ": " + msg);
+    }
+  }
+}
+
+/* Keeps the final render, float RGBA, rows bottom to top as Blender wants. */
+class CaptureOutputDriver : public OutputDriver {
+ public:
+  void write_render_tile(const Tile &tile) override
+  {
+    if (!(tile.size == tile.full_size)) {
+      return;
+    }
+    width = tile.size.x;
+    height = tile.size.y;
+    pixels.resize(size_t(width) * size_t(height) * 4);
+    written = tile.get_pass_pixels("combined", 4, pixels.data());
+  }
+
+  vector<float> pixels;
+  int width = 0;
+  int height = 0;
+  bool written = false;
+};
+
+/* Input errors, raised to Python as ValueError. */
+struct InputError {
+  string message;
+};
+
+PyObject *item(PyObject *dict, const char *key)
+{
+  if (!PyDict_Check(dict)) {
+    throw InputError{string("expected a dict holding '") + key + "'"};
+  }
+  return PyDict_GetItemString(dict, key); /* Borrowed, may be null. */
+}
+
+PyObject *required(PyObject *dict, const char *key)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr) {
+    throw InputError{string("missing '") + key + "'"};
+  }
+  return v;
+}
+
+long get_int(PyObject *dict, const char *key, const long def, const long lo, const long hi)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  const long r = PyLong_AsLong(v);
+  if (r == -1 && PyErr_Occurred()) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must be a whole number"};
+  }
+  if (r < lo || r > hi) {
+    throw InputError{string_printf("'%s' is %ld, it must be from %ld to %ld", key, r, lo, hi)};
+  }
+  return r;
+}
+
+float get_float(PyObject *dict, const char *key, const float def)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  const double r = PyFloat_AsDouble(v);
+  if (r == -1.0 && PyErr_Occurred()) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must be a number"};
+  }
+  if (!std::isfinite(r)) {
+    throw InputError{string("'") + key + "' is not finite"};
+  }
+  return float(r);
+}
+
+bool get_bool(PyObject *dict, const char *key, const bool def)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  const int r = PyObject_IsTrue(v);
+  if (r < 0) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must be true or false"};
+  }
+  return r != 0;
+}
+
+string get_string(PyObject *dict, const char *key, const string &def)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  const char *s = PyUnicode_AsUTF8(v);
+  if (s == nullptr) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must be a string"};
+  }
+  return s;
+}
+
+/* Copies a buffer of 4-byte items (float32 or int32, any C-contiguous object
+ * with the buffer protocol: numpy arrays, array.array, memoryview). */
+template<typename T> void copy_buffer(PyObject *obj, const char *key, vector<T> &r_values)
+{
+  static_assert(sizeof(T) == 4);
+  Py_buffer view;
+  if (PyObject_GetBuffer(obj, &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must be a contiguous buffer"};
+  }
+  const char *format = view.format ? view.format : "B";
+  /* Skip a byte order or alignment prefix. */
+  if (*format == '<' || *format == '=' || *format == '@') {
+    format++;
+  }
+  const bool want_float = std::is_floating_point_v<T>;
+  const bool ok = view.itemsize == 4 && format[1] == '\0' &&
+                  (want_float ? format[0] == 'f' : (format[0] == 'i' || format[0] == 'l'));
+  if (!ok) {
+    PyBuffer_Release(&view);
+    throw InputError{string("'") + key + "' must hold " + (want_float ? "float32" : "int32") +
+                     " values"};
+  }
+  const size_t n = size_t(view.len) / 4;
+  try {
+    r_values.resize(n);
+  }
+  catch (...) {
+    PyBuffer_Release(&view);
+    throw;
+  }
+  if (n) {
+    memcpy(r_values.data(), view.buf, n * 4);
+  }
+  PyBuffer_Release(&view);
+}
+
+template<typename T>
+void get_buffer(PyObject *dict, const char *key, vector<T> &r_values, const size_t multiple)
+{
+  copy_buffer(required(dict, key), key, r_values);
+  if (multiple > 1 && r_values.size() % multiple != 0) {
+    throw InputError{string_printf("'%s' has %zu values, not a multiple of %zu", key, r_values.size(), multiple)};
+  }
+}
+
+/* A list (or tuple) of buffers, one per motion step. */
+void get_buffer_list(PyObject *dict, const char *key, vector<vector<float>> &r_lists)
+{
+  r_lists.clear();
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return;
+  }
+  if (!PyList_Check(v) && !PyTuple_Check(v)) {
+    throw InputError{string("'") + key + "' must be a list"};
+  }
+  const Py_ssize_t n = PySequence_Size(v);
+  r_lists.resize(size_t(n));
+  for (Py_ssize_t i = 0; i < n; i++) {
+    PyObject *b = PySequence_GetItem(v, i);
+    try {
+      copy_buffer(b, key, r_lists[size_t(i)]);
+    }
+    catch (...) {
+      Py_DECREF(b);
+      throw;
+    }
+    Py_DECREF(b);
+  }
+}
+
+float3 get_float3(PyObject *dict, const char *key, const float3 def)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  PyObject *seq = PySequence_Fast(v, "");
+  if (seq == nullptr || PySequence_Fast_GET_SIZE(seq) < 3) {
+    PyErr_Clear();
+    Py_XDECREF(seq);
+    throw InputError{string("'") + key + "' must hold 3 numbers"};
+  }
+  float r[3];
+  for (int i = 0; i < 3; i++) {
+    r[i] = float(PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq, i)));
+  }
+  Py_DECREF(seq);
+  if (PyErr_Occurred()) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must hold 3 numbers"};
+  }
+  return make_float3(r[0], r[1], r[2]);
+}
+
+/* Blender matrices: 16 floats, row major. */
+Transform to_transform(const float *m)
+{
+  Transform t;
+  t.x = make_float4(m[0], m[1], m[2], m[3]);
+  t.y = make_float4(m[4], m[5], m[6], m[7]);
+  t.z = make_float4(m[8], m[9], m[10], m[11]);
+  return t;
+}
+
+/* One transform per motion step, or one for all. */
+vector<Transform> get_matrices(PyObject *dict, const char *key, const int num_steps)
+{
+  vector<float> m;
+  get_buffer(dict, key, m, 16);
+  const size_t n = m.size() / 16;
+  if (n != 1 && n != size_t(num_steps)) {
+    throw InputError{string_printf("'%s' holds %zu matrices for %d motion steps", key, n, num_steps)};
+  }
+  vector<Transform> r;
+  for (size_t i = 0; i < n; i++) {
+    const Transform t = to_transform(&m[i * 16]);
+    for (int k = 0; k < 12; k++) {
+      if (!std::isfinite((&t.x.x)[k])) {
+        throw InputError{string("'") + key + "' holds a value that is not finite"};
+      }
+    }
+    r.push_back(t);
+  }
+  return r;
+}
+
+Shader *make_surface(Scene *scene,
+                     const string &name,
+                     const float3 color,
+                     const float roughness,
+                     const float metallic,
+                     const bool strand_color)
+{
+  Shader *shader = scene->create_node<Shader>();
+  shader->name = ustring(name);
+  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+  PrincipledBsdfNode *bsdf = graph->create_node<PrincipledBsdfNode>();
+  bsdf->set_base_color(color);
+  bsdf->set_roughness(clamp(roughness, 0.0f, 1.0f));
+  bsdf->set_metallic(clamp(metallic, 0.0f, 1.0f));
+  if (strand_color) {
+    /* Per-strand colour from the groom, times the colour of the Fur object. */
+    AttributeNode *attr = graph->create_node<AttributeNode>();
+    attr->set_attribute(ustring("strand_color"));
+    VectorMathNode *mul = graph->create_node<VectorMathNode>();
+    mul->set_math_type(NODE_VECTOR_MATH_MULTIPLY);
+    mul->set_vector2(color);
+    graph->connect(attr->output("Color"), mul->input("Vector1"));
+    graph->connect(mul->output("Vector"), bsdf->input("Base Color"));
+  }
+  graph->connect(bsdf->output("BSDF"), graph->output()->input("Surface"));
+  shader->set_graph(std::move(graph));
+  shader->tag_update(scene);
+  return shader;
+}
+
+struct FurResult {
+  FurProcedural *node = nullptr;
+  string name;
+};
+
+struct RenderOutput {
+  vector<float> pixels;
+  int width = 0;
+  int height = 0;
+  string error;
+  bool cancelled = false;
+  double time = 0.0;
+  vector<std::pair<size_t, size_t>> fur_counts;
+};
+
+int time_to_attr_step(const int step, const int num_steps)
+{
+  const int center = (num_steps - 1) / 2;
+  return (step == center) ? 0 : (step < center) ? step + 1 : step;
+}
+
+/* Builds the scene from `desc` (GIL held), then renders with the GIL released,
+ * calling `callback` with the GIL held every 0.2 s. */
+void render(PyObject *desc, PyObject *callback, RenderOutput &out)
+{
+  const int width = int(get_int(desc, "width", 0, 1, 65536));
+  const int height = int(get_int(desc, "height", 0, 1, 65536));
+  const int samples = int(get_int(desc, "samples", 16, 1, 1 << 24));
+  const int threads = int(get_int(desc, "threads", 0, 0, 4096));
+  const int seed = int(get_int(desc, "seed", 0, 0, 0x7fffffff));
+  const bool motion_blur = get_bool(desc, "motion_blur", false);
+  const int num_steps = motion_blur ? int(get_int(desc, "motion_steps", 3, 3, 129)) : 1;
+  if (num_steps % 2 == 0) {
+    throw InputError{"'motion_steps' must be odd"};
+  }
+  const float shutter = get_float(desc, "shutter", 0.5f);
+
+  SessionParams session_params;
+  session_params.background = true;
+  session_params.samples = samples;
+  session_params.threads = threads;
+  vector<DeviceInfo> devices = Device::available_devices(DEVICE_MASK_CPU);
+  if (devices.empty()) {
+    out.error = "no CPU device";
+    return;
+  }
+  session_params.device = devices.front();
+
+  SceneParams scene_params;
+  scene_params.hair_shape = CURVE_THICK;
+
+  unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
+  CaptureOutputDriver *capture = new CaptureOutputDriver();
+  session->set_output_driver(unique_ptr<OutputDriver>(capture));
+  Scene *scene = session->scene.get();
+
+  scene->integrator->set_motion_blur(motion_blur);
+  scene->integrator->set_seed(seed);
+  scene->integrator->set_sample_clamp_indirect(get_float(desc, "clamp_indirect", 10.0f));
+
+  /* Camera. Blender cameras look down -Z, Cycles cameras down +Z. */
+  {
+    PyObject *cam = required(desc, "camera");
+    const vector<Transform> m = get_matrices(cam, "matrices", num_steps);
+    const Transform flip = transform_scale(1.0f, 1.0f, -1.0f);
+    Camera *camera = scene->camera;
+    camera->set_matrix(m[m.size() / 2] * flip);
+    if (motion_blur) {
+      array<Transform> motion;
+      motion.resize(size_t(num_steps));
+      for (int i = 0; i < num_steps; i++) {
+        motion[i] = m[m.size() == 1 ? 0 : size_t(i)] * flip;
+      }
+      camera->set_motion(motion);
+      camera->set_shuttertime(shutter);
+      camera->set_motion_position(MOTION_POSITION_CENTER);
+    }
+    const bool ortho = get_string(cam, "type", "PERSP") == "ORTHO";
+    camera->set_camera_type(ortho ? CAMERA_ORTHOGRAPHIC : CAMERA_PERSPECTIVE);
+    /* The viewplane is given in units where the perspective field of view is
+     * 90 degrees: the tangent of the half angle for a perspective camera, half
+     * the view size for an orthographic one. */
+    vector<float> vp;
+    get_buffer(cam, "viewplane", vp, 4);
+    if (vp.size() != 4 || !(vp[1] > vp[0]) || !(vp[3] > vp[2])) {
+      throw InputError{"'viewplane' must be left, right, bottom, top with right > left, top > bottom"};
+    }
+    camera->set_fov(M_PI_2_F);
+    camera->set_full_width(width);
+    camera->set_full_height(height);
+    camera->set_viewplane_left(vp[0]);
+    camera->set_viewplane_right(vp[1]);
+    camera->set_viewplane_bottom(vp[2]);
+    camera->set_viewplane_top(vp[3]);
+    camera->set_nearclip(max(get_float(cam, "clip_start", 0.1f), 1e-5f));
+    camera->set_farclip(max(get_float(cam, "clip_end", 1000.0f), 1e-4f));
+  }
+
+  /* World. */
+  {
+    PyObject *world = item(desc, "world");
+    const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
+    const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
+    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+    BackgroundNode *bg = graph->create_node<BackgroundNode>();
+    bg->set_color(color);
+    bg->set_strength(strength);
+    graph->connect(bg->output("Background"), graph->output()->input("Surface"));
+    scene->default_background->set_graph(std::move(graph));
+    scene->default_background->tag_update(scene);
+  }
+
+  /* Lights, with Blender's units: colour times power, through a white
+   * emission of strength 1 (Cycles' default light shader emits nothing). */
+  Shader *light_shader = nullptr;
+  if (PyObject *lights = item(desc, "lights")) {
+    light_shader = scene->create_node<Shader>();
+    light_shader->name = ustring("light");
+    {
+      unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+      EmissionNode *emission = graph->create_node<EmissionNode>();
+      emission->set_color(one_float3());
+      emission->set_strength(1.0f);
+      graph->connect(emission->output("Emission"), graph->output()->input("Surface"));
+      light_shader->set_graph(std::move(graph));
+      light_shader->tag_update(scene);
+    }
+    if (!PyList_Check(lights)) {
+      throw InputError{"'lights' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(lights); i++) {
+      PyObject *l = PyList_GetItem(lights, i);
+      const string type = get_string(l, "type", "POINT");
+      const vector<Transform> m = get_matrices(l, "matrices", num_steps);
+      Light *light = nullptr;
+      if (type == "SUN") {
+        SunLight *sun = scene->create_node<SunLight>();
+        sun->set_angle(get_float(l, "angle", 0.0f));
+        light = sun;
+      }
+      else if (type == "SPOT") {
+        SpotLight *spot = scene->create_node<SpotLight>();
+        spot->set_radius(get_float(l, "radius", 0.0f));
+        spot->set_angle(get_float(l, "spot_size", 0.785f));
+        spot->set_smooth(get_float(l, "spot_blend", 0.15f));
+        light = spot;
+      }
+      else if (type == "AREA") {
+        AreaLight *area = scene->create_node<AreaLight>();
+        area->set_sizeu(get_float(l, "size_x", 1.0f));
+        area->set_sizev(get_float(l, "size_y", 1.0f));
+        area->set_ellipse(get_bool(l, "ellipse", false));
+        area->set_spread(get_float(l, "spread", M_PI_F));
+        light = area;
+      }
+      else if (type == "POINT") {
+        PointLight *point = scene->create_node<PointLight>();
+        point->set_radius(get_float(l, "radius", 0.0f));
+        light = point;
+      }
+      else {
+        throw InputError{"unknown light type " + type};
+      }
+      light->set_strength(get_float3(l, "color", one_float3()) * get_float(l, "energy", 10.0f));
+      array<Node *> shaders;
+      shaders.push_back_slow(light_shader);
+      light->set_used_shaders(shaders);
+      Object *object = scene->create_node<Object>();
+      object->name = ustring(get_string(l, "name", "light"));
+      object->set_geometry(light);
+      object->set_tfm(m[m.size() / 2]);
+    }
+  }
+
+  /* Meshes. */
+  vector<Object *> mesh_objects;
+  if (PyObject *meshes = item(desc, "meshes")) {
+    if (!PyList_Check(meshes)) {
+      throw InputError{"'meshes' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(meshes); i++) {
+      PyObject *d = PyList_GetItem(meshes, i);
+      const string name = get_string(d, "name", string_printf("mesh%d", int(i)));
+      vector<float> verts;
+      vector<int> tris, tri_material;
+      get_buffer(d, "verts", verts, 3);
+      get_buffer(d, "tris", tris, 3);
+      const size_t nverts = verts.size() / 3, ntris = tris.size() / 3;
+      if (nverts > size_t(INT_MAX) || ntris > size_t(INT_MAX)) {
+        throw InputError{"mesh " + name + " is too large"};
+      }
+      for (const int t : tris) {
+        if (t < 0 || size_t(t) >= nverts) {
+          throw InputError{"mesh " + name + " has a triangle index outside its vertices"};
+        }
+      }
+      if (item(d, "tri_material")) {
+        get_buffer(d, "tri_material", tri_material, 1);
+        if (tri_material.size() != ntris) {
+          throw InputError{"mesh " + name + ": 'tri_material' needs one value per triangle"};
+        }
+      }
+      vector<int> tri_smooth;
+      if (item(d, "tri_smooth")) {
+        get_buffer(d, "tri_smooth", tri_smooth, 1);
+        if (tri_smooth.size() != ntris) {
+          throw InputError{"mesh " + name + ": 'tri_smooth' needs one value per triangle"};
+        }
+      }
+      vector<vector<float>> motion_verts;
+      if (motion_blur) {
+        get_buffer_list(d, "motion_verts", motion_verts);
+        if (!motion_verts.empty()) {
+          if (motion_verts.size() != size_t(num_steps)) {
+            throw InputError{string_printf("mesh %s has %zu motion steps, the render %d",
+                                           name.c_str(),
+                                           motion_verts.size(),
+                                           num_steps)};
+          }
+          for (const vector<float> &v : motion_verts) {
+            if (v.size() != verts.size()) {
+              throw InputError{"mesh " + name + " changes its vertex count during the shutter"};
+            }
+          }
+        }
+      }
+      const vector<Transform> m = get_matrices(d, "matrices", num_steps);
+
+      /* One shader per material slot. */
+      array<Node *> shaders;
+      if (PyObject *mats = item(d, "materials")) {
+        if (!PyList_Check(mats)) {
+          throw InputError{"'materials' must be a list"};
+        }
+        for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
+          PyObject *mat = PyList_GetItem(mats, k);
+          shaders.push_back_slow(make_surface(scene,
+                                              get_string(mat, "name", name),
+                                              get_float3(mat, "color", make_float3(0.8f)),
+                                              get_float(mat, "roughness", 0.5f),
+                                              get_float(mat, "metallic", 0.0f),
+                                              false));
+        }
+      }
+      if (shaders.empty()) {
+        shaders.push_back_slow(scene->default_surface);
+      }
+
+      Mesh *mesh = scene->create_node<Mesh>();
+      mesh->name = ustring(name);
+      mesh->set_used_shaders(shaders);
+      mesh->resize_mesh(int(nverts), int(ntris));
+      packed_float3 *P = mesh->get_position_for_write();
+      for (size_t v = 0; v < nverts; v++) {
+        P[v] = make_float3(verts[v * 3 + 0], verts[v * 3 + 1], verts[v * 3 + 2]);
+      }
+      std::copy(tris.begin(), tris.end(), mesh->get_triangles().data());
+      for (size_t t = 0; t < ntris; t++) {
+        mesh->get_smooth()[t] = tri_smooth.empty() ? true : tri_smooth[t] != 0;
+        const int s = tri_material.empty() ? 0 : tri_material[t];
+        mesh->get_shader()[t] = (s >= 0 && size_t(s) < shaders.size()) ? s : 0;
+      }
+      mesh->tag_triangles_modified();
+      mesh->tag_smooth_modified();
+      mesh->tag_shader_modified();
+      mesh->tag_position_modified();
+      if (!motion_verts.empty()) {
+        mesh->set_use_motion_blur(true);
+        mesh->set_motion_steps(num_steps);
+        Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
+        attr_P->add_motion(mesh);
+        for (int step = 0; step < num_steps; step++) {
+          const int attr_step = time_to_attr_step(step, num_steps);
+          if (attr_step == 0) {
+            continue; /* The centre step is `verts`. */
+          }
+          packed_float3 *dst = attr_P->data_for_write<packed_float3>(attr_step);
+          const vector<float> &src = motion_verts[size_t(step)];
+          for (size_t v = 0; v < nverts; v++) {
+            dst[v] = make_float3(src[v * 3 + 0], src[v * 3 + 1], src[v * 3 + 2]);
+          }
+        }
+      }
+
+      Object *object = scene->create_node<Object>();
+      object->name = mesh->name;
+      object->set_geometry(mesh);
+      object->set_tfm(m[m.size() / 2]);
+      if (motion_blur && m.size() > 1) {
+        array<Transform> motion;
+        motion.resize(m.size());
+        for (size_t k = 0; k < m.size(); k++) {
+          motion[k] = m[k];
+        }
+        object->set_motion(motion);
+      }
+      mesh_objects.push_back(object);
+    }
+  }
+
+  /* Fur. */
+  vector<FurResult> furs;
+  if (PyObject *fur_list = item(desc, "furs")) {
+    if (!PyList_Check(fur_list)) {
+      throw InputError{"'furs' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(fur_list); i++) {
+      PyObject *d = PyList_GetItem(fur_list, i);
+      const string name = get_string(d, "name", string_printf("fur%d", int(i)));
+      const string filepath = get_string(d, "filepath", "");
+      const long skin = get_int(d, "skin", -1, -1, long(mesh_objects.size()) - 1);
+      const int strand_step = int(get_int(d, "strand_step", 1, 1, 1 << 20));
+      FurProcedural *fur = scene->create_node<FurProcedural>();
+      fur->name = ustring(name);
+      fur->set_strands_per_chunk(int(get_int(d, "chunk", 500000, 1000, INT_MAX)));
+      fur->set_radius_scale(get_float(d, "radius_scale", 1.0f));
+      fur->set_filepath(ustring(filepath));
+      Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;
+      fur->set_skin_object(skin_object);
+
+      /* Test grooms written by alab_export.py are bound to the skin here, with
+       * the test-only closest-point binding. Other files go through the groom
+       * loader FurProcedural has registered (the USD one, once its schema is
+       * settled). Without a skin there is nothing to bind to: FurProcedural
+       * warns and renders without fur. */
+      bool has_strand_color = false;
+      if (skin_object && string_endswith(string_to_lower(filepath), ".balb")) {
+        const Mesh *skin_mesh = static_cast<const Mesh *>(skin_object->get_geometry());
+        vector<float3> rest;
+        if (item(d, "skin_rest")) {
+          vector<float> r;
+          get_buffer(d, "skin_rest", r, 3);
+          for (size_t k = 0; k + 2 < r.size(); k += 3) {
+            rest.push_back(make_float3(r[k], r[k + 1], r[k + 2]));
+          }
+        }
+        else {
+          const packed_float3 *P = skin_mesh->get_position();
+          rest.assign(P, P + skin_mesh->num_verts());
+        }
+        if (rest.size() != skin_mesh->num_verts()) {
+          out.error = string_printf("Fur %s: 'skin_rest' has %zu vertices, the skin %zu",
+                                    name.c_str(),
+                                    rest.size(),
+                                    skin_mesh->num_verts());
+          return;
+        }
+        const array<int> &t = skin_mesh->get_triangles();
+        vector<int> tris(t.begin(), t.end());
+        ExportFile e;
+        FurGroom groom;
+        string error;
+        if (!read_file(filepath, e, error) ||
+            !groom_for_skin(e, rest, tris, strand_step, groom, error))
+        {
+          out.error = "Fur " + name + ": " + error;
+          return;
+        }
+        has_strand_color = !groom.strand_color.empty();
+        fur->set_groom(std::move(groom));
+      }
+      fur->set_shader(make_surface(scene,
+                                   name,
+                                   get_float3(d, "color", one_float3()),
+                                   get_float(d, "roughness", 1.0f),
+                                   0.0f,
+                                   has_strand_color));
+      FurResult r;
+      r.node = fur;
+      r.name = name;
+      furs.push_back(r);
+    }
+  }
+
+  Pass *pass = scene->create_node<Pass>();
+  pass->set_name(ustring("combined"));
+  pass->set_type(PASS_COMBINED);
+
+  BufferParams buffer_params;
+  buffer_params.width = width;
+  buffer_params.height = height;
+  buffer_params.full_width = width;
+  buffer_params.full_height = height;
+
+  /* Render with the GIL released; poll progress and cancel with it held. */
+  const double t0 = time_dt();
+  std::atomic<bool> done(false);
+  string thread_error;
+  PyThreadState *ts = PyEval_SaveThread();
+  std::thread worker([&]() {
+    try {
+      session->reset(session_params, buffer_params);
+      session->start();
+      session->wait();
+    }
+    catch (const std::bad_alloc &) {
+      thread_error = "out of memory";
+      session->progress.set_cancel("out of memory");
+    }
+    catch (const std::exception &ex) {
+      thread_error = ex.what();
+      session->progress.set_cancel(ex.what());
+    }
+    done = true;
+  });
+  bool callback_failed = false;
+  while (!done) {
+    time_sleep(0.2);
+    if (done || callback == nullptr || callback == Py_None || callback_failed) {
+      continue;
+    }
+    string status, substatus;
+    session->progress.get_status(status, substatus);
+    const double progress = session->progress.get_progress();
+    PyEval_RestoreThread(ts);
+    PyObject *r = PyObject_CallFunction(
+        callback, "ds", progress, (status + (substatus.empty() ? "" : " | " + substatus)).c_str());
+    bool cancel = false;
+    if (r == nullptr) {
+      /* An exception in the callback cancels the render; it is reported. */
+      PyErr_Print();
+      callback_failed = true;
+      cancel = true;
+    }
+    else {
+      cancel = PyObject_IsTrue(r) == 1;
+      Py_DECREF(r);
+    }
+    ts = PyEval_SaveThread();
+    if (cancel && !session->progress.get_cancel()) {
+      session->progress.set_cancel("Cancelled");
+    }
+  }
+  worker.join();
+  out.time = time_dt() - t0;
+  out.cancelled = session->progress.get_cancel();
+  out.error = session->progress.get_error_message();
+  if (out.error.empty()) {
+    out.error = thread_error;
+  }
+  for (const FurResult &f : furs) {
+    out.fur_counts.emplace_back(f.node->num_strands_rendered(), f.node->num_strands_dropped());
+  }
+  /* Free the scene before taking the GIL back: it can be large. */
+  if (out.error.empty() && !out.cancelled && capture->written) {
+    out.pixels = std::move(capture->pixels);
+    out.width = capture->width;
+    out.height = capture->height;
+  }
+  session.reset();
+  PyEval_RestoreThread(ts);
+}
+
+PyObject *py_render(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *desc = nullptr, *callback = Py_None;
+  if (!PyArg_ParseTuple(args, "O!|O", &PyDict_Type, &desc, &callback)) {
+    return nullptr;
+  }
+  if (callback != Py_None && !PyCallable_Check(callback)) {
+    PyErr_SetString(PyExc_TypeError, "the callback must be callable or None");
+    return nullptr;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_log_lines.clear();
+    g_log_capture = true;
+  }
+  RenderOutput out;
+  bool input_error = false;
+  string message;
+  try {
+    render(desc, callback, out);
+  }
+  catch (const InputError &e) {
+    input_error = true;
+    message = e.message;
+  }
+  catch (const std::bad_alloc &) {
+    out.error = "out of memory while building the scene";
+  }
+  catch (const std::exception &e) {
+    out.error = e.what();
+  }
+  vector<string> log_lines;
+  {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_log_capture = false;
+    log_lines.swap(g_log_lines);
+  }
+  if (input_error) {
+    PyErr_SetString(PyExc_ValueError, message.c_str());
+    return nullptr;
+  }
+
+  PyObject *result = PyDict_New();
+  PyObject *pixels = PyBytes_FromStringAndSize(reinterpret_cast<const char *>(out.pixels.data()),
+                                               Py_ssize_t(out.pixels.size() * sizeof(float)));
+  if (pixels == nullptr) {
+    Py_DECREF(result);
+    return nullptr;
+  }
+  PyDict_SetItemString(result, "pixels", pixels);
+  Py_DECREF(pixels);
+  auto set = [&](const char *key, PyObject *v) {
+    PyDict_SetItemString(result, key, v);
+    Py_DECREF(v);
+  };
+  set("width", PyLong_FromLong(out.width));
+  set("height", PyLong_FromLong(out.height));
+  set("error", PyUnicode_DecodeUTF8(out.error.data(), Py_ssize_t(out.error.size()), "replace"));
+  set("cancelled", PyBool_FromLong(out.cancelled ? 1 : 0));
+  set("time", PyFloat_FromDouble(out.time));
+  PyObject *log = PyList_New(0);
+  for (const string &s : log_lines) {
+    PyObject *line = PyUnicode_DecodeUTF8(s.data(), Py_ssize_t(s.size()), "replace");
+    PyList_Append(log, line);
+    Py_DECREF(line);
+  }
+  set("log", log);
+  PyObject *fur = PyList_New(0);
+  for (const auto &c : out.fur_counts) {
+    PyObject *t = Py_BuildValue("{s:n,s:n}", "rendered", Py_ssize_t(c.first), "dropped", Py_ssize_t(c.second));
+    PyList_Append(fur, t);
+    Py_DECREF(t);
+  }
+  set("fur", fur);
+  const string memory = MemoryGovernor::instance().describe();
+  set("memory", PyUnicode_DecodeUTF8(memory.data(), Py_ssize_t(memory.size()), "replace"));
+  return result;
+}
+
+/* Header of a test groom file (alab_export.py), without its data. */
+PyObject *py_groom_info(PyObject * /*self*/, PyObject *args)
+{
+  const char *path = nullptr;
+  if (!PyArg_ParseTuple(args, "s", &path)) {
+    return nullptr;
+  }
+  ExportFile e;
+  string error;
+  bool ok = false;
+  Py_BEGIN_ALLOW_THREADS;
+  try {
+    ok = read_file(path, e, error, true);
+  }
+  catch (const std::bad_alloc &) {
+    error = "out of memory";
+  }
+  Py_END_ALLOW_THREADS;
+  if (!ok) {
+    PyErr_SetString(PyExc_ValueError, error.c_str());
+    return nullptr;
+  }
+  uint32_t skin_verts = 0;
+  for (const ExportMesh &m : e.meshes) {
+    if (m.flags & 1) {
+      skin_verts = m.num_verts;
+    }
+  }
+  return Py_BuildValue("{s:I,s:I,s:n,s:K,s:I}",
+                       "frame",
+                       e.frame,
+                       "bind_frame",
+                       e.bind_frame,
+                       "strands",
+                       Py_ssize_t(e.strand_points.size()),
+                       "points",
+                       (unsigned long long)e.num_points,
+                       "skin_verts",
+                       skin_verts);
+}
+
+PyObject *py_memory(PyObject * /*self*/, PyObject * /*args*/)
+{
+  const string memory = MemoryGovernor::instance().describe();
+  return PyUnicode_DecodeUTF8(memory.data(), Py_ssize_t(memory.size()), "replace");
+}
+
+PyMethodDef methods[] = {
+    {"render",
+     py_render,
+     METH_VARARGS,
+     "render(scene: dict, callback=None) -> dict\n\n"
+     "Renders a scene described by the addon. callback(progress, status) is called\n"
+     "every 0.2 s; a true return cancels the render. Returns pixels (float32 RGBA,\n"
+     "rows bottom to top), width, height, error, cancelled, time, log, fur, memory."},
+    {"groom_info",
+     py_groom_info,
+     METH_VARARGS,
+     "groom_info(path) -> dict: frame, bind_frame, strands, points and skin_verts of a\n"
+     "test groom file, without reading its data. Raises ValueError for a bad file."},
+    {"memory", py_memory, METH_NOARGS, "The memory budget, as text."},
+    {nullptr, nullptr, 0, nullptr}};
+
+PyModuleDef module_def = {PyModuleDef_HEAD_INIT, "_bicycles", nullptr, -1, methods};
+
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) PyObject *PyInit__bicycles()
+{
+  log_init(log_function);
+  path_init();
+  PyObject *m = PyModule_Create(&module_def);
+  if (m) {
+    PyModule_AddStringConstant(m, "version", "Bicycles (Cycles 5.2.0)");
+    PyModule_AddStringConstant(m, "python", PY_VERSION);
+  }
+  return m;
+}

@@ -236,6 +236,15 @@ option(WITH_CYCLES_HYDRA_RENDER_DELEGATE "Build Cycles Hydra render delegate" ON
 # bcl, to link Bicycles into a process that also holds stock Cycles.
 set(CYCLES_NAMESPACE "ccl" CACHE STRING "C++ namespace for Bicycles")
 
+# Bicycles: the Blender addon's compiled module (blender/), built against the
+# headers of the Python that stock Blender 5.2.0 ships (3.13). The static
+# libraries are then built position independent, so they link into the module.
+option(WITH_BICYCLES_BLENDER_ADDON "Build the Blender addon's compiled module" OFF)
+set(BICYCLES_PYTHON_INCLUDE_DIRS "" CACHE STRING "Include directories of Blender 5.2.0's Python (Python.h and pyconfig.h)")
+if(WITH_BICYCLES_BLENDER_ADDON)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 option(WITH_CYCLES_PARALLEL_DEVICE_KERNEL_BUILD
        "Build Cycles kernels of difference devices in parallel (faster, but uses more memory)" OFF)
 mark_as_advanced(WITH_CYCLES_PARALLEL_DEVICE_KERNEL_BUILD)

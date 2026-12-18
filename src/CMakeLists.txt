@@ -388,6 +388,10 @@ if(WITH_CYCLES_BLENDER)
 endif()
 
 add_subdirectory(app)
+# Bicycles: the Blender addon's compiled module, with the definitions above.
+if(WITH_BICYCLES_BLENDER_ADDON)
+  add_subdirectory(${CMAKE_SOURCE_DIR}/blender ${CMAKE_BINARY_DIR}/blender)
+endif()
 add_subdirectory(bvh)
 add_subdirectory(device)
 add_subdirectory(doc)
