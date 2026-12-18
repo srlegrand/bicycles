@@ -44,7 +44,7 @@ Status: done 16/12/2026 (see Done).
 ### 6. GafferBicycles
 Port GafferCycles to the 5.2 API, build it twice (Cycles and Bicycles), `ExternalProcedural` for fur.
 Built against Gaffer 1.7.7.0 (production, question 3), named in one place: `tools/bicycles/gaffer.env`.
-Status: slice 3 done 18/12/2026 (see Done): OSL and OpenVDB in the Gaffer build. Slice 2 done 18/12/2026 (see Done): fur on a subdivision skin, OpenSubdiv in the Gaffer build. Slice 1 done 18/12/2026 (see Done): renderer `Bicycles` as an extension for stock Gaffer 1.7.7.0, fur through `ExternalProcedural` `bicycles:fur`, `./build.sh --gaffer`, `./gaffer.sh`, tests.
+Status: slice 4 (light groups, shader AOVs and Hair Info on fur through Gaffer, the fur location's own `cycles:lightgroup`) in progress 18/12/2026 13:24 UTC. Slice 3 done 18/12/2026 (see Done): OSL and OpenVDB in the Gaffer build. Slice 2 done 18/12/2026 (see Done): fur on a subdivision skin, OpenSubdiv in the Gaffer build. Slice 1 done 18/12/2026 (see Done): renderer `Bicycles` as an extension for stock Gaffer 1.7.7.0, fur through `ExternalProcedural` `bicycles:fur`, `./build.sh --gaffer`, `./gaffer.sh`, tests.
 Open:
 - A VDB file cut short can make Gaffer 1.7.7.0's OpenVDB grow without bound while Cortex reads it, before Bicycles sees it (as in stock Gaffer). A check on the file size before reading would need a change in Cortex or a reader of our own.
 - After an error that stops the render (a groom that no longer fits an edited skin, say), an interactive render stays stopped until it is started again, as with any Cycles error in Gaffer.
