@@ -51,6 +51,7 @@
 #include "util/transform.h"
 #include "util/unique_ptr.h"
 
+#include "app/bicycles_subd_skin.h"
 #include "app/oiio_output_driver.h"
 
 using namespace ccl;
@@ -65,6 +66,9 @@ struct Args {
   int strand_step = 1;
   bool no_skin = false;
   bool no_fur = false;
+  /* Render the skin as a Catmull-Clark subdivision mesh (linear in builds
+   * without OpenSubdiv). */
+  bool subdiv = false;
   double cancel_after = 0.0;
   /* Above 0: keep the shot camera's position, aim it at the centre of the skin
    * and multiply its focal length by this, for a close look at the fur. */
@@ -81,7 +85,7 @@ static void usage()
 {
   fprintf(stderr,
           "bicycles_alabtest --input FILE.balb [--output out.png] [--samples N] [--width N]\n"
-          "                  [--chunk N] [--strand-step N] [--no-skin 1] [--no-fur 1]\n"
+          "                  [--chunk N] [--strand-step N] [--no-skin 1] [--no-fur 1] [--subdiv 1]\n"
           "                  [--cancel-after SECONDS] [--aim-skin ZOOM]\n"
           "                  [--compare 1] [--max-error DISTANCE] [--render-reference 1]\n");
 }
@@ -118,6 +122,9 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--no-fur") {
       a.no_fur = atoi(v) != 0;
+    }
+    else if (k == "--subdiv") {
+      a.subdiv = atoi(v) != 0;
     }
     else if (k == "--cancel-after") {
       a.cancel_after = atof(v);
@@ -401,6 +408,10 @@ int main(const int argc, const char **argv)
     if (m.flags & 1) {
       skin_object = object;
       skin_mesh = mesh;
+      if (args.subdiv) {
+        match_dicing_camera(scene);
+        make_subdivision_skin(mesh, Mesh::SUBDIVISION_CATMULL_CLARK);
+      }
     }
   }
   if (args.compare && skin_object == nullptr) {

@@ -109,6 +109,13 @@ check moved_reference 0 "$BIN" --input "$OUT/moved.balb" --render-reference 1 --
   --output "$OUT/moved_reference.png" "${R[@]}"
 check moved_big_compare 0 "$BIN" --input "$OUT/moved_big.balb" --chunk 7000 --strand-step 3 --max-error 1e-4 \
   --output "$OUT/moved_big.png" "${R[@]}"
+# The same with the skin as a subdivision mesh: the fur binds to its cage, so
+# it matches the reference just as closely.
+check moved_compare_subdiv 0 "$BIN" --input "$OUT/moved.balb" --subdiv 1 --output "$OUT/moved_subdiv.png" \
+  --max-error 1e-4 "${R[@]}"
+check moved_big_compare_subdiv 0 "$BIN" --input "$OUT/moved_big.balb" --subdiv 1 --chunk 7000 --max-error 1e-4 \
+  --output "$OUT/moved_big_subdiv.png" "${R[@]}"
+check moved_rest_mismatch_subdiv 2 "$BIN" --input "$OUT/moved_rest_mismatch.balb" --subdiv 1 --output "$OUT/x.png" "${R[@]}"
 check moved_offset 4 "$BIN" --input "$OUT/moved_offset.balb" --max-error 1e-3 --output "$OUT/x.png" "${R[@]}"
 check moved_rest_mismatch 2 "$BIN" --input "$OUT/moved_rest_mismatch.balb" --output "$OUT/x.png" "${R[@]}"
 check moved_short_tail 2 "$BIN" --input "$OUT/moved_short_tail.balb" --output "$OUT/x.png" "${R[@]}"

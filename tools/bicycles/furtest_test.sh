@@ -70,6 +70,21 @@ check no_skin 0 "$BIN" --strands 5000 --no-skin 1 --output "$OUT/no_skin.png" "$
 check_log no_skin "WARNING.*no skin mesh to bind the groom to, rendering without fur"
 check_log no_skin "^Fur: 0 strands rendered"
 
+# A subdivision skin: the fur binds to its cage (Catmull-Clark with OpenSubdiv,
+# linear without), with motion blur. A cage corner outside its vertices is a
+# host bug: the skin renders without faces and the fur without strands, with a
+# warning each, instead of a crash.
+check subdiv_skin 0 "$BIN" --strands 5000 --cvs 8 --subdiv 1 --output "$OUT/subdiv_skin.png" "${R[@]}"
+check_log subdiv_skin "^Fur: 5000 strands rendered"
+check subdiv_broken 0 "$BIN" --strands 5000 --cvs 8 --subdiv 2 --output "$OUT/subdiv_broken.png" "${R[@]}"
+check_log subdiv_broken "WARNING.*subdivision skin corner .* is not one of its .* vertices, rendering without fur"
+check_log subdiv_broken "WARNING.*Mesh skin: subdivision face corner .* rendering it without faces"
+check bad_subdiv 1 "$BIN" --subdiv 3
+check subdiv_cancelled 3 "$BIN" --strands 50000 --cvs 8 --subdiv 1 --samples 4096 --width 640 --height 480 \
+  --cancel-after 0.05 --output "$OUT/x.png"
+check subdiv_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+  "$BIN" --strands 100000 --cvs 8 --subdiv 1 --output "$OUT/x.png" "${R[@]}"
+
 # Strands with fewer than 2 control points do not validate: the frame stops.
 check zero_cv 2 "$BIN" --strands 100 --cvs 0 --output "$OUT/x.png" "${R[@]}"
 check one_cv 2 "$BIN" --strands 100 --cvs 1 --output "$OUT/x.png" "${R[@]}"

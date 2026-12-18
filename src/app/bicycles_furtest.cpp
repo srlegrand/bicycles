@@ -45,6 +45,7 @@
 #include "util/transform.h"
 #include "util/unique_ptr.h"
 
+#include "app/bicycles_subd_skin.h"
 #include "app/oiio_output_driver.h"
 
 using namespace ccl;
@@ -59,6 +60,9 @@ struct Args {
   bool motion = true;
   /* Leave the fur without a skin object. */
   bool no_skin = false;
+  /* 1: the skin is a Catmull-Clark subdivision mesh (linear in builds without
+   * OpenSubdiv), 2: the same with a corner outside its vertices. */
+  int subdiv = 0;
   /* Cancel the render this many seconds after it starts, 0 for never. */
   double cancel_after = 0.0;
   string output = "furtest.png";
@@ -82,7 +86,7 @@ static void usage()
 {
   fprintf(stderr,
           "Usage: bicycles_furtest [--strands N] [--cvs N] [--samples N] [--width N] [--height N]\n"
-          "                        [--chunk N] [--motion 0|1] [--no-skin 0|1]\n"
+          "                        [--chunk N] [--motion 0|1] [--no-skin 0|1] [--subdiv 0|1|2]\n"
           "                        [--cancel-after SECONDS] [--output FILE]\n");
 }
 
@@ -125,6 +129,9 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--cancel-after") {
       a.cancel_after = atof(v);
+    }
+    else if (k == "--subdiv") {
+      ok &= parse_int(v, a.subdiv) && a.subdiv >= 0 && a.subdiv <= 2;
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
@@ -370,6 +377,15 @@ int main(const int argc, const char **argv)
     }
   }
 
+  if (args.subdiv) {
+    match_dicing_camera(scene);
+    make_subdivision_skin(skin, Mesh::SUBDIVISION_CATMULL_CLARK);
+    if (args.subdiv == 2) {
+      /* A host bug: a cage corner past the last vertex. */
+      skin->get_subd_face_corners()[5] = int(skin->num_verts()) + 7;
+    }
+  }
+
   Object *skin_object = scene->create_node<Object>();
   skin_object->name = ustring("skin");
   skin_object->set_geometry(skin);
@@ -395,11 +411,12 @@ int main(const int argc, const char **argv)
   buffer_params.full_width = args.width;
   buffer_params.full_height = args.height;
 
-  printf("Strands %d, CVs per strand %d, motion %s, chunk %d\n",
+  printf("Strands %d, CVs per strand %d, motion %s, chunk %d, skin %s\n",
          args.strands,
          args.cvs,
          args.motion ? "on" : "off",
-         args.chunk);
+         args.chunk,
+         args.subdiv ? "subdivision" : "triangles");
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 
   const double t0 = time_dt();
