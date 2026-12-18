@@ -349,7 +349,12 @@ def setup(a):
             r.image_settings.exr_codec = 'ZIP'
         else:
             r.image_settings.file_format = 'PNG'
-        bpy.ops.render.render(write_still=True)
+        try:
+            bpy.ops.render.render(write_still=True)
+        except RuntimeError:
+            # Blender raises the render's error here; it is printed below,
+            # from the engine, without a Python traceback.
+            pass
         from bicycles import engine
         last = engine.LAST
         print("ALab render: error %r, cancelled %s, fur %s, time %.1f s" % (
