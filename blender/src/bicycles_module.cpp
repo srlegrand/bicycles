@@ -1279,6 +1279,8 @@ struct RenderOutput {
   /* Strands each Fur object rendered, dropped and rendered as linear curves. */
   struct FurCount {
     size_t rendered = 0, dropped = 0, linear = 0;
+    /* Objects the fur was placed on (its skin and the instances sharing it). */
+    size_t placements = 0;
   };
   vector<FurCount> fur_counts;
   /* Pass name, channels, pixels (rows bottom to top). */
@@ -1657,8 +1659,12 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     }
   }
 
-  /* Meshes. */
+  /* Meshes. An entry with "mesh_ref" (the index of an earlier entry) places
+   * that entry's mesh again with its own object: instances of one object share
+   * one Mesh, which Cycles builds once and instances, and the fur bound to it
+   * can be shared too. */
   vector<Object *> mesh_objects;
+  vector<Mesh *> mesh_nodes;
   std::map<string, Shader *> graph_shaders;
   if (PyObject *meshes = item(desc, "meshes")) {
     if (!PyList_Check(meshes)) {
@@ -1667,128 +1673,137 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     for (Py_ssize_t i = 0; i < PyList_Size(meshes); i++) {
       PyObject *d = PyList_GetItem(meshes, i);
       const string name = get_string(d, "name", string_printf("mesh%d", int(i)));
-      vector<float> verts;
-      vector<int> tris, tri_material;
-      get_buffer(d, "verts", verts, 3);
-      get_buffer(d, "tris", tris, 3);
-      const size_t nverts = verts.size() / 3, ntris = tris.size() / 3;
-      if (nverts > size_t(INT_MAX) || ntris > size_t(INT_MAX)) {
-        throw InputError{"mesh " + name + " is too large"};
-      }
-      for (const int t : tris) {
-        if (t < 0 || size_t(t) >= nverts) {
-          throw InputError{"mesh " + name + " has a triangle index outside its vertices"};
-        }
-      }
-      if (item(d, "tri_material")) {
-        get_buffer(d, "tri_material", tri_material, 1);
-        if (tri_material.size() != ntris) {
-          throw InputError{"mesh " + name + ": 'tri_material' needs one value per triangle"};
-        }
-      }
-      vector<int> tri_smooth;
-      if (item(d, "tri_smooth")) {
-        get_buffer(d, "tri_smooth", tri_smooth, 1);
-        if (tri_smooth.size() != ntris) {
-          throw InputError{"mesh " + name + ": 'tri_smooth' needs one value per triangle"};
-        }
-      }
-      vector<vector<float>> motion_verts;
-      if (num_steps > 1) {
-        get_buffer_list(d, "motion_verts", motion_verts);
-        if (!motion_verts.empty()) {
-          if (motion_verts.size() != size_t(num_steps)) {
-            throw InputError{string_printf("mesh %s has %zu motion steps, the render %d",
-                                           name.c_str(),
-                                           motion_verts.size(),
-                                           num_steps)};
-          }
-          for (const vector<float> &v : motion_verts) {
-            if (v.size() != verts.size()) {
-              throw InputError{"mesh " + name + " changes its vertex count during the shutter"};
-            }
-          }
-        }
-      }
       const vector<Transform> m = get_matrices(d, "matrices", num_steps);
-
-      /* One shader per material slot. */
-      array<Node *> shaders;
-      if (PyObject *mats = item(d, "materials")) {
-        if (!PyList_Check(mats)) {
-          throw InputError{"'materials' must be a list"};
+      Mesh *mesh = nullptr;
+      if (PyObject *ref = item(d, "mesh_ref"); ref != nullptr && ref != Py_None) {
+        if (i == 0) {
+          throw InputError{"mesh " + name + ": 'mesh_ref' needs an earlier mesh"};
         }
-        for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
-          PyObject *mat = PyList_GetItem(mats, k);
-          if (PyObject *g = item(mat, "graph"); g != nullptr && g != Py_None) {
-            /* One shader per material, shared by every mesh using it. */
-            const string mat_name = get_string(mat, "name", name);
-            Shader *&shared = graph_shaders[mat_name];
-            if (shared == nullptr) {
-              vector<string> warnings;
-              shared = make_graph_shader(scene, g, mat_name, warnings);
-              shared->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
-              set_shader_settings(shared, mat, "material " + mat_name, false);
-              for (const string &w : warnings) {
-                LOG_WARNING << w;
+        mesh = mesh_nodes[size_t(get_int(d, "mesh_ref", 0, 0, long(i) - 1))];
+      }
+      else {
+        vector<float> verts;
+        vector<int> tris, tri_material;
+        get_buffer(d, "verts", verts, 3);
+        get_buffer(d, "tris", tris, 3);
+        const size_t nverts = verts.size() / 3, ntris = tris.size() / 3;
+        if (nverts > size_t(INT_MAX) || ntris > size_t(INT_MAX)) {
+          throw InputError{"mesh " + name + " is too large"};
+        }
+        for (const int t : tris) {
+          if (t < 0 || size_t(t) >= nverts) {
+            throw InputError{"mesh " + name + " has a triangle index outside its vertices"};
+          }
+        }
+        if (item(d, "tri_material")) {
+          get_buffer(d, "tri_material", tri_material, 1);
+          if (tri_material.size() != ntris) {
+            throw InputError{"mesh " + name + ": 'tri_material' needs one value per triangle"};
+          }
+        }
+        vector<int> tri_smooth;
+        if (item(d, "tri_smooth")) {
+          get_buffer(d, "tri_smooth", tri_smooth, 1);
+          if (tri_smooth.size() != ntris) {
+            throw InputError{"mesh " + name + ": 'tri_smooth' needs one value per triangle"};
+          }
+        }
+        vector<vector<float>> motion_verts;
+        if (num_steps > 1) {
+          get_buffer_list(d, "motion_verts", motion_verts);
+          if (!motion_verts.empty()) {
+            if (motion_verts.size() != size_t(num_steps)) {
+              throw InputError{string_printf("mesh %s has %zu motion steps, the render %d",
+                                             name.c_str(),
+                                             motion_verts.size(),
+                                             num_steps)};
+            }
+            for (const vector<float> &v : motion_verts) {
+              if (v.size() != verts.size()) {
+                throw InputError{"mesh " + name + " changes its vertex count during the shutter"};
               }
             }
-            shaders.push_back_slow(shared);
-            continue;
           }
-          Shader *flat = make_surface(scene,
-                                      get_string(mat, "name", name),
-                                      get_float3(mat, "color", make_float3(0.8f)),
-                                      get_float(mat, "roughness", 0.5f),
-                                      get_float(mat, "metallic", 0.0f),
-                                      false);
-          flat->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
-          set_shader_settings(flat, mat, "material " + get_string(mat, "name", name), false);
-          shaders.push_back_slow(flat);
         }
-      }
-      if (shaders.empty()) {
-        shaders.push_back_slow(scene->default_surface);
-      }
+        /* One shader per material slot. */
+        array<Node *> shaders;
+        if (PyObject *mats = item(d, "materials")) {
+          if (!PyList_Check(mats)) {
+            throw InputError{"'materials' must be a list"};
+          }
+          for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
+            PyObject *mat = PyList_GetItem(mats, k);
+            if (PyObject *g = item(mat, "graph"); g != nullptr && g != Py_None) {
+              /* One shader per material, shared by every mesh using it. */
+              const string mat_name = get_string(mat, "name", name);
+              Shader *&shared = graph_shaders[mat_name];
+              if (shared == nullptr) {
+                vector<string> warnings;
+                shared = make_graph_shader(scene, g, mat_name, warnings);
+                shared->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
+                set_shader_settings(shared, mat, "material " + mat_name, false);
+                for (const string &w : warnings) {
+                  LOG_WARNING << w;
+                }
+              }
+              shaders.push_back_slow(shared);
+              continue;
+            }
+            Shader *flat = make_surface(scene,
+                                        get_string(mat, "name", name),
+                                        get_float3(mat, "color", make_float3(0.8f)),
+                                        get_float(mat, "roughness", 0.5f),
+                                        get_float(mat, "metallic", 0.0f),
+                                        false);
+            flat->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
+            set_shader_settings(flat, mat, "material " + get_string(mat, "name", name), false);
+            shaders.push_back_slow(flat);
+          }
+        }
+        if (shaders.empty()) {
+          shaders.push_back_slow(scene->default_surface);
+        }
 
-      Mesh *mesh = scene->create_node<Mesh>();
-      mesh->name = ustring(name);
-      mesh->set_used_shaders(shaders);
-      mesh->resize_mesh(int(nverts), int(ntris));
-      packed_float3 *P = mesh->get_position_for_write();
-      for (size_t v = 0; v < nverts; v++) {
-        P[v] = make_float3(verts[v * 3 + 0], verts[v * 3 + 1], verts[v * 3 + 2]);
-      }
-      std::copy(tris.begin(), tris.end(), mesh->get_triangles().data());
-      for (size_t t = 0; t < ntris; t++) {
-        mesh->get_smooth()[t] = tri_smooth.empty() ? true : tri_smooth[t] != 0;
-        const int s = tri_material.empty() ? 0 : tri_material[t];
-        mesh->get_shader()[t] = (s >= 0 && size_t(s) < shaders.size()) ? s : 0;
-      }
-      mesh->tag_triangles_modified();
-      mesh->tag_smooth_modified();
-      mesh->tag_shader_modified();
-      mesh->tag_position_modified();
-      if (PyObject *attrs = item(d, "attributes"); attrs != nullptr && attrs != Py_None) {
-        add_shading_attributes(mesh, attrs, name, nverts, ntris);
-      }
-      if (!motion_verts.empty()) {
-        mesh->set_use_motion_blur(true);
-        mesh->set_motion_steps(num_steps);
-        Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
-        attr_P->add_motion(mesh);
-        for (int step = 0; step < num_steps; step++) {
-          const int attr_step = time_to_attr_step(step, num_steps);
-          if (attr_step == 0) {
-            continue; /* The centre step is `verts`. */
-          }
-          packed_float3 *dst = attr_P->data_for_write<packed_float3>(attr_step);
-          const vector<float> &src = motion_verts[size_t(step)];
-          for (size_t v = 0; v < nverts; v++) {
-            dst[v] = make_float3(src[v * 3 + 0], src[v * 3 + 1], src[v * 3 + 2]);
+        mesh = scene->create_node<Mesh>();
+        mesh->name = ustring(name);
+        mesh->set_used_shaders(shaders);
+        mesh->resize_mesh(int(nverts), int(ntris));
+        packed_float3 *P = mesh->get_position_for_write();
+        for (size_t v = 0; v < nverts; v++) {
+          P[v] = make_float3(verts[v * 3 + 0], verts[v * 3 + 1], verts[v * 3 + 2]);
+        }
+        std::copy(tris.begin(), tris.end(), mesh->get_triangles().data());
+        for (size_t t = 0; t < ntris; t++) {
+          mesh->get_smooth()[t] = tri_smooth.empty() ? true : tri_smooth[t] != 0;
+          const int s = tri_material.empty() ? 0 : tri_material[t];
+          mesh->get_shader()[t] = (s >= 0 && size_t(s) < shaders.size()) ? s : 0;
+        }
+        mesh->tag_triangles_modified();
+        mesh->tag_smooth_modified();
+        mesh->tag_shader_modified();
+        mesh->tag_position_modified();
+        if (PyObject *attrs = item(d, "attributes"); attrs != nullptr && attrs != Py_None) {
+          add_shading_attributes(mesh, attrs, name, nverts, ntris);
+        }
+        if (!motion_verts.empty()) {
+          mesh->set_use_motion_blur(true);
+          mesh->set_motion_steps(num_steps);
+          Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
+          attr_P->add_motion(mesh);
+          for (int step = 0; step < num_steps; step++) {
+            const int attr_step = time_to_attr_step(step, num_steps);
+            if (attr_step == 0) {
+              continue; /* The centre step is `verts`. */
+            }
+            packed_float3 *dst = attr_P->data_for_write<packed_float3>(attr_step);
+            const vector<float> &src = motion_verts[size_t(step)];
+            for (size_t v = 0; v < nverts; v++) {
+              dst[v] = make_float3(src[v * 3 + 0], src[v * 3 + 1], src[v * 3 + 2]);
+            }
           }
         }
       }
+      mesh_nodes.push_back(mesh);
 
       Object *object = scene->create_node<Object>();
       /* Cryptomatte Object and Asset names, as Blender's Cycles: the object's
@@ -1877,6 +1892,36 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       fur->set_filepath(ustring(filepath));
       Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;
       fur->set_skin_object(skin_object);
+      /* Further skins placing the same skin mesh (instances of a furred
+       * character): FurProcedural makes the fur once and places it on each. */
+      if (PyObject *inst = item(d, "instances"); inst != nullptr && inst != Py_None) {
+        if (!PyList_Check(inst)) {
+          throw InputError{"fur " + name + ": 'instances' must be a list"};
+        }
+        if (skin_object == nullptr && PyList_Size(inst) > 0) {
+          throw InputError{"fur " + name + ": 'instances' needs a skin"};
+        }
+        array<Node *> objects;
+        for (Py_ssize_t k = 0; k < PyList_Size(inst); k++) {
+          const long index = PyLong_AsLong(PyList_GetItem(inst, k));
+          if (index == -1 && PyErr_Occurred()) {
+            PyErr_Clear();
+            throw InputError{"fur " + name + ": 'instances' must hold mesh indices"};
+          }
+          if (index < 0 || size_t(index) >= mesh_objects.size()) {
+            throw InputError{string_printf(
+                "fur %s: instance %ld is not a mesh index", name.c_str(), index)};
+          }
+          Object *object = mesh_objects[size_t(index)];
+          if (object->get_geometry() != skin_object->get_geometry()) {
+            throw InputError{string_printf("fur %s: instance %ld does not share its skin's mesh",
+                                           name.c_str(),
+                                           index)};
+          }
+          objects.push_back_slow(object);
+        }
+        fur->set_instance_objects(objects);
+      }
 
       /* Test grooms written by alab_export.py are bound to the skin here, with
        * the test-only closest-point binding. Other files go through the groom
@@ -2121,9 +2166,13 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     out.error = thread_error;
   }
   for (const FurResult &f : furs) {
-    out.fur_counts.push_back({f.node->num_strands_rendered(),
-                              f.node->num_strands_dropped(),
-                              f.node->num_strands_linear()});
+    /* Strands of every placement of the fur, as when each instance had its
+     * own fur. */
+    const size_t places = std::max<size_t>(f.node->num_placements_rendered(), 1);
+    out.fur_counts.push_back({f.node->num_strands_rendered() * places,
+                              f.node->num_strands_dropped() * places,
+                              f.node->num_strands_linear() * places,
+                              f.node->num_placements_rendered()});
   }
   /* A cancelled render keeps what it rendered, as in Blender's Cycles. Free the
    * scene before taking the GIL back: it can be large. */
@@ -2261,13 +2310,15 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   set("log", log);
   PyObject *fur = PyList_New(0);
   for (const auto &c : out.fur_counts) {
-    PyObject *t = Py_BuildValue("{s:n,s:n,s:n}",
+    PyObject *t = Py_BuildValue("{s:n,s:n,s:n,s:n}",
                                 "rendered",
                                 Py_ssize_t(c.rendered),
                                 "dropped",
                                 Py_ssize_t(c.dropped),
                                 "linear",
-                                Py_ssize_t(c.linear));
+                                Py_ssize_t(c.linear),
+                                "placements",
+                                Py_ssize_t(c.placements));
     PyList_Append(fur, t);
     Py_DECREF(t);
   }

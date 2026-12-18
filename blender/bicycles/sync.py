@@ -553,6 +553,9 @@ def scene_description(engine, depsgraph, module):
     skins = {(f["object"].bicycles_fur.skin.name, f["group"]) for f in furs
              if f["object"].bicycles_fur.skin is not None}
     materials_cache = {}
+    # Meshes made once and placed again by instances: (original object,
+    # evaluated mesh) -> index in desc["meshes"].
+    shared_meshes = {}
     desc["world"] = world_with_graph(world, warnings)
     # View Layer > Override > Material Override: every material slot of every
     # mesh and Fur object renders with it, as in Blender's Cycles.
@@ -582,35 +585,60 @@ def scene_description(engine, depsgraph, module):
         if not any(object_masks["visibility"]) and (ob.original.name, group) not in skins:
             # As Blender's Cycles: an object no ray sees is left out.
             continue
-        materials = [material_with_graph(material_override or slot.material, warnings, materials_cache)
-                     for slot in ob.material_slots] \
-            or [material_with_graph(material_override, warnings, materials_cache)]
-        data = mesh_data(ob)
-        if data is None:
-            continue
-        verts, tris, mat, smooth, attrs = data
-        entry = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
-                 "verts": verts, "tris": tris, "tri_material": mat, "tri_smooth": smooth,
-                 "matrices": matrices, "materials": materials, "attributes": attrs,
-                 "pass_index": int(ob.pass_index), "lightgroup": lightgroup(inst),
-                 # Cryptomatte Object and Asset names, as Blender's Cycles:
-                 # instances share their object's name.
-                 "object_name": ob.original.name, "asset_name": asset_name(ob)}
-        entry.update(object_masks)
-        entry.update(object_shading(ob, inst))
-        if steps > 1:
+        def step_motion(verts):
+            """The positions at every motion step when they move, else None."""
+            if steps <= 1:
+                return None
             motion = []
             for i in range(steps):
                 p = verts if i == centre else per_step[i][1].get(key)
                 if p is None or len(p) != len(verts):
-                    motion = None
                     if p is not None:
                         warnings.append("%s changes its vertex count during the shutter: no deformation blur"
                                         % ob.name)
-                    break
+                    return None
                 motion.append(p)
-            if motion and any(not np.array_equal(m, verts) for m in motion):
+            if any(not np.array_equal(m, verts) for m in motion):
+                return motion
+            return None
+
+        names = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
+                 "matrices": matrices,
+                 "pass_index": int(ob.pass_index), "lightgroup": lightgroup(inst),
+                 # Cryptomatte Object and Asset names, as Blender's Cycles:
+                 # instances share their object's name.
+                 "object_name": ob.original.name, "asset_name": asset_name(ob)}
+        # Instances of one object (a character as collection instances) hold
+        # the same evaluated mesh: the module makes it once and places it with
+        # each instance's object, so Cycles builds it once, and a fur bound to
+        # it is made once for all of them.
+        share = (ob.original.as_pointer(), ob.data.as_pointer() if ob.data is not None else 0)
+        entry = None
+        if share in shared_meshes:
+            base = desc["meshes"][shared_meshes[share]]
+            motion = step_motion(base["verts"])
+            base_motion = base.get("motion_verts")
+            if (motion is None and base_motion is None) or (
+                    motion is not None and base_motion is not None
+                    and all(np.array_equal(a, b) for a, b in zip(motion, base_motion))):
+                entry = {"mesh_ref": shared_meshes[share]}
+        if entry is None:
+            materials = [material_with_graph(material_override or slot.material, warnings, materials_cache)
+                         for slot in ob.material_slots] \
+                or [material_with_graph(material_override, warnings, materials_cache)]
+            data = mesh_data(ob)
+            if data is None:
+                continue
+            verts, tris, mat, smooth, attrs = data
+            entry = {"verts": verts, "tris": tris, "tri_material": mat, "tri_smooth": smooth,
+                     "materials": materials, "attributes": attrs}
+            motion = step_motion(verts)
+            if motion:
                 entry["motion_verts"] = motion
+            shared_meshes.setdefault(share, len(desc["meshes"]))
+        entry.update(names)
+        entry.update(object_masks)
+        entry.update(object_shading(ob, inst))
         mesh_index[(ob.original.name, group)] = len(desc["meshes"])
         desc["meshes"].append(entry)
 
@@ -677,6 +705,22 @@ def scene_description(engine, depsgraph, module):
                 d["skin_rest"] = rests[key]
             d["groom_key"] = (path, fur.skin.name, int(fur.strand_step))
         desc["furs"].append(d)
+    # Instances of one Fur object whose skins place one shared mesh, with the
+    # same settings (their instancers' visibility can differ), are one fur
+    # placed on each skin: FurProcedural makes its keys and BVH once.
+    placed, kept = {}, []
+    for d, f in zip(desc["furs"], furs):
+        if d["skin"] >= 0:
+            mesh = d["skin"]
+            mesh = desc["meshes"][mesh].get("mesh_ref", mesh)
+            own = tuple(sorted((k, repr(v)) for k, v in f["masks"].items()))
+            k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own)
+            if k in placed:
+                placed[k].setdefault("instances", []).append(d["skin"])
+                continue
+            placed[k] = d
+        kept.append(d)
+    desc["furs"] = kept
     # Furs that bind one groom file to one skin share the bound groom: the
     # module reads and binds it once.
     keys = {}
