@@ -13,7 +13,7 @@ import time
 import bpy
 import numpy as np
 
-from . import passes, sync
+from . import passes, shading, sync
 
 _module = None
 _module_error = None
@@ -76,6 +76,15 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         passes.register_passes(self, scene, renderlayer)
 
     def render(self, depsgraph):
+        # Packed and generated images are written to files for the render and
+        # deleted when it ends, however it ends.
+        shading.begin_images(TEST_TEMP_DIR)
+        try:
+            self._render(depsgraph)
+        finally:
+            shading.end_images()
+
+    def _render(self, depsgraph):
         LAST.clear()
         LAST.update({"error": "", "cancelled": False, "log": [], "fur": [], "time": 0.0, "memory": "",
                      "updates": 0, "update_means": []})

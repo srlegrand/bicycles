@@ -18,12 +18,201 @@ socket names as Blender's own Cycles does. A node Bicycles cannot render is
 left out with a warning and its inputs fall back to their values, as if the
 link were not there."""
 
+import atexit
+import hashlib
 import os
+import shutil
+import tempfile
 
 import bpy
 import numpy as np
 
 RAMP_TABLE_SIZE = 256
+FLT_MAX = 3.4028234663852886e38
+
+# File name extensions of Blender's image file formats, for packed images
+# whose file name has none.
+FORMAT_EXTENSIONS = {"PNG": ".png", "JPEG": ".jpg", "OPEN_EXR": ".exr", "OPEN_EXR_MULTILAYER": ".exr",
+                     "HDR": ".hdr", "TIFF": ".tif", "TARGA": ".tga", "TARGA_RAW": ".tga", "BMP": ".bmp",
+                     "WEBP": ".webp", "JPEG2000": ".jp2", "CINEON": ".cin", "DPX": ".dpx", "IRIS": ".rgb"}
+
+
+class ImageFiles:
+    """Image files for images Blender holds in memory: packed images (their
+    packed file, as it was packed) and generated images (their pixels). Bicycles
+    reads images from files, so these are written into a folder of their own,
+    once per render, and the folder is deleted when the render ends, also after
+    a cancel or an error."""
+
+    def __init__(self, parent=None):
+        self.parent = parent
+        self.dir = None
+        self.written = {}  # key -> (path, tiles) or None when it could not be written
+
+    def folder(self):
+        if self.dir is None:
+            parent = self.parent or bpy.app.tempdir or None
+            self.dir = tempfile.mkdtemp(prefix="bicycles_images_", dir=parent)
+        return self.dir
+
+    def cleanup(self):
+        if self.dir is not None:
+            shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir = None
+        self.written = {}
+
+
+# The files of the render running now (engine.begin_images); graphs read
+# outside a render (tests, check_graph) use a folder deleted when Blender quits.
+_files = None
+_fallback_files = ImageFiles()
+atexit.register(_fallback_files.cleanup)
+
+
+def begin_images(parent=None):
+    global _files
+    _files = ImageFiles(parent)
+    return _files
+
+
+def end_images():
+    global _files
+    if _files is not None:
+        _files.cleanup()
+    _files = None
+
+
+def _current_files():
+    return _files if _files is not None else _fallback_files
+
+
+def _write_bytes(path, data):
+    part = path + ".part"
+    with open(part, "wb") as f:
+        f.write(data)
+    os.replace(part, path)
+
+
+def _packed_file(image, files):
+    """(path, tiles) of a packed image written out as it was packed: one file,
+    or one per UDIM tile with <UDIM> in the path."""
+    ext = os.path.splitext(image.filepath_raw or image.filepath)[1].lower() or \
+        FORMAT_EXTENSIONS.get(image.file_format, "")
+    if image.source == 'TILED':
+        parts = [(pf.tile_number, pf.packed_file.data) for pf in image.packed_files if pf.packed_file is not None]
+        h = hashlib.sha1()
+        for number, data in parts:
+            h.update(b"%d:" % number)
+            h.update(data)
+        folder = os.path.join(files.folder(), h.hexdigest()[:20])
+        os.makedirs(folder, exist_ok=True)
+        for number, data in parts:
+            path = os.path.join(folder, "tile.%d%s" % (number, ext))
+            if not os.path.isfile(path):
+                _write_bytes(path, data)
+        return os.path.join(folder, "tile.<UDIM>" + ext), [n for n, _ in parts]
+    data = image.packed_file.data
+    path = os.path.join(files.folder(), hashlib.sha1(data).hexdigest()[:20] + ext)
+    if not os.path.isfile(path):
+        _write_bytes(path, data)
+    return path, None
+
+
+def _available_bytes():
+    """RAM free for new allocations (MemAvailable, less the cgroup's use when
+    it has a limit), or None when it cannot be read."""
+    avail = None
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        return None
+    try:
+        with open("/sys/fs/cgroup/memory.max") as f:
+            limit = f.read().strip()
+        with open("/sys/fs/cgroup/memory.current") as f:
+            used = int(f.read().strip())
+        if limit != "max" and avail is not None:
+            avail = min(avail, int(limit) - used)
+    except (OSError, ValueError):
+        pass
+    return avail
+
+
+def _generated_file(image, files):
+    """Path of a generated image's pixels written to a file: 8 bit PNG for a
+    byte image (straight alpha, in its colour space), float EXR for a float
+    image (scene linear, alpha premultiplied, as Blender keeps it)."""
+    import OpenImageIO as oiio  # Blender's own
+    w, h = image.size
+    c = image.channels
+    if w <= 0 or h <= 0 or c not in (1, 3, 4):
+        raise ValueError("it has no pixels")
+    # The pixels are copied once as floats (and once more as bytes): check
+    # they fit before asking for them, rather than be killed for it.
+    need = w * h * c * (4 if image.is_float else 5)
+    avail = _available_bytes()
+    if avail is not None and need > avail // 2:
+        raise MemoryError("its %d x %d pixels need %d MB, more than half the %d MB of RAM free"
+                          % (w, h, need >> 20, avail >> 20))
+    px = np.empty(w * h * c, dtype=np.float32)
+    image.pixels.foreach_get(px)
+    px = np.ascontiguousarray(px.reshape(h, w, c)[::-1])  # Blender keeps the bottom row first
+    if image.is_float:
+        if c == 4 and image.alpha_mode == 'STRAIGHT':
+            px[..., :3] *= px[..., 3:4]  # As Blender's Cycles shows them: premultiplied
+        ext, fmt, data = ".exr", oiio.FLOAT, px
+    else:
+        ext, fmt, data = ".png", oiio.UINT8, np.clip(np.rint(px * 255.0), 0, 255).astype(np.uint8)
+    path = os.path.join(files.folder(), hashlib.sha1(
+        ("%s|%s|%d|%d" % (image.name, image.library.filepath if image.library else "", w, h)).encode()
+    ).hexdigest()[:20] + ext)
+    spec = oiio.ImageSpec(w, h, c, fmt)
+    if ext == ".exr":
+        spec.attribute("compression", "zip")
+    else:
+        spec.attribute("oiio:UnassociatedAlpha", 1)  # the bytes are straight alpha: write them as they are
+    out = oiio.ImageOutput.create(path)
+    if out is None:
+        raise OSError(oiio.geterror() or "no image writer")
+    try:
+        if not out.open(path, spec) or not out.write_image(data):
+            raise OSError(out.geterror() or "write failed")
+    finally:
+        out.close()
+    return path
+
+
+def _memory_image(image, p, warnings, owner):
+    """Sets the file of a packed or generated image in p, or warns and leaves
+    no file (it then renders as a missing image)."""
+    files = _current_files()
+    key = (image.name, image.library.filepath if image.library else "")
+    if key not in files.written:
+        what = "packed" if image.packed_file is not None or len(image.packed_files) else "generated"
+        try:
+            if what == "packed":
+                files.written[key] = _packed_file(image, files)
+            else:
+                files.written[key] = (_generated_file(image, files), None)
+        except (OSError, ValueError, MemoryError, ImportError) as e:
+            files.written[key] = None
+            warnings.append("%s: %s image %s could not be written for Bicycles (%s): it renders as a missing "
+                            "image" % (owner, what, image.name, e))
+    r = files.written[key]
+    if r is None:
+        p["filename"] = ""
+        return
+    path, tiles = r
+    p["filename"] = path
+    if tiles is not None:
+        p["tiles"] = np.array(tiles, dtype=np.int32)
+    if image.is_float and image.source == 'GENERATED':
+        p["colorspace"] = "data" if image.colorspace_settings.is_data else "scene_linear"
+        p["alpha_type"] = {"NONE": "ignore", "CHANNEL_PACKED": "channel_packed"}.get(image.alpha_mode,
+                                                                                    "associated")
 
 
 def _image_params(image, node, warnings, owner):
@@ -35,10 +224,13 @@ def _image_params(image, node, warnings, owner):
     p["colorspace"] = "data" if image.colorspace_settings.is_data else image.colorspace_settings.name
     p["alpha_type"] = {"STRAIGHT": "unassociated", "PREMUL": "associated", "CHANNEL_PACKED": "channel_packed",
                        "NONE": "ignore"}.get(image.alpha_mode, "auto")
-    if image.packed_file is not None or image.source not in {'FILE', 'TILED'}:
-        warnings.append("%s: image %s is %s, Bicycles reads images from files only: it renders as a missing "
-                        "image" % (owner, image.name, "packed" if image.packed_file is not None
-                                   else image.source.lower()))
+    packed = image.packed_file is not None or (image.source == 'TILED' and len(image.packed_files) > 0)
+    if (packed and image.source in {'FILE', 'TILED'}) or image.source == 'GENERATED':
+        _memory_image(image, p, warnings, owner)
+        return p
+    if packed or image.source not in {'FILE', 'TILED'}:
+        warnings.append("%s: image %s is %s, which Bicycles does not read yet: it renders as a missing "
+                        "image" % (owner, image.name, ("a packed " if packed else "a ") + image.source.lower()))
         p["filename"] = ""
         return p
     path = bpy.path.abspath(image.filepath_raw or image.filepath, library=image.library)
@@ -62,6 +254,42 @@ def _image_params(image, node, warnings, owner):
         warnings.append("%s: image file %s not found: it renders as a missing image" % (owner, path or "(none)"))
     p["filename"] = path
     return p
+
+
+# Blender curve node: (Cycles member holding the table, curves used for the range).
+CURVES = {"ShaderNodeRGBCurve": ("curves", 4), "ShaderNodeVectorCurve": ("curves", 3),
+          "ShaderNodeFloatCurve": ("curve", 1)}
+
+
+def _curves(node, p):
+    """Tables of an RGB, Vector or Float Curves node, as Blender's Cycles makes
+    them: RAMP_TABLE_SIZE samples over the x range of the curves' end points;
+    RGB curves are each channel's curve of the combined curve."""
+    member, n = CURVES[node.bl_idname]
+    m = node.mapping
+    m.initialize()  # evaluate() needs the curve tables
+    curves = [m.curves[i] for i in range(n)]
+    lo, hi = FLT_MAX, -FLT_MAX
+    for c in curves:
+        pts = c.points
+        lo = min(lo, pts[0].location[0])
+        hi = max(hi, pts[len(pts) - 1].location[0])
+    rng = np.float32(hi) - np.float32(lo)
+    ts = [float(np.float32(lo) + np.float32(i) / np.float32(RAMP_TABLE_SIZE - 1) * rng)
+          for i in range(RAMP_TABLE_SIZE)]
+    if n == 1:
+        table = np.array([m.evaluate(curves[0], t) for t in ts], dtype=np.float32)
+    elif n == 4:
+        r, g, b, c = curves
+        table = np.array([(m.evaluate(r, m.evaluate(c, t)), m.evaluate(g, m.evaluate(c, t)),
+                           m.evaluate(b, m.evaluate(c, t))) for t in ts], dtype=np.float32).reshape(-1)
+    else:
+        table = np.array([(m.evaluate(curves[0], t), m.evaluate(curves[1], t), m.evaluate(curves[2], t))
+                          for t in ts], dtype=np.float32).reshape(-1)
+    p[member] = table
+    p["min_x"] = float(lo)
+    p["max_x"] = float(hi)
+    p["extrapolate"] = m.extend == 'EXTRAPOLATED'
 
 
 def _tex_mapping(node, p):
@@ -133,6 +361,7 @@ NODES = {
     "ShaderNodeCombineXYZ": ("combine_xyz", {}),
     "ShaderNodeDisplacement": ("displacement", {"space": "space"}),
     "ShaderNodeEmission": ("emission", {}),
+    "ShaderNodeFloatCurve": ("float_curve", {}),
     "ShaderNodeFresnel": ("fresnel", {}),
     "ShaderNodeGamma": ("gamma", {}),
     "ShaderNodeHairInfo": ("hair_info", {}),
@@ -154,6 +383,7 @@ NODES = {
     "ShaderNodeParticleInfo": ("particle_info", {}),
     "ShaderNodePointInfo": ("point_info", {}),
     "ShaderNodeRGB": ("color", {}),
+    "ShaderNodeRGBCurve": ("rgb_curves", {}),
     "ShaderNodeRGBToBW": ("rgb_to_bw", {}),
     "ShaderNodeSeparateColor": ("separate_color", {"color_type": "mode"}),
     "ShaderNodeSeparateXYZ": ("separate_xyz", {}),
@@ -186,6 +416,7 @@ NODES = {
     "ShaderNodeUVMap": ("uvmap", {"attribute": "uv_map", "from_dupli": "from_instancer"}),
     "ShaderNodeValToRGB": ("rgb_ramp", {}),
     "ShaderNodeValue": ("value", {}),
+    "ShaderNodeVectorCurve": ("vector_curves", {}),
     "ShaderNodeVectorDisplacement": ("vector_displacement", {"space": "space"}),
     "ShaderNodeVectorMath": ("vector_math", {"math_type": "operation"}),
     "ShaderNodeVectorRotate": ("vector_rotate", {"rotate_type": "rotation_type", "invert": "invert"}),
@@ -244,6 +475,8 @@ def _cycles_type(node, warnings, owner):
         params["direction"] = tuple(node.outputs[0].default_value)
     elif idname == "ShaderNodeValToRGB":
         _ramp(node, params)
+    elif idname in CURVES:
+        _curves(node, params)
     elif idname in {"ShaderNodeTexImage", "ShaderNodeTexEnvironment"}:
         params.update(_image_params(node.image, node, warnings, owner))
     elif idname == "ShaderNodeTexCoord" and node.object is not None:
