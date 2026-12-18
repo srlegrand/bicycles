@@ -5,8 +5,12 @@
 #include "scene/fur.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <numeric>
 
+#include "scene/camera.h"
 #include "scene/hair.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
@@ -404,6 +408,8 @@ void FurProcedural::clear_chunks(Scene *scene)
   }
   chunks_.clear();
   num_strands_rendered_ = 0;
+  num_chunks_linear_ = 0;
+  num_strands_linear_ = 0;
 }
 
 void FurProcedural::build_chunks(Scene *scene)
@@ -535,6 +541,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   }
 
   num_strands_rendered_ = 0;
+  num_chunks_linear_ = 0;
+  num_strands_linear_ = 0;
   for (Chunk &chunk : chunks_) {
     Hair *hair = chunk.hair;
     /* Socket array setters take over the array, so build one per chunk. */
@@ -679,6 +687,16 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
           });
     }
 
+    /* Degradation ladder: linear curves for the chunks far enough from the
+     * camera, decided from the keys just made. */
+    chunk.linear = linear_curves_ && scene->params.hair_shape == CURVE_THICK &&
+                   chunk_far_enough(chunk, skin_object->get_tfm(), scene->camera);
+    hair->curve_shape = chunk.linear ? CURVE_THICK_LINEAR : scene->params.hair_shape;
+    if (chunk.linear) {
+      num_chunks_linear_++;
+      num_strands_linear_ += chunk.count;
+    }
+
     hair->tag_position_modified();
     hair->tag_radius_modified();
     hair->tag_curve_first_key_modified();
@@ -697,6 +715,14 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     num_strands_rendered_ += chunk.count;
   }
 
+  if (linear_curves_) {
+    LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
+                << num_chunks_linear_ << " of " << chunks_.size() << " chunks ("
+                << num_strands_linear_ << " of " << num_strands_rendered_
+                << " strands) as linear curves: those far enough from the camera that linear "
+                   "curves stay within "
+                << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves.";
+  }
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
            << " chunks, " << num_attr_steps << " motion step(s)"
            << (reduce ? " (degradation ladder: shutter open and close only)." : ".");
@@ -836,6 +862,256 @@ bool FurProcedural::reduce_motion_keys()
   motion_keys_reduced_ = true;
   tag_modified();
   return true;
+}
+
+float fur_linear_curve_pixels()
+{
+  static const float pixels = []() {
+    const char *v = getenv("BICYCLES_LINEAR_CURVE_PIXELS");
+    if (v == nullptr || *v == '\0') {
+      return 0.5f;
+    }
+    char *end = nullptr;
+    errno = 0;
+    const float f = strtof(v, &end);
+    if (end == v || *end != '\0' || errno != 0 || !std::isfinite(f) || f < 0.0f || f > 1000.0f) {
+      LOG_WARNING << "Bicycles: BICYCLES_LINEAR_CURVE_PIXELS=" << v
+                  << " is not a number of pixels from 0 to 1000, using 0.5.";
+      return 0.5f;
+    }
+    return f;
+  }();
+  return pixels;
+}
+
+namespace {
+/* Size of a pixel in world units, at a depth for a perspective camera. */
+struct CameraPixels {
+  bool ortho = false;
+  float3 P = zero_float3();
+  float3 dir = zero_float3();
+  /* Perspective: pixel size per unit of depth. Orthographic: pixel size. */
+  float size = 0.0f;
+  float nearclip = 0.0f;
+};
+}  // namespace
+
+/* False for cameras the rung leaves alone: panoramic and custom cameras, and
+ * cameras without a valid image size or field of view. */
+static bool camera_pixels(const Camera *camera, CameraPixels &r)
+{
+  if (camera == nullptr) {
+    return false;
+  }
+  const int width = camera->get_full_width();
+  const int height = camera->get_full_height();
+  const float view_w = camera->get_viewplane_right() - camera->get_viewplane_left();
+  const float view_h = camera->get_viewplane_top() - camera->get_viewplane_bottom();
+  if (width <= 0 || height <= 0 || !(view_w > 0.0f) || !(view_h > 0.0f)) {
+    return false;
+  }
+  const float screen_per_pixel = std::min(view_w / float(width), view_h / float(height));
+  const Transform &m = camera->get_matrix();
+  r.P = transform_get_column(&m, 3);
+  const float3 dir = transform_get_column(&m, 2);
+  const float dir_len = len(dir);
+  if (!(dir_len > 0.0f) || !isfinite_safe(r.P)) {
+    return false;
+  }
+  r.dir = dir / dir_len;
+  r.nearclip = std::max(camera->get_nearclip(), 1e-6f);
+  if (camera->get_camera_type() == CAMERA_PERSPECTIVE) {
+    const float fov = camera->get_fov();
+    if (!(fov > 0.0f && fov < M_PI_F)) {
+      return false;
+    }
+    r.ortho = false;
+    r.size = tanf(0.5f * fov) * screen_per_pixel;
+  }
+  else if (camera->get_camera_type() == CAMERA_ORTHOGRAPHIC) {
+    const float scale = std::min(len(transform_get_column(&m, 0)),
+                                 len(transform_get_column(&m, 1)));
+    r.ortho = true;
+    r.size = screen_per_pixel * scale;
+  }
+  else {
+    return false;
+  }
+  return r.size > 0.0f && std::isfinite(r.size);
+}
+
+/* Catmull-Rom curve through p1 and p2 (p0 and p3 its neighbours) at t. */
+static float4 catmull_rom(
+    const float4 p0, const float4 p1, const float4 p2, const float4 p3, const float t)
+{
+  const float t2 = t * t, t3 = t2 * t;
+  return 0.5f * (2.0f * p1 + (p2 - p0) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                 (3.0f * p1 - p0 - 3.0f * p2 + p3) * t3);
+}
+
+bool FurProcedural::chunk_far_enough(const Chunk &chunk,
+                                     const Transform &tfm,
+                                     const Camera *camera) const
+{
+  const float tolerance = fur_linear_curve_pixels();
+  CameraPixels pixels;
+  if (!(tolerance > 0.0f) || !camera_pixels(camera, pixels)) {
+    return false;
+  }
+  const Hair *hair = chunk.hair;
+  if (hair == nullptr || hair->num_curves() == 0) {
+    return false;
+  }
+  const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
+  const float *radius = hair->get_radius();
+  const array<int> &first_key = hair->get_curve_first_key();
+  const size_t num_keys = hair->num_keys();
+  if (attr_P == nullptr || radius == nullptr) {
+    return false;
+  }
+  const int num_steps = std::max(attr_P->num_motion_steps(), 1);
+  const size_t num_curves = hair->num_curves();
+
+  /* Per block of curves: bounds (radius included) and the largest distance
+   * between the Catmull-Rom curve and the line through its control points,
+   * position plus radius, at t = 1/4, 1/2 and 3/4 of every segment. */
+  const size_t block = 4096;
+  const size_t num_blocks = (num_curves + block - 1) / block;
+  vector<BoundBox> bounds(num_blocks, BoundBox::empty);
+  vector<float> deviation(num_blocks, 0.0f);
+  /* Isolated: this runs from BVH build tasks asking the degradation ladder for
+   * a rung, under its lock, and must not pick up another build task meanwhile. */
+  tbb::this_task_arena::isolate([&]() {
+    parallel_for(size_t(0), num_blocks, [&](const size_t b) {
+      BoundBox bb = BoundBox::empty;
+      float dev = 0.0f;
+      const size_t end = std::min(num_curves, (b + 1) * block);
+      for (int step = 0; step < num_steps; step++) {
+        const packed_float3 *keys = attr_P->data<packed_float3>(step);
+        for (size_t c = b * block; c < end; c++) {
+          const size_t k0 = size_t(first_key[c]);
+          const size_t k1 = (c + 1 < num_curves) ? size_t(first_key[c + 1]) : num_keys;
+          if (k1 <= k0 || k1 > num_keys) {
+            continue;
+          }
+          auto key = [&](const size_t k) {
+            const float3 p = keys[k];
+            return make_float4(p.x, p.y, p.z, radius[k]);
+          };
+          for (size_t k = k0; k < k1; k++) {
+            const float3 p = keys[k];
+            const float r = fabsf(radius[k]);
+            bb.grow(p, r);
+          }
+          for (size_t k = k0; k + 1 < k1; k++) {
+            const float4 p0 = key(k > k0 ? k - 1 : k);
+            const float4 p1 = key(k);
+            const float4 p2 = key(k + 1);
+            const float4 p3 = key(k + 2 < k1 ? k + 2 : k + 1);
+            for (const float t : {0.25f, 0.5f, 0.75f}) {
+              const float4 d = catmull_rom(p0, p1, p2, p3, t) - (p1 + (p2 - p1) * t);
+              dev = std::max(dev, len(make_float3(d.x, d.y, d.z)) + fabsf(d.w));
+            }
+          }
+        }
+      }
+      bounds[b] = bb;
+      deviation[b] = dev;
+    });
+  });
+  BoundBox bb = BoundBox::empty;
+  float dev = 0.0f;
+  for (size_t b = 0; b < num_blocks; b++) {
+    bb.grow(bounds[b]);
+    dev = std::max(dev, deviation[b]);
+  }
+  if (!bb.valid() || !std::isfinite(dev)) {
+    return false;
+  }
+
+  /* Into world space: the largest scale of the transform for the deviation. */
+  const float scale = std::max({len(transform_get_column(&tfm, 0)),
+                                len(transform_get_column(&tfm, 1)),
+                                len(transform_get_column(&tfm, 2))});
+  const float dev_world = dev * scale;
+  float pixel = pixels.size;
+  if (!pixels.ortho) {
+    float depth = FLT_MAX;
+    for (int i = 0; i < 8; i++) {
+      const float3 corner = make_float3((i & 1) ? bb.max.x : bb.min.x,
+                                        (i & 2) ? bb.max.y : bb.min.y,
+                                        (i & 4) ? bb.max.z : bb.min.z);
+      depth = std::min(depth, dot(transform_point(&tfm, corner) - pixels.P, pixels.dir));
+    }
+    /* A chunk reaching the near clip plane or behind the camera stays
+     * Catmull-Rom. */
+    if (!(depth > pixels.nearclip) || !std::isfinite(depth)) {
+      return false;
+    }
+    pixel *= depth;
+  }
+  return dev_world <= tolerance * pixel;
+}
+
+bool FurProcedural::can_use_linear_curves(const Camera *camera) const
+{
+  if (linear_curves_ || chunks_.empty() || !(fur_linear_curve_pixels() > 0.0f)) {
+    return false;
+  }
+  for (const Chunk &chunk : chunks_) {
+    if (chunk.hair != nullptr && chunk.object != nullptr &&
+        chunk.hair->curve_shape == CURVE_THICK &&
+        chunk_far_enough(chunk, chunk.object->get_tfm(), camera))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool FurProcedural::use_linear_curves(const Camera *camera)
+{
+  if (!can_use_linear_curves(camera)) {
+    return false;
+  }
+  linear_curves_ = true;
+  tag_modified();
+  return true;
+}
+
+bool fur_can_use_linear_curves(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->can_use_linear_curves(scene->camera))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool fur_use_linear_curves(Scene *scene)
+{
+  bool used = false;
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      used |= static_cast<FurProcedural *>(procedural)->use_linear_curves(scene->camera);
+    }
+  }
+  return used;
+}
+
+bool fur_linear_curves_used(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->linear_curves_used())
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool fur_can_reduce_motion_keys(const Scene *scene)

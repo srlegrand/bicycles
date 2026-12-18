@@ -618,9 +618,12 @@ void BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
     num_keys += c.num_keys;
   }
 
-  /* Catmull-Rom splines need extra CVs at the beginning and end of each curve. */
+  /* Catmull-Rom splines need extra CVs at the beginning and end of each curve.
+   * Bicycles: linear curves do not, so their buffer holds only their keys. */
   size_t num_keys_embree = num_keys;
-  num_keys_embree += num_curves * 2;
+  if (hair->curve_shape != CURVE_THICK_LINEAR) {
+    num_keys_embree += num_curves * 2;
+  }
 
   /* Copy the CV data to Embree */
   for (int t = 0; t < num_motion_steps; ++t) {

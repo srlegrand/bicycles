@@ -661,19 +661,28 @@ bool Scene::update(Progress &progress)
    * updates again. A scene without fur, or whose fur already uses 2 keys, has
    * no rung left and stops with the error as before. */
   while (true) {
-    DegradationLadder::begin(&progress, [this]() { return fur_can_reduce_motion_keys(this); });
+    DegradationLadder::begin(&progress, [this]() {
+      return fur_can_reduce_motion_keys(this) || fur_can_use_linear_curves(this);
+    });
     MEM_GUARDED_CALL(&progress, device_update, device, progress);
     string message;
     if (!DegradationLadder::end(&progress, message) || !progress.clear_error_if(message)) {
       break;
     }
-    if (!fur_reduce_motion_keys(this)) {
+    if (fur_reduce_motion_keys(this)) {
+      LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
+                     "close) instead of one per motion step of its skin, so the scene fits its "
+                     "memory budget. Updating the scene again.";
+    }
+    else if (fur_use_linear_curves(this)) {
+      LOG_WARNING << "Bicycles: degradation ladder: fur far enough from the camera renders as "
+                     "linear curves instead of Catmull-Rom curves, so the scene fits its memory "
+                     "budget. Updating the scene again.";
+    }
+    else {
       progress.set_error(message);
       break;
     }
-    LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
-                   "close) instead of one per motion step of its skin, so the scene fits its "
-                   "memory budget. Updating the scene again.";
     procedural_manager->tag_update();
     object_manager->tag_update(this, ObjectManager::GEOMETRY_MANAGER);
   }
@@ -689,6 +698,9 @@ string Scene::degradation() const
   }
   if (fur_motion_keys_reduced(this)) {
     rungs += rungs.empty() ? "motion_keys" : ",motion_keys";
+  }
+  if (fur_linear_curves_used(this)) {
+    rungs += rungs.empty() ? "linear_curves" : ",linear_curves";
   }
   return rungs.empty() ? "none" : rungs;
 }

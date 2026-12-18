@@ -33,6 +33,7 @@ CCL_NAMESPACE_BEGIN
 
 /* Object and Shader must be complete here: the socket setters below convert
  * them to Node pointers. */
+class Camera;
 class Hair;
 class Mesh;
 struct SkinSurface;
@@ -132,6 +133,35 @@ class FurProcedural : public Procedural {
     return motion_keys_reduced_;
   }
 
+  /* Degradation ladder, next rung after 2 motion keys: chunks far enough from
+   * the camera that linear curves through their control points sit within
+   * `fur_linear_curve_pixels()` pixels of the Catmull-Rom curves render as
+   * linear curves (Embree's round linear curves, Cycles' CURVE_THICK_LINEAR),
+   * whose BVH and vertex buffers are smaller. Only fur rendered as thick
+   * Catmull-Rom curves takes it; ribbons keep their shape. Which chunks are
+   * linear is decided again at every generate from the camera, so an
+   * interactive render follows it. `can_use_linear_curves` is true when the
+   * rung is not taken yet and at least one chunk is far enough;
+   * `use_linear_curves` takes it and returns whether it changed anything. */
+  bool can_use_linear_curves(const Camera *camera) const;
+  bool use_linear_curves(const Camera *camera);
+  bool linear_curves_used() const
+  {
+    return num_chunks_linear_ > 0;
+  }
+  size_t num_chunks() const
+  {
+    return chunks_.size();
+  }
+  size_t num_chunks_linear() const
+  {
+    return num_chunks_linear_;
+  }
+  size_t num_strands_linear() const
+  {
+    return num_strands_linear_;
+  }
+
   /* Statistics of the last generate. */
   size_t num_strands_rendered() const
   {
@@ -158,6 +188,8 @@ class FurProcedural : public Procedural {
     size_t first = 0;
     size_t count = 0;
     size_t num_cvs = 0;
+    /* Rendered as linear curves (degradation ladder). */
+    bool linear = false;
   };
 
   bool load_groom(Progress &progress);
@@ -173,6 +205,9 @@ class FurProcedural : public Procedural {
    * then drops to 2 motion keys. Returns false, with the render stopped by an
    * error, when even that does not fit. */
   bool fit_keys_in_budget(int skin_time_steps, int skin_attr_steps, Progress &progress);
+  /* Whether `chunk`, as its keys are now and placed by `tfm`, is far enough from
+   * `camera` for linear curves (see can_use_linear_curves). */
+  bool chunk_far_enough(const Chunk &chunk, const Transform &tfm, const Camera *camera) const;
   void build_chunks(Scene *scene);
   void clear_chunks(Scene *scene);
 
@@ -199,6 +234,9 @@ class FurProcedural : public Procedural {
   bool need_intercept_ = false;
   bool need_length_ = false;
   bool need_random_ = false;
+  bool linear_curves_ = false;
+  size_t num_chunks_linear_ = 0;
+  size_t num_strands_linear_ = 0;
 };
 
 /* Degradation ladder over every FurProcedural of a scene: whether any can still
@@ -206,5 +244,12 @@ class FurProcedural : public Procedural {
 bool fur_can_reduce_motion_keys(const Scene *scene);
 bool fur_reduce_motion_keys(Scene *scene);
 bool fur_motion_keys_reduced(const Scene *scene);
+/* The same for linear curves beyond a camera distance. */
+bool fur_can_use_linear_curves(const Scene *scene);
+bool fur_use_linear_curves(Scene *scene);
+bool fur_linear_curves_used(const Scene *scene);
+/* Most pixels linear curves may sit from the Catmull-Rom curves they replace:
+ * BICYCLES_LINEAR_CURVE_PIXELS, 0.5 by default; 0 turns the rung off. */
+float fur_linear_curve_pixels();
 
 CCL_NAMESPACE_END
