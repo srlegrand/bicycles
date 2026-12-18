@@ -15,7 +15,7 @@ Open: Embree's own BVH memory cannot spill, so a BVH larger than the whole budge
 ### 2. Degradation ladder
 Rungs in order: chunked fur builds, spill, 2 motion keys, linear curves beyond a camera distance, strand LOD (off unless allowed).
 Each rung used is written to the render log and EXR metadata.
-Status: open.
+Status: slice 1 (the 2 motion keys rung, question 7) in progress 18/12/2026 06:24 UTC.
 
 ### 3. Embree buffer sharing and 64-bit offsets
 Lay out `curve_keys` with Embree's phantom CVs and share it with `rtcSetSharedGeometryBuffer`; widen key offsets past 2.1 billion keys.
