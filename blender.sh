@@ -14,7 +14,8 @@
 #   the Shadow Catcher pass).
 #   --fast-gi turns on Light Paths > Fast GI Approximation and warms the key sun (Temperature, Exposure).
 #   --clay renders the stoat and its fur in a grey clay material (View Layer > Override > Material Override).
-#   --instance renders a second stoat beside the first, a collection instance of its meshes and Fur object.
+#   --instance renders a second stoat beside the first, a collection instance of its meshes and Fur object, which
+#              shares the first stoat's meshes and fur (made once, placed twice).
 #   ./blender.sh --test [OUT_DIR]     runs the Blender addon tests (blender/tests/run_tests.sh)
 # --render renders without the UI and quits; the other options go to blender/alab_scene.py.
 # ALab data: ALAB_DIR, default ~/Software/alab, filled by tools/bicycles/alab_prepare.sh.
