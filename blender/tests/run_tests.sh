@@ -79,6 +79,14 @@ run passes_cancel
 run passes_unsupported
 run passes_bad
 run passes_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run crypto_cycles
+run crypto_levels
+run crypto_fur
+run crypto_fur_tiles
+run crypto_fur_border
+run crypto_cancel
+run crypto_bad
+run crypto_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"

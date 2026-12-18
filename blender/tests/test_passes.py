@@ -58,6 +58,9 @@ def read_exr(path):
                 chans[parts[-1]] = i
             if name is not None:
                 want = order.get(name, "".join(sorted(chans)))
+                if name.startswith("Crypto"):
+                    # Cryptomatte: ID and weight pairs, in RGBA order.
+                    want = "rgba" if "r" in chans else "RGBA"
                 idx = [chans[c] for c in want if c in chans]
                 out[name] = px[:, :, idx][::-1]  # Rows bottom to top, as Blender.
         sub += 1
@@ -342,12 +345,12 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         # are left out and a warning names them.
         scene = setup(samples=8)
         vl = scene.view_layers[0]
-        vl.use_pass_cryptomatte_object = True
         vl.use_pass_shadow = True
         vl.use_pass_z = True
+        vl.aovs.add()
         res, ours, _ = exr_render(scene, exr, render)
         ok = not res["error"] and ours is not None and "Depth" in ours and \
-            has_warning(res, "Shadow, Cryptomatte Object passes")
+            has_warning(res, "Shadow, Shader AOVs passes")
         return ok, "renders, warns: %s" % [l for l in res.get("log", []) if "passes" in l], res
 
     if case == "passes_bad":

@@ -143,6 +143,10 @@ def main():
         import test_passes
         ok, note, res = test_passes.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
                                         has_warning)
+    elif case.startswith("crypto_"):
+        import test_cryptomatte
+        ok, note, res = test_cryptomatte.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
+                                             has_warning)
     elif case.startswith("shading_"):
         import test_shading
         ok, note, res = test_shading.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
