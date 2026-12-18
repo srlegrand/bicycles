@@ -43,6 +43,41 @@ def instance_key(inst):
     return (inst.object.original.name, (), 0)
 
 
+def instance_group(inst):
+    """Which instance of its instancer an object instance belongs to: None for
+    an object that is not an instance, else the instancer and the path of
+    nested instances that made it. A Fur object and its skin instanced
+    together (a character linked as a collection instance) share it."""
+    if not inst.is_instance or inst.parent is None:
+        return None
+    return (inst.parent.original.name, tuple(inst.persistent_id)[1:])
+
+
+def fur_instances(depsgraph, view_layer):
+    """Fur objects of the render (Empties with Bicycles fur on), each as the
+    depsgraph gives it: a Fur object in the scene once, a Fur object in an
+    instanced collection once per instance. Objects left out of the render
+    (Disable in Renders, an excluded collection) are not there, as in
+    Blender's Cycles. The view layer's Filter > Curves off leaves them all
+    out, as Blender's Cycles leaves hair out."""
+    furs = []
+    if not view_layer.use_strand:
+        return furs
+    for inst in depsgraph.object_instances:
+        ob = inst.object
+        if ob.type != 'EMPTY':
+            continue
+        fur = getattr(ob.original, "bicycles_fur", None)
+        if fur is None or not fur.enabled:
+            continue
+        group = instance_group(inst)
+        parent = inst.parent if group is not None else ob
+        furs.append({"object": ob.original, "group": group,
+                     "instancer": inst.parent.original.name if group is not None else "",
+                     "masks": masks(ob, parent, view_layer)})
+    return furs
+
+
 def mesh_positions(mesh):
     n = len(mesh.vertices)
     co = np.empty(n * 3, dtype=np.float32)
@@ -508,13 +543,15 @@ def scene_description(engine, depsgraph, module):
         desc["ao_distance"] = float(world.light_settings.distance)
         desc["ao_factor"] = float(world.light_settings.ao_factor)
 
+    # Meshes by object name and instance group (instance_group()).
     mesh_index = {}
     warnings = []
+    furs = fur_instances(depsgraph, view_layer)
     # Skins of Fur objects stay in the scene when no ray sees them, so their
-    # fur can still bind to them.
-    skins = {ob.bicycles_fur.skin.name for ob in scene.objects
-             if getattr(ob, "bicycles_fur", None) is not None and ob.bicycles_fur.enabled
-             and ob.bicycles_fur.skin is not None}
+    # fur can still bind to them; an instanced Fur object's skin is the skin
+    # instanced with it.
+    skins = {(f["object"].bicycles_fur.skin.name, f["group"]) for f in furs
+             if f["object"].bicycles_fur.skin is not None}
     materials_cache = {}
     desc["world"] = world_with_graph(world, warnings)
     # View Layer > Override > Material Override: every material slot of every
@@ -541,7 +578,8 @@ def scene_description(engine, depsgraph, module):
             # in Blender's Cycles. A Fur object's skin stays for its fur to
             # bind to.
             object_masks["visibility"] = [False] * 6
-        if not any(object_masks["visibility"]) and (inst.is_instance or ob.original.name not in skins):
+        group = instance_group(inst)
+        if not any(object_masks["visibility"]) and (ob.original.name, group) not in skins:
             # As Blender's Cycles: an object no ray sees is left out.
             continue
         materials = [material_with_graph(material_override or slot.material, warnings, materials_cache)
@@ -573,28 +611,35 @@ def scene_description(engine, depsgraph, module):
                 motion.append(p)
             if motion and any(not np.array_equal(m, verts) for m in motion):
                 entry["motion_verts"] = motion
-        if not inst.is_instance:
-            mesh_index[ob.original.name] = len(desc["meshes"])
+        mesh_index[(ob.original.name, group)] = len(desc["meshes"])
         desc["meshes"].append(entry)
 
-    # Fur objects: Empties with Bicycles fur on. The view layer's Filter >
-    # Curves off leaves them out, as Blender's Cycles leaves hair out.
-    for ob in (scene.objects if view_layer.use_strand else ()):
-        fur = getattr(ob, "bicycles_fur", None)
-        if fur is None or not fur.enabled or ob.type != 'EMPTY':
-            continue
-        if ob.hide_render:
-            continue
-        path = bpy.path.abspath(fur.filepath) if fur.filepath else ""
-        d = {"name": ob.name, "filepath": path, "strand_step": fur.strand_step, "radius_scale": fur.radius_scale,
+    # Fur objects: Empties with Bicycles fur on, instanced ones too. Each
+    # groom file is looked at once, and each skin's rest pose taken once, however
+    # many instances share them.
+    infos, rests = {}, {}
+    for f in furs:
+        ob, fur, group = f["object"], f["object"].bicycles_fur, f["group"]
+        path = bpy.path.abspath(fur.filepath, library=ob.library) if fur.filepath else ""
+        name = ob.name
+        where = name if group is None else "%s (instanced by %s)" % (name, f["instancer"])
+        skin = -1
+        if fur.skin is not None:
+            skin = mesh_index.get((fur.skin.name, group), -1)
+            if skin < 0 and group is not None:
+                warnings.append("Fur object %s: its skin %s is not instanced with it: renders without fur"
+                                % (where, fur.skin.name))
+        # Named after the Fur object, instances too: Cryptomatte Object lists
+        # an instanced fur once, as Blender's Cycles lists instanced objects.
+        d = {"name": name, "filepath": path, "strand_step": fur.strand_step, "radius_scale": fur.radius_scale,
              "chunk": fur.chunk, "color": tuple(fur.color), "roughness": fur.roughness,
-             "skin": mesh_index.get(fur.skin.name, -1) if fur.skin else -1,
-             "pass_index": int(ob.pass_index),
+             "skin": skin, "pass_index": int(ob.pass_index),
              # The Fur object's light group; empty takes the skin's.
              "lightgroup": ob.lightgroup or ""}
-        # The Fur object's own Visibility settings, as a Curves object's, and
-        # its AO Distance and shadow caustics (Object > Shading).
-        d.update(masks(ob, ob, view_layer))
+        # The Fur object's own Visibility settings, as a Curves object's (and
+        # its instancer's), and its AO Distance and shadow caustics (Object >
+        # Shading).
+        d.update(f["masks"])
         own = getattr(ob, "bicycles", None)
         if own is not None:
             d.update({"ao_distance": float(own.ao_distance), "is_caustics_caster": bool(own.is_caustics_caster),
@@ -608,23 +653,39 @@ def scene_description(engine, depsgraph, module):
                 d["graph"] = g
                 d["material_settings"] = material_settings(fur_material)
         if not path:
-            raise SyncError("Fur object %s has no groom file" % ob.name)
+            raise SyncError("Fur object %s has no groom file" % where)
         if not os.path.isfile(path):
-            raise SyncError("Fur object %s: groom file %s does not exist" % (ob.name, path))
+            raise SyncError("Fur object %s: groom file %s does not exist" % (where, path))
         if d["skin"] >= 0 and path.lower().endswith(".balb"):
-            try:
-                info = module.groom_info(path)
-            except ValueError as e:
-                raise SyncError("Fur object %s: %s" % (ob.name, e))
-            if info["bind_frame"] != frame:
-                # Rest pose: the skin at the groom's bind frame, in its own space.
-                set_time(engine, float(info["bind_frame"]))
-                rest = evaluated_positions(fur.skin.evaluated_get(depsgraph))
-                set_time(engine, times[centre])
-                if rest is None:
-                    raise SyncError("Fur object %s: the skin has no mesh at frame %d" % (ob.name, info["bind_frame"]))
-                d["skin_rest"] = rest
+            if path not in infos:
+                try:
+                    infos[path] = module.groom_info(path)
+                except ValueError as e:
+                    raise SyncError("Fur object %s: %s" % (where, e))
+            bind_frame = infos[path]["bind_frame"]
+            if bind_frame != frame:
+                # Rest pose: the skin at the groom's bind frame, in its own
+                # space. Instances of a skin share it, and the array itself,
+                # so the module binds the groom once for all of them.
+                key = (fur.skin.name, bind_frame)
+                if key not in rests:
+                    set_time(engine, float(bind_frame))
+                    rests[key] = evaluated_positions(fur.skin.evaluated_get(depsgraph))
+                    set_time(engine, times[centre])
+                if rests[key] is None:
+                    raise SyncError("Fur object %s: the skin has no mesh at frame %d" % (where, bind_frame))
+                d["skin_rest"] = rests[key]
+            d["groom_key"] = (path, fur.skin.name, int(fur.strand_step))
         desc["furs"].append(d)
+    # Furs that bind one groom file to one skin share the bound groom: the
+    # module reads and binds it once.
+    keys = {}
+    for d in desc["furs"]:
+        if "groom_key" in d:
+            keys.setdefault(d["groom_key"], []).append(d)
+    for i, group in enumerate(keys.values()):
+        for d in group:
+            d["groom_key"], d["groom_shares"] = i, len(group)
 
     engine.frame_set(frame, 0.0)
     return desc, warnings

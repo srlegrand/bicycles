@@ -200,9 +200,17 @@ def metadata(view_layer_name, res, module_version, fur_names=()):
     if not degradation:
         degradation = "spill" if res.get("spilled_peak", 0) > 0 else "none"
     fields[prefix + "degradation"] = degradation
+    # A Fur object instanced several times counts the strands of all its
+    # instances under its name.
+    totals = {}
     for i, f in enumerate(res.get("fur", [])):
         name = fur_names[i] if i < len(fur_names) else "fur%d" % i
-        fields[prefix + "fur.%s.strands" % name] = str(f.get("rendered", 0))
-        fields[prefix + "fur.%s.dropped" % name] = str(f.get("dropped", 0))
-        fields[prefix + "fur.%s.linear" % name] = str(f.get("linear", 0))
+        t = totals.setdefault(name, [0, 0, 0])
+        t[0] += int(f.get("rendered", 0))
+        t[1] += int(f.get("dropped", 0))
+        t[2] += int(f.get("linear", 0))
+    for name, (rendered, dropped, linear) in totals.items():
+        fields[prefix + "fur.%s.strands" % name] = str(rendered)
+        fields[prefix + "fur.%s.dropped" % name] = str(dropped)
+        fields[prefix + "fur.%s.linear" % name] = str(linear)
     return fields
