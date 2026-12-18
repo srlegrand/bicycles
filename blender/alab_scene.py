@@ -58,6 +58,9 @@ def main():
     ap.add_argument("--crop", action="store_true", help="with --border: the image is the border alone")
     ap.add_argument("--tile-size", type=int, default=0,
                     help="render in tiles of this many pixels (8 and up), as Cycles' tiling; 0 keeps the default")
+    ap.add_argument("--fur-shader", choices=("principled", "hair"), default="principled",
+                    help="fur material: the groom's strand colour into a Principled BSDF (as the Gaffer script "
+                         "and bicycles_alabtest), or into a Principled Hair BSDF (Chiang, direct colouring)")
     ap.add_argument("--render", help="render to this file and quit")
     a = ap.parse_args(argv)
 
@@ -181,6 +184,28 @@ def setup(a):
     fur.bicycles_fur.skin = skin
     fur.bicycles_fur.strand_step = a.strand_step
     fur.location = skin.matrix_world.translation
+    # The fur's material, a node tree reading the groom's per-strand colour.
+    fur_mat = bpy.data.materials.new("stoat_fur")
+    if fur_mat.node_tree is None:
+        fur_mat.use_nodes = True
+    nt = fur_mat.node_tree
+    strand = nt.nodes.new("ShaderNodeAttribute")
+    strand.attribute_name = "strand_color"
+    strand.location = (-500, 300)
+    if a.fur_shader == "hair":
+        hair = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+        hair.model = 'CHIANG'
+        hair.parametrization = 'COLOR'
+        hair.inputs["Roughness"].default_value = 0.4
+        hair.inputs["Radial Roughness"].default_value = 0.6
+        hair.location = (-250, 300)
+        nt.links.new(strand.outputs["Color"], hair.inputs["Color"])
+        nt.links.new(hair.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
+    else:
+        bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+        bsdf.inputs["Roughness"].default_value = 1.0
+        nt.links.new(strand.outputs["Color"], bsdf.inputs["Base Color"])
+    fur.bicycles_fur.material = fur_mat
 
     r = scene.render
     r.engine = 'BICYCLES'
