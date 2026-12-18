@@ -95,6 +95,8 @@ def main():
     ap.add_argument("--samples", type=int, default=32)
     ap.add_argument("--shutter", type=float, default=0.5, help="shutter length in frames, centred on the frame")
     ap.add_argument("--no-fur", action="store_true", help="leave the fur out (for comparisons)")
+    ap.add_argument("--shading-system", choices=["OSL", "SVM"],
+                    help="Cycles shading system; left unset, Gaffer's default (OSL) applies")
     ap.add_argument("--skin-polygons", action="store_true",
                     help="render the skin as its polygon cage instead of subdivided")
     ap.add_argument("--zoom", type=float, default=2.0,
@@ -278,6 +280,9 @@ def main():
     # The sky shows behind the stoat.
     co["cycles:background:transparent"]["enabled"].setValue(True)
     co["cycles:background:transparent"]["value"].setValue(False)
+    if a.shading_system:
+        co["cycles:shadingsystem"]["enabled"].setValue(True)
+        co["cycles:shadingsystem"]["value"].setValue(a.shading_system)
 
     s["Outputs"] = GafferScene.Outputs()
     s["Outputs"]["in"].setInput(s["CyclesOptions"]["out"])
