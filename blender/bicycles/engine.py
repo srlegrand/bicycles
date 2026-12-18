@@ -64,6 +64,8 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
     bl_label = "Bicycles"
     bl_use_preview = False
     bl_use_eevee_viewport = True
+    # Materials and worlds are Blender's own shader node trees.
+    bl_use_shading_nodes_custom = False
 
     def _fail(self, message):
         LAST["error"] = message

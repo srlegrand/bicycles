@@ -56,6 +56,10 @@ class BicyclesFurSettings(bpy.types.PropertyGroup):
     color: FloatVectorProperty(name="Colour", subtype='COLOR', size=3, default=(1.0, 1.0, 1.0), min=0.0,
                                description="Fur colour, times the groom's strand colours when it has them")
     roughness: FloatProperty(name="Roughness", default=1.0, min=0.0, max=1.0)
+    material: PointerProperty(name="Material", type=bpy.types.Material,
+                              description="Material of the fur, from its node tree (Principled Hair BSDF, "
+                                          "Attribute strand_color, Hair Info and so on). Without one the fur "
+                                          "takes Colour and Roughness")
 
 
 classes = [BicyclesSceneSettings, BicyclesFurSettings]

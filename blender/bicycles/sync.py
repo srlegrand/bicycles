@@ -12,6 +12,8 @@ import os
 import bpy
 import numpy as np
 
+from . import shading
+
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}
 
 
@@ -49,8 +51,9 @@ def mesh_positions(mesh):
 
 
 def mesh_data(obj_eval):
-    """Positions, triangles, triangle materials and smooth flags of an evaluated
-    object, or None when it has no surface."""
+    """Positions, triangles, triangle materials, smooth flags and the shading
+    attributes (UV maps, generated coordinates, colour attributes) of an
+    evaluated object, or None when it has no surface."""
     try:
         mesh = obj_eval.to_mesh()
     except RuntimeError:
@@ -74,9 +77,47 @@ def mesh_data(obj_eval):
             smooth[:] = flags
         except (AttributeError, TypeError, RuntimeError):
             smooth[:] = 1
-        return verts, tris, mat, smooth
+        return verts, tris, mat, smooth, shading_attributes(mesh, tris)
     finally:
         obj_eval.to_mesh_clear()
+
+
+def shading_attributes(mesh, tris):
+    """What shader nodes read from a mesh, per triangle corner (UV maps,
+    colour attributes) or per vertex (generated coordinates). Cycles computes
+    UV tangents itself."""
+    nt = len(tris) // 3
+    loops = np.empty(nt * 3, dtype=np.int32)
+    mesh.loop_triangles.foreach_get("loops", loops)
+    nl = len(mesh.loops)
+    attrs = {"uv_maps": [], "colors": []}
+    for layer in mesh.uv_layers:
+        uv = np.empty(nl * 2, dtype=np.float32)
+        layer.uv.foreach_get("vector", uv)
+        attrs["uv_maps"].append({"name": layer.name, "active_render": bool(layer.active_render),
+                                 "uv": np.ascontiguousarray(uv.reshape(-1, 2)[loops].reshape(-1))})
+    # Generated coordinates, as Blender's Cycles: the undeformed position in
+    # the texture space, 0 to 1 over it.
+    orco = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("undeformed_co", orco)
+    loc = np.array(mesh.texspace_location, dtype=np.float32)
+    size = np.array(mesh.texspace_size, dtype=np.float32)
+    size = np.where(size != 0.0, 0.5 / np.where(size != 0.0, size, 1.0), 0.0).astype(np.float32)
+    attrs["generated"] = np.ascontiguousarray(((orco.reshape(-1, 3) - loc) * size + 0.5).reshape(-1),
+                                              dtype=np.float32)
+    active_color = mesh.color_attributes.active_color_name if hasattr(mesh.color_attributes,
+                                                                     "active_color_name") else ""
+    for ca in mesh.color_attributes:
+        if ca.domain not in {'POINT', 'CORNER'}:
+            continue
+        n = len(ca.data)
+        col = np.empty(n * 4, dtype=np.float32)
+        ca.data.foreach_get("color", col)
+        col = col.reshape(-1, 4)
+        col = col[tris] if ca.domain == 'POINT' else col[loops]
+        attrs["colors"].append({"name": ca.name, "active": ca.name == active_color,
+                                "color": np.ascontiguousarray(col.reshape(-1), dtype=np.float32)})
+    return attrs
 
 
 def evaluated_positions(obj_eval):
@@ -115,6 +156,19 @@ def material_description(mat):
     return {"name": mat.name, "color": color, "roughness": roughness, "metallic": metallic}
 
 
+def material_with_graph(mat, warnings, cache):
+    """The flat description of a material plus its node graph, read once per
+    material."""
+    key = mat.name if mat is not None else None
+    if key not in cache:
+        d = material_description(mat)
+        g = shading.material_graph(mat, warnings) if mat is not None else None
+        if g is not None:
+            d["graph"] = g
+        cache[key] = d
+    return cache[key]
+
+
 def world_description(scene):
     world = scene.world
     if world is None:
@@ -132,6 +186,14 @@ def world_description(scene):
                     strength = float(s.default_value)
                 break
     return {"color": color, "strength": strength}
+
+
+def world_with_graph(scene, warnings):
+    d = world_description(scene)
+    g = shading.world_graph(scene.world, warnings) if scene.world is not None else None
+    if g is not None:
+        d["graph"] = g
+    return d
 
 
 def camera_viewplane(cam, width, height):
@@ -249,7 +311,7 @@ def scene_description(engine, depsgraph, module):
             "clip_start": float(camera_obj.data.clip_start),
             "clip_end": float(camera_obj.data.clip_end),
         },
-        "world": world_description(scene),
+        "world": None,
         "lights": [],
         "meshes": [],
         "furs": [],
@@ -257,6 +319,8 @@ def scene_description(engine, depsgraph, module):
 
     mesh_index = {}
     warnings = []
+    materials_cache = {}
+    desc["world"] = world_with_graph(scene, warnings)
     for inst in depsgraph.object_instances:
         ob = inst.object
         key = instance_key(inst)
@@ -269,15 +333,15 @@ def scene_description(engine, depsgraph, module):
             continue
         if ob.type not in MESH_TYPES:
             continue
+        materials = [material_with_graph(slot.material, warnings, materials_cache) for slot in ob.material_slots] \
+            or [material_with_graph(None, warnings, materials_cache)]
         data = mesh_data(ob)
         if data is None:
             continue
-        verts, tris, mat, smooth = data
-        materials = [material_description(slot.material) for slot in ob.material_slots] or \
-            [material_description(None)]
+        verts, tris, mat, smooth, attrs = data
         entry = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
                  "verts": verts, "tris": tris, "tri_material": mat, "tri_smooth": smooth,
-                 "matrices": matrices, "materials": materials}
+                 "matrices": matrices, "materials": materials, "attributes": attrs}
         if steps > 1:
             motion = []
             for i in range(steps):
@@ -306,6 +370,10 @@ def scene_description(engine, depsgraph, module):
         d = {"name": ob.name, "filepath": path, "strand_step": fur.strand_step, "radius_scale": fur.radius_scale,
              "chunk": fur.chunk, "color": tuple(fur.color), "roughness": fur.roughness,
              "skin": mesh_index.get(fur.skin.name, -1) if fur.skin else -1}
+        if fur.material is not None:
+            g = shading.material_graph(fur.material, warnings)
+            if g is not None:
+                d["graph"] = g
         if not path:
             raise SyncError("Fur object %s has no groom file" % ob.name)
         if not os.path.isfile(path):

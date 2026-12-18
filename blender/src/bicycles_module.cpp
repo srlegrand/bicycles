@@ -18,6 +18,7 @@
 #include <Python.h>
 
 #include <atomic>
+#include <map>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -408,6 +409,527 @@ Shader *make_surface(Scene *scene,
   return shader;
 }
 
+/* Shader graphs from Blender node trees (see blender/bicycles/shading.py for
+ * the dict). Socket identifiers are matched to Cycles socket names as
+ * Blender's own Cycles matches them. Anything that does not fit (unknown node
+ * type, socket or value) is left out with a warning, so a material never stops
+ * a render. */
+
+string normalize_enum(const string &s)
+{
+  string r = string_to_lower(s);
+  for (char &c : r) {
+    if (c == ' ' || c == '-') {
+      c = '_';
+    }
+  }
+  return r;
+}
+
+/* Blender enum identifiers whose Cycles names differ by more than case. */
+const char *enum_alias(const string &blender)
+{
+  static const std::pair<const char *, const char *> aliases[] = {
+      {"repeat", "periodic"},
+      {"extend", "clamp"},
+      {"clip", "black"},
+      {"smooth_min", "smoothmin"},
+      {"smooth_max", "smoothmax"},
+      {"inverse_sqrt", "inversesqrt"},
+      {"sin", "sine"},
+      {"axis_angle", "axis"},
+      {"absorption", "absorption_coefficient"},
+      {"melanin", "melanin_concentration"},
+      {"color", "direct_coloring"},
+      {"fract", "fraction"},
+      {"straight", "unassociated"},
+      {"premul", "associated"},
+      {"none", "ignore"},
+  };
+  for (const auto &a : aliases) {
+    if (blender == a.first) {
+      return a.second;
+    }
+  }
+  return nullptr;
+}
+
+bool py_floats(PyObject *v, float *r, const int max_n, int &n)
+{
+  n = 0;
+  if (PyFloat_Check(v) || PyLong_Check(v)) {
+    r[0] = float(PyFloat_AsDouble(v));
+    n = 1;
+    return !PyErr_Occurred();
+  }
+  PyObject *seq = PySequence_Fast(v, "");
+  if (seq == nullptr) {
+    PyErr_Clear();
+    return false;
+  }
+  const Py_ssize_t len = PySequence_Fast_GET_SIZE(seq);
+  for (Py_ssize_t i = 0; i < len && i < max_n; i++) {
+    r[i] = float(PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq, i)));
+    n++;
+  }
+  Py_DECREF(seq);
+  if (PyErr_Occurred()) {
+    PyErr_Clear();
+    return false;
+  }
+  for (int i = 0; i < n; i++) {
+    if (!std::isfinite(r[i])) {
+      return false;
+    }
+  }
+  return n > 0;
+}
+
+/* Sets one socket (input value or parameter) of a node from a Python value.
+ * Returns an empty string, or what was wrong. */
+string set_socket(Node *node, const SocketType &st, PyObject *v)
+{
+  float f[4];
+  int n = 0;
+  switch (st.type) {
+    case SocketType::FLOAT:
+      if (!py_floats(v, f, 1, n)) {
+        return "needs a number";
+      }
+      node->set(st, f[0]);
+      return "";
+    case SocketType::INT:
+    case SocketType::UINT:
+      if (!py_floats(v, f, 1, n) || std::fabs(f[0]) > 2.0e9f) {
+        return "needs a whole number";
+      }
+      if (st.type == SocketType::UINT) {
+        if (f[0] < 0.0f) {
+          return "needs a whole number from 0";
+        }
+        node->set(st, uint(std::lround(f[0])));
+      }
+      else {
+        node->set(st, int(std::lround(f[0])));
+      }
+      return "";
+    case SocketType::BOOLEAN: {
+      const int b = PyObject_IsTrue(v);
+      if (b < 0) {
+        PyErr_Clear();
+        return "needs true or false";
+      }
+      node->set(st, b != 0);
+      return "";
+    }
+    case SocketType::COLOR:
+    case SocketType::VECTOR:
+    case SocketType::POINT:
+    case SocketType::NORMAL:
+      if (!py_floats(v, f, 4, n) || n == 2) {
+        return "needs 3 numbers";
+      }
+      node->set(st, n == 1 ? make_float3(f[0]) : make_float3(f[0], f[1], f[2]));
+      return "";
+    case SocketType::POINT2:
+      if (!py_floats(v, f, 2, n) || n != 2) {
+        return "needs 2 numbers";
+      }
+      node->set(st, make_float2(f[0], f[1]));
+      return "";
+    case SocketType::STRING: {
+      const char *s = PyUnicode_Check(v) ? PyUnicode_AsUTF8(v) : nullptr;
+      if (s == nullptr) {
+        PyErr_Clear();
+        return "needs a string";
+      }
+      node->set(st, ustring(s));
+      return "";
+    }
+    case SocketType::ENUM: {
+      const char *s = PyUnicode_Check(v) ? PyUnicode_AsUTF8(v) : nullptr;
+      if (s == nullptr) {
+        PyErr_Clear();
+        return "needs a string";
+      }
+      const string want = normalize_enum(s);
+      const char *alias = enum_alias(want);
+      for (int pass = 0; pass < 2; pass++) {
+        const string w = pass == 0 ? want : (alias ? alias : "");
+        if (w.empty()) {
+          continue;
+        }
+        for (const auto &e : *st.enum_values) {
+          if (normalize_enum(e.first.string()) == w) {
+            node->set(st, e.first);
+            return "";
+          }
+        }
+      }
+      return string("has no value ") + s;
+    }
+    case SocketType::FLOAT_ARRAY: {
+      vector<float> b;
+      try {
+        copy_buffer(v, st.name.c_str(), b);
+      }
+      catch (const InputError &e) {
+        return e.message;
+      }
+      array<float> a;
+      a.resize(b.size());
+      std::copy(b.begin(), b.end(), a.data());
+      node->set(st, a);
+      return "";
+    }
+    case SocketType::INT_ARRAY: {
+      vector<int> b;
+      try {
+        copy_buffer(v, st.name.c_str(), b);
+      }
+      catch (const InputError &e) {
+        return e.message;
+      }
+      array<int> a;
+      a.resize(b.size());
+      std::copy(b.begin(), b.end(), a.data());
+      node->set(st, a);
+      return "";
+    }
+    case SocketType::COLOR_ARRAY:
+    case SocketType::VECTOR_ARRAY:
+    case SocketType::POINT_ARRAY:
+    case SocketType::NORMAL_ARRAY: {
+      vector<float> b;
+      try {
+        copy_buffer(v, st.name.c_str(), b);
+      }
+      catch (const InputError &e) {
+        return e.message;
+      }
+      if (b.size() % 3 != 0) {
+        return "needs 3 numbers per item";
+      }
+      array<packed_float3> a;
+      a.resize(b.size() / 3);
+      for (size_t i = 0; i < a.size(); i++) {
+        a[i] = make_float3(b[i * 3], b[i * 3 + 1], b[i * 3 + 2]);
+      }
+      node->set(st, a);
+      return "";
+    }
+    default:
+      return "has a type Bicycles does not set";
+  }
+}
+
+/* An input socket of a Cycles node for a Blender socket identifier, as
+ * Blender's Cycles finds it. */
+ShaderInput *find_input(ShaderNode *node, const string &identifier, const string &ui_name)
+{
+  if (ShaderInput *in = node->input(identifier.c_str())) {
+    return in;
+  }
+  string name = identifier;
+  if (string_startswith(name, "Shader")) {
+    string_replace(name, "Shader", "Closure");
+  }
+  for (const char *suffix : {"_Float", "_Vector", "_Color", "_Rotation"}) {
+    if (string_endswith(name, suffix)) {
+      name = name.substr(0, name.size() - strlen(suffix));
+    }
+  }
+  if (ShaderInput *in = node->input(name.c_str())) {
+    return in;
+  }
+  if (string_endswith(name, "_001")) {
+    name = name.substr(0, name.size() - 4) + "2";
+  }
+  else if (string_endswith(name, "_002")) {
+    name = name.substr(0, name.size() - 4) + "3";
+  }
+  else {
+    name += "1";
+  }
+  if (ShaderInput *in = node->input(name.c_str())) {
+    return in;
+  }
+  return node->input(ui_name.c_str());
+}
+
+ShaderOutput *find_output(ShaderNode *node, const string &identifier)
+{
+  if (ShaderOutput *out = node->output(identifier.c_str())) {
+    return out;
+  }
+  string name = identifier;
+  if (string_startswith(name, "Shader")) {
+    string_replace(name, "Shader", "Closure");
+  }
+  for (const char *suffix : {"_Float", "_Vector", "_Color", "_Rotation"}) {
+    if (string_endswith(name, suffix)) {
+      name = name.substr(0, name.size() - strlen(suffix));
+    }
+  }
+  return node->output(name.c_str());
+}
+
+/* "Color Attribute" -> "color_attribute": string sockets in Blender that are
+ * parameters in Cycles. */
+string snake_case(const string &s)
+{
+  string r = string_to_lower(s);
+  for (char &c : r) {
+    if (c == ' ') {
+      c = '_';
+    }
+  }
+  return r;
+}
+
+/* Fills `graph` from the Python dict. A malformed dict raises InputError;
+ * content Cycles cannot take only adds warnings. */
+void build_graph(PyObject *g, ShaderGraph *graph, vector<string> &warnings, string &displacement_method)
+{
+  const string owner = get_string(g, "name", "material");
+  displacement_method = get_string(g, "displacement_method", "BUMP");
+  PyObject *nodes = item(g, "nodes");
+  vector<ShaderNode *> created;
+  if (nodes != nullptr) {
+    if (!PyList_Check(nodes)) {
+      throw InputError{owner + ": 'nodes' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(nodes); i++) {
+      PyObject *nd = PyList_GetItem(nodes, i);
+      const string type = get_string(nd, "type", "");
+      const string name = get_string(nd, "name", type);
+      const NodeType *node_type = NodeType::find(ustring(type));
+      if (node_type == nullptr || node_type->type != NodeType::SHADER || node_type->create == nullptr ||
+          type == "output")
+      {
+        warnings.push_back(owner + ": node " + name + " has the unknown type " + type + ": left out");
+        created.push_back(nullptr);
+        continue;
+      }
+      ShaderNode *node = graph->create_node(node_type);
+      created.push_back(node);
+      if (PyObject *params = item(nd, "params")) {
+        if (!PyDict_Check(params)) {
+          throw InputError{owner + ": 'params' of node " + name + " must be a dict"};
+        }
+        PyObject *key, *value;
+        Py_ssize_t pos = 0;
+        while (PyDict_Next(params, &pos, &key, &value)) {
+          const char *k = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : nullptr;
+          if (k == nullptr) {
+            PyErr_Clear();
+            continue;
+          }
+          const SocketType *st = node_type->find_input(ustring(k));
+          if (st == nullptr) {
+            warnings.push_back(owner + ": node " + name + " (" + type + ") has no setting " + k);
+            continue;
+          }
+          const string err = set_socket(node, *st, value);
+          if (!err.empty()) {
+            warnings.push_back(owner + ": node " + name + " setting " + k + " " + err);
+          }
+        }
+      }
+      if (PyObject *inputs = item(nd, "inputs")) {
+        if (!PyList_Check(inputs)) {
+          throw InputError{owner + ": 'inputs' of node " + name + " must be a list"};
+        }
+        for (Py_ssize_t k = 0; k < PyList_Size(inputs); k++) {
+          PyObject *t = PyList_GetItem(inputs, k);
+          if (!PyTuple_Check(t) || PyTuple_Size(t) != 3 || !PyUnicode_Check(PyTuple_GetItem(t, 0)) ||
+              !PyUnicode_Check(PyTuple_GetItem(t, 1)))
+          {
+            throw InputError{owner + ": inputs of node " + name + " must be (identifier, name, value)"};
+          }
+          const string id = PyUnicode_AsUTF8(PyTuple_GetItem(t, 0));
+          const string ui = PyUnicode_AsUTF8(PyTuple_GetItem(t, 1));
+          PyObject *value = PyTuple_GetItem(t, 2);
+          const SocketType *st = nullptr;
+          if (ShaderInput *in = find_input(node, id, ui)) {
+            if (in->type() == SocketType::CLOSURE) {
+              continue;
+            }
+            st = &in->socket_type;
+          }
+          else {
+            st = node_type->find_input(ustring(snake_case(id)));
+          }
+          if (st == nullptr) {
+            warnings.push_back(owner + ": node " + name + " (" + type + ") has no input " + id);
+            continue;
+          }
+          const string err = set_socket(node, *st, value);
+          if (!err.empty()) {
+            warnings.push_back(owner + ": node " + name + " input " + id + " " + err);
+          }
+        }
+      }
+    }
+  }
+
+  auto connect = [&](ShaderOutput *from, ShaderInput *to, const string &what) {
+    if ((from->type() == SocketType::CLOSURE) != (to->type() == SocketType::CLOSURE)) {
+      warnings.push_back(owner + ": " + what + " links a shader to a value or a value to a shader: left out");
+      return;
+    }
+    if (to->link) {
+      warnings.push_back(owner + ": " + what + " is linked twice: the second link is left out");
+      return;
+    }
+    graph->connect(from, to);
+  };
+  auto node_at = [&](PyObject *v, const char *what) -> ShaderNode * {
+    const long i = PyLong_Check(v) ? PyLong_AsLong(v) : -1;
+    if (PyErr_Occurred()) {
+      PyErr_Clear();
+    }
+    if (i < 0 || size_t(i) >= created.size()) {
+      throw InputError{owner + ": a link " + what + " a node that does not exist"};
+    }
+    return created[size_t(i)];
+  };
+
+  if (PyObject *links = item(g, "links")) {
+    if (!PyList_Check(links)) {
+      throw InputError{owner + ": 'links' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(links); i++) {
+      PyObject *l = PyList_GetItem(links, i);
+      if (!PyTuple_Check(l) || PyTuple_Size(l) != 4 || !PyUnicode_Check(PyTuple_GetItem(l, 1)) ||
+          !PyUnicode_Check(PyTuple_GetItem(l, 3)))
+      {
+        throw InputError{owner + ": links must be (from node, output, to node, input)"};
+      }
+      ShaderNode *from = node_at(PyTuple_GetItem(l, 0), "from");
+      ShaderNode *to = node_at(PyTuple_GetItem(l, 2), "to");
+      if (from == nullptr || to == nullptr) {
+        continue; /* A left-out node: the input keeps its value. */
+      }
+      const string out_id = PyUnicode_AsUTF8(PyTuple_GetItem(l, 1));
+      const string in_id = PyUnicode_AsUTF8(PyTuple_GetItem(l, 3));
+      ShaderOutput *out = find_output(from, out_id);
+      ShaderInput *in = find_input(to, in_id, in_id);
+      if (out == nullptr || in == nullptr) {
+        warnings.push_back(owner + ": link from " + from->type->name.string() + " " + out_id + " to " +
+                           to->type->name.string() + " " + in_id + " has no matching Cycles socket");
+        continue;
+      }
+      connect(out, in, "the link to " + to->type->name.string() + " " + in_id);
+    }
+  }
+
+  if (PyObject *outputs = item(g, "outputs")) {
+    if (!PyList_Check(outputs)) {
+      throw InputError{owner + ": 'outputs' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(outputs); i++) {
+      PyObject *o = PyList_GetItem(outputs, i);
+      if (!PyTuple_Check(o) || PyTuple_Size(o) != 3 || !PyUnicode_Check(PyTuple_GetItem(o, 1)) ||
+          !PyUnicode_Check(PyTuple_GetItem(o, 2)))
+      {
+        throw InputError{owner + ": outputs must be (from node, output, Surface | Volume | Displacement)"};
+      }
+      ShaderNode *from = node_at(PyTuple_GetItem(o, 0), "from");
+      if (from == nullptr) {
+        continue;
+      }
+      const string out_id = PyUnicode_AsUTF8(PyTuple_GetItem(o, 1));
+      const string slot = PyUnicode_AsUTF8(PyTuple_GetItem(o, 2));
+      if (slot != "Surface" && slot != "Volume" && slot != "Displacement") {
+        throw InputError{owner + ": unknown output " + slot};
+      }
+      ShaderOutput *out = find_output(from, out_id);
+      if (out == nullptr) {
+        warnings.push_back(owner + ": " + from->type->name.string() + " has no output " + out_id);
+        continue;
+      }
+      connect(out, graph->output()->input(slot.c_str()), "the " + slot + " output");
+    }
+  }
+}
+
+Shader *make_graph_shader(Scene *scene, PyObject *g, const string &name, vector<string> &warnings)
+{
+  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+  string displacement;
+  build_graph(g, graph.get(), warnings, displacement);
+  Shader *shader = scene->create_node<Shader>();
+  shader->name = ustring(name);
+  shader->set_displacement_method(displacement == "TRUE" ? DISPLACE_TRUE :
+                                  displacement == "BOTH" ? DISPLACE_BOTH :
+                                                           DISPLACE_BUMP);
+  shader->set_graph(std::move(graph));
+  shader->tag_update(scene);
+  return shader;
+}
+
+
+/* UV maps, generated coordinates and colour attributes of a mesh, for its
+ * shaders. Per triangle corner, or per vertex for generated coordinates.
+ * Cycles computes the tangents of UV maps itself where shaders need them. */
+void add_shading_attributes(Mesh *mesh, PyObject *attrs, const string &name, const size_t nverts, const size_t ntris)
+{
+  const size_t ncorners = ntris * 3;
+  if (PyObject *maps = item(attrs, "uv_maps")) {
+    if (!PyList_Check(maps)) {
+      throw InputError{"mesh " + name + ": 'uv_maps' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(maps); i++) {
+      PyObject *m = PyList_GetItem(maps, i);
+      const string uv_name = get_string(m, "name", "UVMap");
+      const bool active = get_bool(m, "active_render", false);
+      vector<float> uv;
+      get_buffer(m, "uv", uv, 2);
+      if (uv.size() != ncorners * 2) {
+        throw InputError{"mesh " + name + ": UV map " + uv_name + " needs 2 values per triangle corner"};
+      }
+      Attribute *a = active ? mesh->attributes.add(ATTR_STD_UV, ustring(uv_name)) :
+                              mesh->attributes.add(ustring(uv_name), TypeFloat2, ATTR_ELEMENT_CORNER);
+      memcpy(a->data_for_write<float2>(), uv.data(), uv.size() * sizeof(float));
+    }
+  }
+  if (item(attrs, "generated")) {
+    vector<float> gen;
+    get_buffer(attrs, "generated", gen, 3);
+    if (gen.size() != nverts * 3) {
+      throw InputError{"mesh " + name + ": 'generated' needs 3 values per vertex"};
+    }
+    Attribute *a = mesh->attributes.add(ATTR_STD_GENERATED);
+    packed_float3 *gd = a->data_for_write<packed_float3>();
+    for (size_t v = 0; v < nverts; v++) {
+      gd[v] = make_float3(gen[v * 3], gen[v * 3 + 1], gen[v * 3 + 2]);
+    }
+  }
+  if (PyObject *colors = item(attrs, "colors")) {
+    if (!PyList_Check(colors)) {
+      throw InputError{"mesh " + name + ": 'colors' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(colors); i++) {
+      PyObject *c = PyList_GetItem(colors, i);
+      const string cname = get_string(c, "name", "Color");
+      vector<float> col;
+      get_buffer(c, "color", col, 4);
+      if (col.size() != ncorners * 4) {
+        throw InputError{"mesh " + name + ": colour attribute " + cname + " needs 4 values per triangle corner"};
+      }
+      Attribute *a = mesh->attributes.add(ustring(cname), TypeRGBA, ATTR_ELEMENT_CORNER);
+      if (get_bool(c, "active", false)) {
+        a->std = ATTR_STD_VERTEX_COLOR;
+      }
+      float4 *cd = a->data_for_write<float4>();
+      for (size_t k = 0; k < ncorners; k++) {
+        cd[k] = make_float4(col[k * 4], col[k * 4 + 1], col[k * 4 + 2], col[k * 4 + 3]);
+      }
+    }
+  }
+}
+
 struct FurResult {
   FurProcedural *node = nullptr;
   string name;
@@ -552,13 +1074,38 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   /* World. */
   {
     PyObject *world = item(desc, "world");
-    const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
-    const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
+    if (world == Py_None) {
+      world = nullptr;
+    }
     unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
-    BackgroundNode *bg = graph->create_node<BackgroundNode>();
-    bg->set_color(color);
-    bg->set_strength(strength);
-    graph->connect(bg->output("Background"), graph->output()->input("Surface"));
+    if (PyObject *g = world ? item(world, "graph") : nullptr; g != nullptr && g != Py_None) {
+      /* The world's node tree, importance sampled as Blender's Cycles does
+       * by default (Cycles turns the sampling off for a constant world). */
+      vector<string> warnings;
+      string displacement;
+      build_graph(g, graph.get(), warnings, displacement);
+      for (const string &w : warnings) {
+        LOG_WARNING << w;
+      }
+      BackgroundLight *light = scene->create_node<BackgroundLight>();
+      light->set_use_mis(true);
+      light->set_map_resolution(0);
+      /* The light emits through the world's shader. */
+      array<Node *> used_shaders;
+      used_shaders.push_back_slow(scene->default_background);
+      light->set_used_shaders(used_shaders);
+      Object *object = scene->create_node<Object>();
+      object->name = ustring("background_light");
+      object->set_geometry(light);
+    }
+    else {
+      const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
+      const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
+      BackgroundNode *bg = graph->create_node<BackgroundNode>();
+      bg->set_color(color);
+      bg->set_strength(strength);
+      graph->connect(bg->output("Background"), graph->output()->input("Surface"));
+    }
     scene->default_background->set_graph(std::move(graph));
     scene->default_background->tag_update(scene);
   }
@@ -627,6 +1174,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
 
   /* Meshes. */
   vector<Object *> mesh_objects;
+  std::map<string, Shader *> graph_shaders;
   if (PyObject *meshes = item(desc, "meshes")) {
     if (!PyList_Check(meshes)) {
       throw InputError{"'meshes' must be a list"};
@@ -687,6 +1235,20 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         }
         for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
           PyObject *mat = PyList_GetItem(mats, k);
+          if (PyObject *g = item(mat, "graph"); g != nullptr && g != Py_None) {
+            /* One shader per material, shared by every mesh using it. */
+            const string mat_name = get_string(mat, "name", name);
+            Shader *&shared = graph_shaders[mat_name];
+            if (shared == nullptr) {
+              vector<string> warnings;
+              shared = make_graph_shader(scene, g, mat_name, warnings);
+              for (const string &w : warnings) {
+                LOG_WARNING << w;
+              }
+            }
+            shaders.push_back_slow(shared);
+            continue;
+          }
           shaders.push_back_slow(make_surface(scene,
                                               get_string(mat, "name", name),
                                               get_float3(mat, "color", make_float3(0.8f)),
@@ -717,6 +1279,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       mesh->tag_smooth_modified();
       mesh->tag_shader_modified();
       mesh->tag_position_modified();
+      if (PyObject *attrs = item(d, "attributes"); attrs != nullptr && attrs != Py_None) {
+        add_shading_attributes(mesh, attrs, name, nverts, ntris);
+      }
       if (!motion_verts.empty()) {
         mesh->set_use_motion_blur(true);
         mesh->set_motion_steps(num_steps);
@@ -812,12 +1377,23 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         has_strand_color = !groom.strand_color.empty();
         fur->set_groom(std::move(groom));
       }
-      fur->set_shader(make_surface(scene,
-                                   name,
-                                   get_float3(d, "color", one_float3()),
-                                   get_float(d, "roughness", 1.0f),
-                                   0.0f,
-                                   has_strand_color));
+      if (PyObject *g = item(d, "graph"); g != nullptr && g != Py_None) {
+        /* The fur's material: its node tree reads the groom's strand_color
+         * through an Attribute node, as any curve attribute. */
+        vector<string> warnings;
+        fur->set_shader(make_graph_shader(scene, g, name, warnings));
+        for (const string &w : warnings) {
+          LOG_WARNING << w;
+        }
+      }
+      else {
+        fur->set_shader(make_surface(scene,
+                                     name,
+                                     get_float3(d, "color", one_float3()),
+                                     get_float(d, "roughness", 1.0f),
+                                     0.0f,
+                                     has_strand_color));
+      }
       FurResult r;
       r.node = fur;
       r.name = name;
@@ -1077,7 +1653,43 @@ PyObject *py_memory(PyObject * /*self*/, PyObject * /*args*/)
   return PyUnicode_DecodeUTF8(memory.data(), Py_ssize_t(memory.size()), "replace");
 }
 
+/* check_graph(graph) -> list of warnings: builds a shader graph from a node
+ * tree description without rendering, for tests and for the addon to check
+ * a material. */
+PyObject *py_check_graph(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *g = nullptr;
+  if (!PyArg_ParseTuple(args, "O!", &PyDict_Type, &g)) {
+    return nullptr;
+  }
+  vector<string> warnings;
+  try {
+    ShaderGraph graph;
+    string displacement;
+    build_graph(g, &graph, warnings, displacement);
+  }
+  catch (const InputError &e) {
+    PyErr_SetString(PyExc_ValueError, e.message.c_str());
+    return nullptr;
+  }
+  catch (const std::exception &e) {
+    PyErr_SetString(PyExc_RuntimeError, e.what());
+    return nullptr;
+  }
+  PyObject *r = PyList_New(0);
+  for (const string &w : warnings) {
+    PyObject *line = PyUnicode_DecodeUTF8(w.data(), Py_ssize_t(w.size()), "replace");
+    PyList_Append(r, line);
+    Py_DECREF(line);
+  }
+  return r;
+}
+
 PyMethodDef methods[] = {
+    {"check_graph",
+     py_check_graph,
+     METH_VARARGS,
+     "check_graph(graph) -> list of str: the warnings building this shader graph gives, without rendering"},
     {"render",
      py_render,
      METH_VARARGS,

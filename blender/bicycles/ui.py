@@ -87,8 +87,11 @@ class OBJECT_PT_bicycles_fur(BicyclesPanel, bpy.types.Panel):
         layout.prop(fur, "filepath")
         layout.prop(fur, "prim_path")
         layout.prop(fur, "skin")
-        layout.prop(fur, "color")
-        layout.prop(fur, "roughness")
+        layout.template_ID(fur, "material", new="material.new")
+        col = layout.column()
+        col.active = fur.material is None
+        col.prop(fur, "color")
+        col.prop(fur, "roughness")
         layout.prop(fur, "radius_scale")
         layout.prop(fur, "strand_step")
         layout.prop(fur, "chunk")
@@ -129,7 +132,13 @@ def register():
     for name in dir(bpy.types):
         panel = getattr(bpy.types, name)
         engines = getattr(panel, "COMPAT_ENGINES", None)
-        if isinstance(engines, set) and 'BLENDER_RENDER' in engines and ENGINE not in engines:
+        if not isinstance(engines, set) or ENGINE in engines:
+            continue
+        # Material and world panels (slots, surface, volume) as EEVEE shows
+        # them: Bicycles renders their node trees.
+        shading_panel = 'BLENDER_EEVEE' in engines and name.startswith(
+            ("EEVEE_MATERIAL_PT_", "EEVEE_WORLD_PT_", "MATERIAL_PT_", "WORLD_PT_")) and "settings" not in name
+        if 'BLENDER_RENDER' in engines or shading_panel:
             engines.add(ENGINE)
             _shared_panels.append(panel)
     bpy.types.VIEW3D_MT_add.append(menu_add)
