@@ -82,6 +82,9 @@ def main():
                     help="a ground under the stoat as a shadow catcher, the film transparent: the image holds the "
                          "stoat and the shadows its fur and skin cast on the ground (with an .exr, also the "
                          "Shadow Catcher pass)")
+    ap.add_argument("--fast-gi", action="store_true",
+                    help="Light Paths > Fast GI Approximation (Replace) after one bounce, World > AO Distance 30 "
+                         "cm; the key sun at 4500 K, its strength 0.75 at Exposure 2 (3 in all, as without the option)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
@@ -351,6 +354,18 @@ def setup(a):
         out_value.aov_name = "intercept"
         out_value.location = (0, -350)
         nt.links.new(info.outputs["Intercept"], out_value.inputs["Value"])
+
+    if a.fast_gi:
+        scene.bicycles.use_fast_gi = True
+        scene.bicycles.fast_gi_method = 'REPLACE'
+        scene.bicycles.ao_bounces_render = 1
+        scene.world.light_settings.ao_factor = 1.0
+        scene.world.light_settings.distance = 30.0
+        sun_data.use_temperature = True
+        sun_data.temperature = 4500.0
+        sun_data.color = (1.0, 1.0, 1.0)
+        sun_data.exposure = 2.0
+        sun_data.energy = 3.0 / 4.0
 
     if a.shadow_catcher and a.render and a.render.lower().endswith(".exr"):
         scene.view_layers[0].bicycles.use_pass_shadow_catcher = True
