@@ -425,7 +425,9 @@ void FurProcedural::build_chunks(Scene *scene)
     chunk.hair->name = ustring(string_printf("%s_fur_%zu", name.c_str(), c));
     chunk.object = scene->create_node<Object>();
     chunk.object->set_owner(this);
-    chunk.object->name = chunk.hair->name;
+    /* Every chunk carries the fur's own name, so Cryptomatte and anything else
+     * keyed on object names sees one fur object, not one per chunk. */
+    chunk.object->name = name;
     chunk.object->set_geometry(chunk.hair);
   }
 }
