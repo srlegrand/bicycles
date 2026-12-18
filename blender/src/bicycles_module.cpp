@@ -81,24 +81,89 @@ void log_function(const LogLevel level, const char *file_line, const char *func,
   }
 }
 
-/* Keeps the final render, float RGBA, rows bottom to top as Blender wants. */
+/* Keeps the final render, float RGBA, rows bottom to top as Blender wants, and
+ * the latest partial result for progressive display. Tile offsets are relative
+ * to the rendered region (the whole image, or the border), which is also how
+ * Blender places a result. */
 class CaptureOutputDriver : public OutputDriver {
  public:
   void write_render_tile(const Tile &tile) override
   {
-    if (!(tile.size == tile.full_size)) {
+    const size_t w = size_t(tile.size.x), h = size_t(tile.size.y);
+    if (w == 0 || h == 0 || tile.offset.x < 0 || tile.offset.y < 0 ||
+        tile.offset.x + tile.size.x > tile.full_size.x ||
+        tile.offset.y + tile.size.y > tile.full_size.y)
+    {
       return;
     }
-    width = tile.size.x;
-    height = tile.size.y;
-    pixels.resize(size_t(width) * size_t(height) * 4);
-    written = tile.get_pass_pixels("combined", 4, pixels.data());
+    if (width != tile.full_size.x || height != tile.full_size.y) {
+      width = tile.full_size.x;
+      height = tile.full_size.y;
+      pixels.assign(size_t(width) * size_t(height) * 4, 0.0f);
+      covered = 0;
+    }
+    if (tile.size == tile.full_size) {
+      if (tile.get_pass_pixels("combined", 4, pixels.data())) {
+        covered = w * h;
+      }
+    }
+    else {
+      vector<float> part(w * h * 4);
+      if (!tile.get_pass_pixels("combined", 4, part.data())) {
+        return;
+      }
+      for (size_t y = 0; y < h; y++) {
+        memcpy(&pixels[((size_t(tile.offset.y) + y) * size_t(width) + size_t(tile.offset.x)) * 4],
+               &part[y * w * 4],
+               w * 4 * sizeof(float));
+      }
+      covered += w * h;
+    }
+    written = covered >= size_t(width) * size_t(height);
+  }
+
+  bool update_render_tile(const Tile &tile) override
+  {
+    if (!progressive || tile.size.x <= 0 || tile.size.y <= 0) {
+      return false;
+    }
+    vector<float> part(size_t(tile.size.x) * size_t(tile.size.y) * 4);
+    if (!tile.get_pass_pixels("combined", 4, part.data())) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(update_mutex);
+    update_pixels.swap(part);
+    update_rect = make_int4(tile.offset.x, tile.offset.y, tile.size.x, tile.size.y);
+    update_seq++;
+    return true;
+  }
+
+  /* Takes the latest partial result if it is newer than `seq`. */
+  bool take_update(uint64_t &seq, int4 &rect, vector<float> &r_pixels)
+  {
+    std::lock_guard<std::mutex> lock(update_mutex);
+    if (update_seq == seq) {
+      return false;
+    }
+    seq = update_seq;
+    rect = update_rect;
+    r_pixels.swap(update_pixels);
+    update_pixels.clear();
+    return true;
   }
 
   vector<float> pixels;
   int width = 0;
   int height = 0;
+  size_t covered = 0;
   bool written = false;
+  bool progressive = false;
+
+ private:
+  std::mutex update_mutex;
+  vector<float> update_pixels;
+  int4 update_rect = make_int4(0, 0, 0, 0);
+  uint64_t update_seq = 0;
 };
 
 /* Input errors, raised to Python as ValueError. */
@@ -365,8 +430,9 @@ int time_to_attr_step(const int step, const int num_steps)
 }
 
 /* Builds the scene from `desc` (GIL held), then renders with the GIL released,
- * calling `callback` with the GIL held every 0.2 s. */
-void render(PyObject *desc, PyObject *callback, RenderOutput &out)
+ * calling `callback` with the GIL held every 0.2 s, and `update` with each new
+ * partial result. */
+void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &out)
 {
   const int width = int(get_int(desc, "width", 0, 1, 65536));
   const int height = int(get_int(desc, "height", 0, 1, 65536));
@@ -380,10 +446,43 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
   }
   const float shutter = get_float(desc, "shutter", 0.5f);
 
+  /* Tiles as Blender's Cycles: 0 renders the whole region at once, else tiles
+   * of this size are rendered one after the other and kept in a file in
+   * `temp_dir`, read back when the render ends. */
+  const int tile_size = int(get_int(desc, "tile_size", 0, 0, 65536));
+  const string temp_dir = get_string(desc, "temp_dir", "");
+  if (tile_size > 0 && tile_size < 8) {
+    throw InputError{"'tile_size' must be 0 (no tiles) or at least 8"};
+  }
+
+  /* The rendered region: the whole image, or the render border as x, y,
+   * width, height in pixels from the bottom left corner. */
+  int region[4] = {0, 0, width, height};
+  if (PyObject *b = item(desc, "border"); b != nullptr && b != Py_None) {
+    vector<int> border;
+    copy_buffer(b, "border", border);
+    if (border.size() != 4) {
+      throw InputError{"'border' must hold x, y, width, height"};
+    }
+    if (border[2] < 1 || border[3] < 1) {
+      throw InputError{"the render border is empty"};
+    }
+    if (border[0] < 0 || border[1] < 0 || border[0] > width - border[2] ||
+        border[1] > height - border[3])
+    {
+      throw InputError{"the render border is outside the image"};
+    }
+    std::copy(border.begin(), border.end(), region);
+  }
+
   SessionParams session_params;
   session_params.background = true;
+  session_params.headless = get_bool(desc, "headless", false);
   session_params.samples = samples;
   session_params.threads = threads;
+  session_params.use_auto_tile = tile_size > 0;
+  session_params.tile_size = tile_size > 0 ? tile_size : 2048;
+  session_params.temp_dir = temp_dir;
   vector<DeviceInfo> devices = Device::available_devices(DEVICE_MASK_CPU);
   if (devices.empty()) {
     out.error = "no CPU device";
@@ -396,12 +495,21 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
 
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
   CaptureOutputDriver *capture = new CaptureOutputDriver();
+  capture->progressive = update != nullptr && update != Py_None;
   session->set_output_driver(unique_ptr<OutputDriver>(capture));
+  /* Tiled renders end with every tile in one file, read back once the render
+   * has stopped, as Blender's Cycles does. */
+  vector<string> full_buffer_files;
+  session->full_buffer_written_cb = [&full_buffer_files](string_view filename) {
+    full_buffer_files.emplace_back(filename);
+  };
   Scene *scene = session->scene.get();
 
   scene->integrator->set_motion_blur(motion_blur);
   scene->integrator->set_seed(seed);
   scene->integrator->set_sample_clamp_indirect(get_float(desc, "clamp_indirect", 10.0f));
+  scene->integrator->set_use_adaptive_sampling(get_bool(desc, "use_adaptive_sampling", true));
+  scene->integrator->set_adaptive_threshold(max(get_float(desc, "adaptive_threshold", 0.01f), 0.0f));
 
   /* Camera. Blender cameras look down -Z, Cycles cameras down +Z. */
   {
@@ -722,10 +830,18 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
   pass->set_type(PASS_COMBINED);
 
   BufferParams buffer_params;
-  buffer_params.width = width;
-  buffer_params.height = height;
+  buffer_params.full_x = region[0];
+  buffer_params.full_y = region[1];
+  buffer_params.width = region[2];
+  buffer_params.height = region[3];
   buffer_params.full_width = width;
   buffer_params.full_height = height;
+  /* The window is the whole region (no overscan). Tiled renders keep it in
+   * their file and the read back image takes its size from it. */
+  buffer_params.window_x = 0;
+  buffer_params.window_y = 0;
+  buffer_params.window_width = region[2];
+  buffer_params.window_height = region[3];
 
   /* Render with the GIL released; poll progress and cancel with it held. */
   const double t0 = time_dt();
@@ -737,6 +853,13 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
       session->reset(session_params, buffer_params);
       session->start();
       session->wait();
+      for (const string &filename : full_buffer_files) {
+        if (session->progress.get_error_message().empty()) {
+          session->process_full_buffer_from_disk(filename);
+        }
+        path_remove(filename);
+      }
+      full_buffer_files.clear();
     }
     catch (const std::bad_alloc &) {
       thread_error = "out of memory";
@@ -746,12 +869,41 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
       thread_error = ex.what();
       session->progress.set_cancel(ex.what());
     }
+    for (const string &filename : full_buffer_files) {
+      path_remove(filename);
+    }
     done = true;
   });
-  bool callback_failed = false;
+  bool callback_failed = false, update_failed = false;
+  uint64_t update_seq = 0;
+  vector<float> update_pixels;
   while (!done) {
     time_sleep(0.2);
-    if (done || callback == nullptr || callback == Py_None || callback_failed) {
+    if (done) {
+      continue;
+    }
+    /* Progressive display: hand the latest partial result to `update`. */
+    int4 rect;
+    if (capture->progressive && !update_failed && !session->progress.get_cancel() &&
+        capture->take_update(update_seq, rect, update_pixels) &&
+        update_pixels.size() == size_t(rect.z) * size_t(rect.w) * 4)
+    {
+      PyEval_RestoreThread(ts);
+      PyObject *bytes = PyBytes_FromStringAndSize(
+          reinterpret_cast<const char *>(update_pixels.data()),
+          Py_ssize_t(update_pixels.size() * sizeof(float)));
+      PyObject *r = bytes ? PyObject_CallFunction(update, "iiiiO", rect.x, rect.y, rect.z, rect.w, bytes) :
+                            nullptr;
+      Py_XDECREF(bytes);
+      if (r == nullptr) {
+        /* A failing display update is reported once; the render goes on. */
+        PyErr_Print();
+        update_failed = true;
+      }
+      Py_XDECREF(r);
+      ts = PyEval_SaveThread();
+    }
+    if (callback == nullptr || callback == Py_None || callback_failed) {
       continue;
     }
     string status, substatus;
@@ -786,8 +938,9 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
   for (const FurResult &f : furs) {
     out.fur_counts.emplace_back(f.node->num_strands_rendered(), f.node->num_strands_dropped());
   }
-  /* Free the scene before taking the GIL back: it can be large. */
-  if (out.error.empty() && !out.cancelled && capture->written) {
+  /* A cancelled render keeps what it rendered, as in Blender's Cycles. Free the
+   * scene before taking the GIL back: it can be large. */
+  if (out.error.empty() && capture->written) {
     out.pixels = std::move(capture->pixels);
     out.width = capture->width;
     out.height = capture->height;
@@ -798,12 +951,14 @@ void render(PyObject *desc, PyObject *callback, RenderOutput &out)
 
 PyObject *py_render(PyObject * /*self*/, PyObject *args)
 {
-  PyObject *desc = nullptr, *callback = Py_None;
-  if (!PyArg_ParseTuple(args, "O!|O", &PyDict_Type, &desc, &callback)) {
+  PyObject *desc = nullptr, *callback = Py_None, *update = Py_None;
+  if (!PyArg_ParseTuple(args, "O!|OO", &PyDict_Type, &desc, &callback, &update)) {
     return nullptr;
   }
-  if (callback != Py_None && !PyCallable_Check(callback)) {
-    PyErr_SetString(PyExc_TypeError, "the callback must be callable or None");
+  if ((callback != Py_None && !PyCallable_Check(callback)) ||
+      (update != Py_None && !PyCallable_Check(update)))
+  {
+    PyErr_SetString(PyExc_TypeError, "the callbacks must be callable or None");
     return nullptr;
   }
   {
@@ -815,7 +970,7 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   bool input_error = false;
   string message;
   try {
-    render(desc, callback, out);
+    render(desc, callback, update, out);
   }
   catch (const InputError &e) {
     input_error = true;
@@ -926,10 +1081,13 @@ PyMethodDef methods[] = {
     {"render",
      py_render,
      METH_VARARGS,
-     "render(scene: dict, callback=None) -> dict\n\n"
+     "render(scene: dict, callback=None, update=None) -> dict\n\n"
      "Renders a scene described by the addon. callback(progress, status) is called\n"
-     "every 0.2 s; a true return cancels the render. Returns pixels (float32 RGBA,\n"
-     "rows bottom to top), width, height, error, cancelled, time, log, fur, memory."},
+     "every 0.2 s; a true return cancels the render. update(x, y, width, height,\n"
+     "pixels) is called with each partial result while rendering, in pixels of the\n"
+     "rendered region. Returns pixels (float32 RGBA, rows bottom to top) of the\n"
+     "rendered region (the image, or the border), width, height, error, cancelled,\n"
+     "time, log, fur, memory."},
     {"groom_info",
      py_groom_info,
      METH_VARARGS,

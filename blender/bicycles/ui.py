@@ -27,10 +27,30 @@ class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
         layout = self.layout
         layout.use_property_split = True
         s = context.scene.bicycles
+        row = layout.row(heading="Noise Threshold")
+        row.prop(s, "use_adaptive_sampling", text="")
+        sub = row.row()
+        sub.active = s.use_adaptive_sampling
+        sub.prop(s, "adaptive_threshold", text="")
         layout.prop(s, "samples")
         layout.prop(s, "clamp_indirect")
         layout.prop(s, "seed")
         layout.prop(s, "threads")
+
+
+class RENDER_PT_bicycles_memory(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Memory"
+    bl_context = "render"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        s = context.scene.bicycles
+        layout.prop(s, "use_auto_tile")
+        sub = layout.column()
+        sub.active = s.use_auto_tile
+        sub.prop(s, "tile_size")
 
 
 class RENDER_PT_bicycles_motion_blur(BicyclesPanel, bpy.types.Panel):
@@ -122,5 +142,5 @@ def unregister():
     _shared_panels.clear()
 
 
-classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_motion_blur, OBJECT_PT_bicycles_fur,
-           OBJECT_OT_bicycles_fur_add]
+classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
+           OBJECT_PT_bicycles_fur, OBJECT_OT_bicycles_fur_add]

@@ -19,6 +19,17 @@ class BicyclesSceneSettings(bpy.types.PropertyGroup):
     seed: IntProperty(name="Seed", default=0, min=0)
     clamp_indirect: FloatProperty(name="Clamp Indirect", default=10.0, min=0.0,
                                   description="Largest indirect light sample, 0 for no clamping")
+    use_adaptive_sampling: BoolProperty(
+        name="Noise Threshold", default=True,
+        description="Stop sampling a pixel once its noise is below the threshold (as Cycles)")
+    adaptive_threshold: FloatProperty(name="Noise Threshold", default=0.01, min=0.0, max=1.0, precision=4,
+                                      description="Noise level at which a pixel stops sampling")
+    use_auto_tile: BoolProperty(
+        name="Use Tiling", default=True,
+        description="Render the image in tiles of the size below, one after the other, to save memory on "
+                    "large images; finished tiles wait in a file in Blender's temporary directory (as Cycles)")
+    tile_size: IntProperty(name="Tile Size", default=2048, min=8, max=65536, subtype='PIXEL',
+                           description="Width and height of a tile")
 
 
 def _poll_skin(self, obj):

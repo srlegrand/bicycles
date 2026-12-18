@@ -24,6 +24,10 @@ LAST = {}
 
 # Test hook: cancel a render after this many seconds, as Esc does in the UI.
 TEST_CANCEL_AFTER = None
+# Test hooks: render as in the UI (display updates every second or two instead
+# of every 30 s as in blender -b), and put tile files in another directory.
+TEST_HEADLESS = None
+TEST_TEMP_DIR = None
 
 
 def lib_dir():
@@ -68,7 +72,8 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
 
     def render(self, depsgraph):
         LAST.clear()
-        LAST.update({"error": "", "cancelled": False, "log": [], "fur": [], "time": 0.0, "memory": ""})
+        LAST.update({"error": "", "cancelled": False, "log": [], "fur": [], "time": 0.0, "memory": "",
+                     "updates": 0, "update_means": []})
         module, error = load_module()
         if module is None:
             self._fail(error)
@@ -81,6 +86,10 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         for w in warnings:
             LAST["log"].append("Warning: " + w)
             self.report({'WARNING'}, "Bicycles: " + w)
+        if TEST_HEADLESS is not None:
+            desc["headless"] = TEST_HEADLESS
+        if TEST_TEMP_DIR is not None:
+            desc["temp_dir"] = TEST_TEMP_DIR
 
         start = time.monotonic()
 
@@ -91,8 +100,26 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
                 return True
             return self.test_break()
 
+        def update(x, y, w, h, pixels):
+            # Progressive display: the latest partial result of the rendered
+            # region (or of one tile), shown and then dropped, as Cycles does.
+            px = np.frombuffer(pixels, dtype=np.float32)
+            if w * h * 4 != len(px):
+                return
+            result = self.begin_result(x, y, w, h)
+            if result is None:
+                return
+            try:
+                result.layers[0].passes["Combined"].rect.foreach_set(px)
+                self.update_result(result)
+            finally:
+                self.end_result(result, cancel=True)
+            LAST["updates"] += 1
+            if len(LAST["update_means"]) < 100:
+                LAST["update_means"].append(float(px.reshape(-1, 4)[:, :3].mean()))
+
         try:
-            res = module.render(desc, callback)
+            res = module.render(desc, callback, update)
         except (ValueError, TypeError) as e:
             self._fail("could not read the scene: %s" % e)
             return
@@ -105,10 +132,15 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             self._fail(res["error"])
             print(res["memory"], file=sys.stderr)
             return
+        w, h = res["width"], res["height"]
         if res["cancelled"]:
             LAST["error"] = ""
+            if w * h == 0:
+                return  # Cancelled before anything was rendered.
+            # Otherwise keep what was rendered, as Cycles does.
+        elif w * h == 0:
+            self._fail("the render ended without an image")
             return
-        w, h = res["width"], res["height"]
         pixels = np.frombuffer(res["pixels"], dtype=np.float32)
         if w * h * 4 != len(pixels):
             self._fail("the render returned %d values for %dx%d pixels" % (len(pixels), w, h))
@@ -116,6 +148,7 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         result = self.begin_result(0, 0, w, h)
         result.layers[0].passes["Combined"].rect.foreach_set(pixels)
         self.end_result(result)
+        LAST.update({"width": w, "height": h, "final_mean": float(pixels.reshape(-1, 4)[:, :3].mean())})
         fur = ", ".join("%d strands" % f["rendered"] for f in res["fur"])
         print("Bicycles: rendered %dx%d in %.1f s%s" % (w, h, res["time"], (", fur " + fur) if fur else ""))
 

@@ -175,6 +175,24 @@ def light_description(obj, matrices):
     return d
 
 
+def render_border(r, width, height):
+    """The render border as x, y, width, height in pixels from the bottom left,
+    rounded as Blender rounds it, or None to render the whole image. Raises
+    SyncError for a border without pixels."""
+    if not r.use_border:
+        return None
+    b = (r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y)
+    if b == (0.0, 1.0, 0.0, 1.0):
+        return None  # Blender turns a border over the whole image off.
+    # Blender multiplies in single precision and truncates to whole pixels
+    # (pipeline.cc): 0.71 * 200 is 142 there, 141.99999999999997 in double.
+    x0, x1 = (int(np.float32(v) * np.float32(width)) for v in b[:2])
+    y0, y1 = (int(np.float32(v) * np.float32(height)) for v in b[2:])
+    if x1 <= x0 or y1 <= y0:
+        raise SyncError("the render border holds no pixels")
+    return np.array([x0, y0, x1 - x0, y1 - y0], dtype=np.int32)
+
+
 def scene_description(engine, depsgraph, module):
     """The dict module.render() takes. Raises SyncError for a scene that cannot
     render."""
@@ -217,7 +235,11 @@ def scene_description(engine, depsgraph, module):
     set_time(engine, times[centre])
     camera_obj = scene.camera.evaluated_get(depsgraph)
     desc = {
-        "width": width, "height": height, "samples": settings.samples, "threads": settings.threads,
+        "width": width, "height": height, "border": render_border(r, width, height),
+        "tile_size": settings.tile_size if settings.use_auto_tile else 0, "temp_dir": bpy.app.tempdir,
+        "headless": bool(bpy.app.background),
+        "samples": settings.samples, "threads": settings.threads,
+        "use_adaptive_sampling": settings.use_adaptive_sampling, "adaptive_threshold": settings.adaptive_threshold,
         "seed": settings.seed, "clamp_indirect": settings.clamp_indirect,
         "motion_blur": motion_blur and steps > 1, "motion_steps": steps, "shutter": shutter,
         "camera": {
