@@ -24,11 +24,12 @@ bl_info = {
 if "bpy" in locals():
     import importlib
     importlib.reload(properties)
+    importlib.reload(passes)
     importlib.reload(sync)
     importlib.reload(engine)
     importlib.reload(ui)
 else:
-    from . import properties, sync, engine, ui
+    from . import properties, passes, sync, engine, ui
 
 import bpy  # noqa: E402
 

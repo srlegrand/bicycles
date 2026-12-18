@@ -12,7 +12,7 @@ import os
 import bpy
 import numpy as np
 
-from . import shading
+from . import passes, shading
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}
 
@@ -153,7 +153,8 @@ def material_description(mat):
                 if m is not None and not m.is_linked:
                     metallic = float(m.default_value)
                 break
-    return {"name": mat.name, "color": color, "roughness": roughness, "metallic": metallic}
+    return {"name": mat.name, "color": color, "roughness": roughness, "metallic": metallic,
+            "pass_index": int(mat.pass_index)}
 
 
 def material_with_graph(mat, warnings, cache):
@@ -271,6 +272,10 @@ def scene_description(engine, depsgraph, module):
     steps = settings.motion_steps | 1 if motion_blur else 1
     shutter = float(r.motion_blur_shutter)
     times = shutter_times(frame, shutter, steps)
+    if not motion_blur and depsgraph.view_layer.use_pass_vector:
+        # The Vector pass, as Blender's Cycles: the scene at the frames before
+        # and after gives the motion.
+        steps, times = 3, [frame - 1.0, float(frame), frame + 1.0]
     centre = steps // 2
 
     # Everything at every motion step.
@@ -315,7 +320,14 @@ def scene_description(engine, depsgraph, module):
         "lights": [],
         "meshes": [],
         "furs": [],
+        "passes": [(name, cycles_type) for name, _, _, cycles_type in passes.enabled(depsgraph.view_layer)],
     }
+    if scene.world is not None:
+        mist = scene.world.mist_settings
+        desc["mist"] = {"start": float(mist.start), "depth": float(mist.depth),
+                        "falloff": passes.MIST_FALLOFF.get(mist.falloff, 2.0)}
+        # Reach of the Ambient Occlusion pass, as Blender's Cycles reads it.
+        desc["ao_distance"] = float(scene.world.light_settings.distance)
 
     mesh_index = {}
     warnings = []
@@ -341,7 +353,8 @@ def scene_description(engine, depsgraph, module):
         verts, tris, mat, smooth, attrs = data
         entry = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
                  "verts": verts, "tris": tris, "tri_material": mat, "tri_smooth": smooth,
-                 "matrices": matrices, "materials": materials, "attributes": attrs}
+                 "matrices": matrices, "materials": materials, "attributes": attrs,
+                 "pass_index": int(ob.pass_index)}
         if steps > 1:
             motion = []
             for i in range(steps):
@@ -369,8 +382,10 @@ def scene_description(engine, depsgraph, module):
         path = bpy.path.abspath(fur.filepath) if fur.filepath else ""
         d = {"name": ob.name, "filepath": path, "strand_step": fur.strand_step, "radius_scale": fur.radius_scale,
              "chunk": fur.chunk, "color": tuple(fur.color), "roughness": fur.roughness,
-             "skin": mesh_index.get(fur.skin.name, -1) if fur.skin else -1}
+             "skin": mesh_index.get(fur.skin.name, -1) if fur.skin else -1,
+             "pass_index": int(ob.pass_index)}
         if fur.material is not None:
+            d["material_pass_index"] = int(fur.material.pass_index)
             g = shading.material_graph(fur.material, warnings)
             if g is not None:
                 d["graph"] = g

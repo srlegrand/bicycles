@@ -13,7 +13,7 @@ import time
 import bpy
 import numpy as np
 
-from . import sync
+from . import passes, sync
 
 _module = None
 _module_error = None
@@ -72,6 +72,9 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         self.report({'ERROR'}, "Bicycles: " + message)
         print("Bicycles error: " + message, file=sys.stderr)
 
+    def update_render_passes(self, scene=None, renderlayer=None):
+        passes.register_passes(self, scene, renderlayer)
+
     def render(self, depsgraph):
         LAST.clear()
         LAST.update({"error": "", "cancelled": False, "log": [], "fur": [], "time": 0.0, "memory": "",
@@ -85,6 +88,10 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         except sync.SyncError as e:
             self._fail(str(e))
             return
+        view_layer = depsgraph.view_layer
+        missing = passes.unsupported(view_layer)
+        if missing:
+            warnings.append("not rendered yet, left out: " + ", ".join(missing) + " passes")
         for w in warnings:
             LAST["log"].append("Warning: " + w)
             self.report({'WARNING'}, "Bicycles: " + w)
@@ -127,6 +134,9 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             return
         LAST.update({"cancelled": res["cancelled"], "fur": res["fur"], "time": res["time"],
                      "memory": res["memory"]})
+        fields = passes.metadata(view_layer.name, res, getattr(module, "version", "Bicycles"),
+                                 [f["name"] for f in desc.get("furs", [])])
+        LAST["metadata"] = fields
         for line in res["log"]:
             LAST["log"].append(line)
             self.report({'WARNING'} if line.startswith("Warning") else {'INFO'}, "Bicycles " + line)
@@ -148,9 +158,27 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             self._fail("the render returned %d values for %dx%d pixels" % (len(pixels), w, h))
             return
         result = self.begin_result(0, 0, w, h)
-        result.layers[0].passes["Combined"].rect.foreach_set(pixels)
+        layer = result.layers[0]
+        layer.passes["Combined"].rect.foreach_set(pixels)
+        written = []
+        for name, (channels, data) in res.get("passes", {}).items():
+            p = layer.passes.get(name)
+            values = np.frombuffer(data, dtype=np.float32)
+            if p is None or p.channels != channels or len(values) != w * h * channels:
+                LAST["log"].append("Warning: the %s pass could not be written" % name)
+                self.report({'WARNING'}, "Bicycles: the %s pass could not be written" % name)
+                continue
+            p.rect.foreach_set(values)
+            written.append(name)
         self.end_result(result)
-        LAST.update({"width": w, "height": h, "final_mean": float(pixels.reshape(-1, 4)[:, :3].mean())})
+        # Into the full render result, as Blender's Cycles writes its own, so
+        # Blender saves them with the image (EXR headers, PNG text).
+        full = self.get_result()
+        if full is not None:
+            for key, value in fields.items():
+                full.stamp_data_add_field(key, value)
+        LAST.update({"width": w, "height": h, "final_mean": float(pixels.reshape(-1, 4)[:, :3].mean()),
+                     "passes": written})
         fur = ", ".join("%d strands" % f["rendered"] for f in res["fur"])
         print("Bicycles: rendered %dx%d in %.1f s%s" % (w, h, res["time"], (", fur " + fur) if fur else ""))
 

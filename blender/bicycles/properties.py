@@ -62,14 +62,24 @@ class BicyclesFurSettings(bpy.types.PropertyGroup):
                                           "takes Colour and Roughness")
 
 
-classes = [BicyclesSceneSettings, BicyclesFurSettings]
+class BicyclesViewLayerSettings(bpy.types.PropertyGroup):
+    """Passes Blender keeps in Cycles' own view layer settings."""
+    use_pass_volume_direct: BoolProperty(name="Volume Direct", default=False,
+                                         description="Direct light scattered in volumes")
+    use_pass_volume_indirect: BoolProperty(name="Volume Indirect", default=False,
+                                           description="Indirect light scattered in volumes")
+
+
+classes = [BicyclesSceneSettings, BicyclesFurSettings, BicyclesViewLayerSettings]
 
 
 def register():
     bpy.types.Scene.bicycles = PointerProperty(type=BicyclesSceneSettings)
     bpy.types.Object.bicycles_fur = PointerProperty(type=BicyclesFurSettings)
+    bpy.types.ViewLayer.bicycles = PointerProperty(type=BicyclesViewLayerSettings)
 
 
 def unregister():
+    del bpy.types.ViewLayer.bicycles
     del bpy.types.Object.bicycles_fur
     del bpy.types.Scene.bicycles

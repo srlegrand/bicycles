@@ -17,6 +17,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <cmath>
@@ -24,10 +25,12 @@
 #include <mutex>
 #include <new>
 #include <thread>
+#include <tuple>
 
 #include "device/device.h"
 #include "scene/background.h"
 #include "scene/camera.h"
+#include "scene/film.h"
 #include "scene/fur.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
@@ -101,27 +104,29 @@ class CaptureOutputDriver : public OutputDriver {
       width = tile.full_size.x;
       height = tile.full_size.y;
       pixels.assign(size_t(width) * size_t(height) * 4, 0.0f);
+      for (Extra &e : extra) {
+        e.pixels.assign(size_t(width) * size_t(height) * size_t(e.channels), 0.0f);
+      }
       covered = 0;
     }
-    if (tile.size == tile.full_size) {
-      if (tile.get_pass_pixels("combined", 4, pixels.data())) {
-        covered = w * h;
-      }
+    if (!copy_tile(tile, "combined", 4, pixels)) {
+      return;
     }
-    else {
-      vector<float> part(w * h * 4);
-      if (!tile.get_pass_pixels("combined", 4, part.data())) {
-        return;
-      }
-      for (size_t y = 0; y < h; y++) {
-        memcpy(&pixels[((size_t(tile.offset.y) + y) * size_t(width) + size_t(tile.offset.x)) * 4],
-               &part[y * w * 4],
-               w * 4 * sizeof(float));
-      }
-      covered += w * h;
+    /* Other passes: a pass Cycles could not give stays zero, as in Blender. */
+    for (Extra &e : extra) {
+      copy_tile(tile, e.name.c_str(), e.channels, e.pixels);
     }
+    covered += w * h;
     written = covered >= size_t(width) * size_t(height);
   }
+
+  /* Extra passes to keep, besides Combined. */
+  struct Extra {
+    string name;
+    int channels;
+    vector<float> pixels;
+  };
+  vector<Extra> extra;
 
   bool update_render_tile(const Tile &tile) override
   {
@@ -161,6 +166,25 @@ class CaptureOutputDriver : public OutputDriver {
   bool progressive = false;
 
  private:
+  /* Copies one pass of a tile into the whole region's buffer. */
+  bool copy_tile(const Tile &tile, const char *name, const int channels, vector<float> &dst)
+  {
+    const size_t w = size_t(tile.size.x), h = size_t(tile.size.y), c = size_t(channels);
+    if (tile.size == tile.full_size) {
+      return tile.get_pass_pixels(name, channels, dst.data());
+    }
+    vector<float> part(w * h * c);
+    if (!tile.get_pass_pixels(name, channels, part.data())) {
+      return false;
+    }
+    for (size_t y = 0; y < h; y++) {
+      memcpy(&dst[((size_t(tile.offset.y) + y) * size_t(width) + size_t(tile.offset.x)) * c],
+             &part[y * w * c],
+             w * c * sizeof(float));
+    }
+    return true;
+  }
+
   std::mutex update_mutex;
   vector<float> update_pixels;
   int4 update_rect = make_int4(0, 0, 0, 0);
@@ -935,6 +959,91 @@ struct FurResult {
   string name;
 };
 
+/* Render passes besides Combined, as Blender's Cycles maps its view layer
+ * passes: the Cycles pass type and the channels Blender keeps for it. */
+struct PassKind {
+  const char *type;
+  PassType pass_type;
+  int channels;
+};
+
+const PassKind pass_kinds[] = {
+    {"depth", PASS_DEPTH, 1},
+    {"mist", PASS_MIST, 1},
+    {"position", PASS_POSITION, 3},
+    {"normal", PASS_NORMAL, 3},
+    {"motion", PASS_MOTION, 4},
+    {"uv", PASS_UV, 3},
+    {"object_id", PASS_OBJECT_ID, 1},
+    {"material_id", PASS_MATERIAL_ID, 1},
+    {"diffuse_direct", PASS_DIFFUSE_DIRECT, 3},
+    {"diffuse_indirect", PASS_DIFFUSE_INDIRECT, 3},
+    {"diffuse_color", PASS_DIFFUSE_COLOR, 3},
+    {"glossy_direct", PASS_GLOSSY_DIRECT, 3},
+    {"glossy_indirect", PASS_GLOSSY_INDIRECT, 3},
+    {"glossy_color", PASS_GLOSSY_COLOR, 3},
+    {"transmission_direct", PASS_TRANSMISSION_DIRECT, 3},
+    {"transmission_indirect", PASS_TRANSMISSION_INDIRECT, 3},
+    {"transmission_color", PASS_TRANSMISSION_COLOR, 3},
+    {"volume_direct", PASS_VOLUME_DIRECT, 3},
+    {"volume_indirect", PASS_VOLUME_INDIRECT, 3},
+    {"emission", PASS_EMISSION, 3},
+    {"background", PASS_BACKGROUND, 3},
+    {"ao", PASS_AO, 3},
+};
+
+struct PassRequest {
+  string name; /* Blender's name, also the Cycles pass name. */
+  PassType type;
+  int channels;
+};
+
+/* desc["passes"]: a list of (name, type) pairs, type as in pass_kinds. */
+vector<PassRequest> get_passes(PyObject *desc)
+{
+  vector<PassRequest> passes;
+  PyObject *list = item(desc, "passes");
+  if (list == nullptr || list == Py_None) {
+    return passes;
+  }
+  if (!PyList_Check(list)) {
+    throw InputError{"'passes' must be a list"};
+  }
+  for (Py_ssize_t i = 0; i < PyList_Size(list); i++) {
+    PyObject *p = PyList_GetItem(list, i);
+    if (!PyTuple_Check(p) || PyTuple_Size(p) != 2 || !PyUnicode_Check(PyTuple_GetItem(p, 0)) ||
+        !PyUnicode_Check(PyTuple_GetItem(p, 1)))
+    {
+      throw InputError{"each pass must be a (name, type) pair of strings"};
+    }
+    const char *name = PyUnicode_AsUTF8(PyTuple_GetItem(p, 0));
+    const char *type = PyUnicode_AsUTF8(PyTuple_GetItem(p, 1));
+    if (name == nullptr || type == nullptr) {
+      PyErr_Clear();
+      throw InputError{"a pass name or type is not valid text"};
+    }
+    const PassKind *kind = nullptr;
+    for (const PassKind &k : pass_kinds) {
+      if (strcmp(k.type, type) == 0) {
+        kind = &k;
+      }
+    }
+    if (kind == nullptr) {
+      throw InputError{string("unknown pass type '") + type + "'"};
+    }
+    if (name[0] == '\0' || strcmp(name, "combined") == 0 || strcmp(name, "Combined") == 0) {
+      throw InputError{string("pass name '") + name + "' is not allowed"};
+    }
+    for (const PassRequest &r : passes) {
+      if (r.name == name) {
+        throw InputError{string("pass '") + name + "' is listed twice"};
+      }
+    }
+    passes.push_back({name, kind->pass_type, kind->channels});
+  }
+  return passes;
+}
+
 struct RenderOutput {
   vector<float> pixels;
   int width = 0;
@@ -942,7 +1051,13 @@ struct RenderOutput {
   string error;
   bool cancelled = false;
   double time = 0.0;
+  double render_time = 0.0;
+  size_t memory_peak = 0;
+  size_t spilled_peak = 0;
+  int samples = 0;
   vector<std::pair<size_t, size_t>> fur_counts;
+  /* Pass name, channels, pixels (rows bottom to top). */
+  vector<std::tuple<string, int, vector<float>>> passes;
 };
 
 int time_to_attr_step(const int step, const int num_steps)
@@ -962,11 +1077,26 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   const int threads = int(get_int(desc, "threads", 0, 0, 4096));
   const int seed = int(get_int(desc, "seed", 0, 0, 0x7fffffff));
   const bool motion_blur = get_bool(desc, "motion_blur", false);
-  const int num_steps = motion_blur ? int(get_int(desc, "motion_steps", 3, 3, 129)) : 1;
+  const vector<PassRequest> passes = get_passes(desc);
+  /* The Vector pass without motion blur, as Blender's Cycles renders it: the
+   * scene at the frames before and after (3 steps) gives the motion. */
+  const bool motion_pass = !motion_blur &&
+                           std::any_of(passes.begin(), passes.end(), [](const PassRequest &p) {
+                             return p.type == PASS_MOTION;
+                           });
+  const int num_steps = motion_blur ? int(get_int(desc, "motion_steps", 3, 3, 129)) :
+                        motion_pass ? 3 :
+                                      1;
   if (num_steps % 2 == 0) {
     throw InputError{"'motion_steps' must be odd"};
   }
   const float shutter = get_float(desc, "shutter", 0.5f);
+  for (const PassRequest &p : passes) {
+    if (p.type == PASS_MOTION && motion_blur) {
+      /* As in Cycles: motion vectors are not rendered with motion blur. */
+      LOG_WARNING << "The " << p.name << " pass is empty with motion blur on, as in Cycles.";
+    }
+  }
 
   /* Tiles as Blender's Cycles: 0 renders the whole region at once, else tiles
    * of this size are rendered one after the other and kept in a file in
@@ -1018,6 +1148,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
   CaptureOutputDriver *capture = new CaptureOutputDriver();
   capture->progressive = update != nullptr && update != Py_None;
+  for (const PassRequest &p : passes) {
+    capture->extra.push_back({p.name, p.channels, {}});
+  }
   session->set_output_driver(unique_ptr<OutputDriver>(capture));
   /* Tiled renders end with every tile in one file, read back once the render
    * has stopped, as Blender's Cycles does. */
@@ -1032,6 +1165,15 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   scene->integrator->set_sample_clamp_indirect(get_float(desc, "clamp_indirect", 10.0f));
   scene->integrator->set_use_adaptive_sampling(get_bool(desc, "use_adaptive_sampling", true));
   scene->integrator->set_adaptive_threshold(max(get_float(desc, "adaptive_threshold", 0.01f), 0.0f));
+  if (item(desc, "ao_distance")) {
+    scene->integrator->set_ao_distance(max(get_float(desc, "ao_distance", 10.0f), 1e-4f));
+  }
+  if (PyObject *mist = item(desc, "mist"); mist != nullptr && mist != Py_None) {
+    /* World > Mist Pass, as Blender's Cycles reads it. */
+    scene->film->set_mist_start(get_float(mist, "start", 5.0f));
+    scene->film->set_mist_depth(max(get_float(mist, "depth", 25.0f), 0.0f));
+    scene->film->set_mist_falloff(get_float(mist, "falloff", 2.0f));
+  }
 
   /* Camera. Blender cameras look down -Z, Cycles cameras down +Z. */
   {
@@ -1040,7 +1182,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     const Transform flip = transform_scale(1.0f, 1.0f, -1.0f);
     Camera *camera = scene->camera;
     camera->set_matrix(m[m.size() / 2] * flip);
-    if (motion_blur) {
+    if (motion_blur || motion_pass) {
       array<Transform> motion;
       motion.resize(size_t(num_steps));
       for (int i = 0; i < num_steps; i++) {
@@ -1061,6 +1203,10 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       throw InputError{"'viewplane' must be left, right, bottom, top with right > left, top > bottom"};
     }
     camera->set_fov(M_PI_2_F);
+    /* The same before and after the frame: the Vector pass would read a
+     * zoom between them otherwise. */
+    camera->set_fov_pre(M_PI_2_F);
+    camera->set_fov_post(M_PI_2_F);
     camera->set_full_width(width);
     camera->set_full_height(height);
     camera->set_viewplane_left(vp[0]);
@@ -1209,7 +1355,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         }
       }
       vector<vector<float>> motion_verts;
-      if (motion_blur) {
+      if (num_steps > 1) {
         get_buffer_list(d, "motion_verts", motion_verts);
         if (!motion_verts.empty()) {
           if (motion_verts.size() != size_t(num_steps)) {
@@ -1242,6 +1388,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
             if (shared == nullptr) {
               vector<string> warnings;
               shared = make_graph_shader(scene, g, mat_name, warnings);
+              shared->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
               for (const string &w : warnings) {
                 LOG_WARNING << w;
               }
@@ -1249,12 +1396,14 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
             shaders.push_back_slow(shared);
             continue;
           }
-          shaders.push_back_slow(make_surface(scene,
-                                              get_string(mat, "name", name),
-                                              get_float3(mat, "color", make_float3(0.8f)),
-                                              get_float(mat, "roughness", 0.5f),
-                                              get_float(mat, "metallic", 0.0f),
-                                              false));
+          Shader *flat = make_surface(scene,
+                                      get_string(mat, "name", name),
+                                      get_float3(mat, "color", make_float3(0.8f)),
+                                      get_float(mat, "roughness", 0.5f),
+                                      get_float(mat, "metallic", 0.0f),
+                                      false);
+          flat->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
+          shaders.push_back_slow(flat);
         }
       }
       if (shaders.empty()) {
@@ -1303,8 +1452,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       Object *object = scene->create_node<Object>();
       object->name = mesh->name;
       object->set_geometry(mesh);
+      object->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
       object->set_tfm(m[m.size() / 2]);
-      if (motion_blur && m.size() > 1) {
+      if (num_steps > 1 && m.size() > 1) {
         array<Transform> motion;
         motion.resize(m.size());
         for (size_t k = 0; k < m.size(); k++) {
@@ -1332,6 +1482,9 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       fur->name = ustring(name);
       fur->set_strands_per_chunk(int(get_int(d, "chunk", 500000, 1000, INT_MAX)));
       fur->set_radius_scale(get_float(d, "radius_scale", 1.0f));
+      if (item(d, "pass_index")) {
+        fur->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
+      }
       fur->set_filepath(ustring(filepath));
       Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;
       fur->set_skin_object(skin_object);
@@ -1382,6 +1535,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
          * through an Attribute node, as any curve attribute. */
         vector<string> warnings;
         fur->set_shader(make_graph_shader(scene, g, name, warnings));
+        fur->get_shader()->set_pass_id(int(get_int(d, "material_pass_index", 0, 0, INT_MAX)));
         for (const string &w : warnings) {
           LOG_WARNING << w;
         }
@@ -1404,6 +1558,11 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   Pass *pass = scene->create_node<Pass>();
   pass->set_name(ustring("combined"));
   pass->set_type(PASS_COMBINED);
+  for (const PassRequest &p : passes) {
+    Pass *extra = scene->create_node<Pass>();
+    extra->set_name(ustring(p.name));
+    extra->set_type(p.type);
+  }
 
   BufferParams buffer_params;
   buffer_params.full_x = region[0];
@@ -1421,6 +1580,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
 
   /* Render with the GIL released; poll progress and cancel with it held. */
   const double t0 = time_dt();
+  MemoryGovernor::instance().reset_spilled_peak();
   std::atomic<bool> done(false);
   string thread_error;
   PyThreadState *ts = PyEval_SaveThread();
@@ -1520,7 +1680,15 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     out.pixels = std::move(capture->pixels);
     out.width = capture->width;
     out.height = capture->height;
+    for (CaptureOutputDriver::Extra &e : capture->extra) {
+      out.passes.emplace_back(e.name, e.channels, std::move(e.pixels));
+    }
   }
+  double total_time = 0.0;
+  session->progress.get_time(total_time, out.render_time);
+  out.samples = samples;
+  out.memory_peak = session->stats.mem_peak;
+  out.spilled_peak = MemoryGovernor::instance().spilled_peak();
   session.reset();
   PyEval_RestoreThread(ts);
 }
@@ -1587,6 +1755,26 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   set("error", PyUnicode_DecodeUTF8(out.error.data(), Py_ssize_t(out.error.size()), "replace"));
   set("cancelled", PyBool_FromLong(out.cancelled ? 1 : 0));
   set("time", PyFloat_FromDouble(out.time));
+  set("render_time", PyFloat_FromDouble(out.render_time));
+  set("samples", PyLong_FromLong(out.samples));
+  set("memory_peak", PyLong_FromSize_t(out.memory_peak));
+  set("spilled_peak", PyLong_FromSize_t(out.spilled_peak));
+  set("memory_budget", PyLong_FromSize_t(MemoryGovernor::instance().budget()));
+  PyObject *pass_dict = PyDict_New();
+  for (const auto &[name, channels, data] : out.passes) {
+    PyObject *t = Py_BuildValue("(iy#)",
+                                channels,
+                                reinterpret_cast<const char *>(data.data()),
+                                Py_ssize_t(data.size() * sizeof(float)));
+    if (t == nullptr) {
+      Py_DECREF(pass_dict);
+      Py_DECREF(result);
+      return nullptr;
+    }
+    PyDict_SetItemString(pass_dict, name.c_str(), t);
+    Py_DECREF(t);
+  }
+  set("passes", pass_dict);
   PyObject *log = PyList_New(0);
   for (const string &s : log_lines) {
     PyObject *line = PyUnicode_DecodeUTF8(s.data(), Py_ssize_t(s.size()), "replace");

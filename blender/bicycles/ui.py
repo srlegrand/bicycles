@@ -97,6 +97,71 @@ class OBJECT_PT_bicycles_fur(BicyclesPanel, bpy.types.Panel):
         layout.prop(fur, "chunk")
 
 
+class VIEWLAYER_PT_bicycles_passes_data(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Data"
+    bl_context = "view_layer"
+    bl_parent_id = "VIEWLAYER_PT_layer_passes"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        vl = context.view_layer
+        col = layout.column(heading="Include", align=True)
+        col.prop(vl, "use_pass_combined")
+        col.prop(vl, "use_pass_z")
+        col.prop(vl, "use_pass_mist")
+        col.prop(vl, "use_pass_position")
+        col.prop(vl, "use_pass_normal")
+        sub = col.column()
+        sub.active = not context.scene.render.use_motion_blur
+        sub.prop(vl, "use_pass_vector")
+        col.prop(vl, "use_pass_uv")
+        col = layout.column(heading="Indexes", align=True)
+        col.prop(vl, "use_pass_object_index")
+        col.prop(vl, "use_pass_material_index")
+
+
+class VIEWLAYER_PT_bicycles_passes_light(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Light"
+    bl_context = "view_layer"
+    bl_parent_id = "VIEWLAYER_PT_layer_passes"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        vl = context.view_layer
+        own = vl.bicycles
+        for heading, prefix in (("Diffuse", "diffuse"), ("Glossy", "glossy"), ("Transmission", "transmission")):
+            col = layout.column(heading=heading, align=True)
+            col.prop(vl, "use_pass_%s_direct" % prefix, text="Direct")
+            col.prop(vl, "use_pass_%s_indirect" % prefix, text="Indirect")
+            col.prop(vl, "use_pass_%s_color" % prefix, text="Color")
+        col = layout.column(heading="Volume", align=True)
+        col.prop(own, "use_pass_volume_direct", text="Direct")
+        col.prop(own, "use_pass_volume_indirect", text="Indirect")
+        col = layout.column(heading="Other", align=True)
+        col.prop(vl, "use_pass_emit", text="Emission")
+        col.prop(vl, "use_pass_environment")
+        col.prop(vl, "use_pass_ambient_occlusion", text="Ambient Occlusion")
+
+
+class MATERIAL_PT_bicycles_settings(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Settings"
+    bl_context = "material"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.material is not None
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.prop(context.material, "pass_index")
+
+
 class OBJECT_OT_bicycles_fur_add(bpy.types.Operator):
     """Add a Bicycles Fur object, bound to the active mesh"""
     bl_idname = "object.bicycles_fur_add"
@@ -138,13 +203,19 @@ def register():
         # them: Bicycles renders their node trees.
         shading_panel = 'BLENDER_EEVEE' in engines and name.startswith(
             ("EEVEE_MATERIAL_PT_", "EEVEE_WORLD_PT_", "MATERIAL_PT_", "WORLD_PT_")) and "settings" not in name
-        if 'BLENDER_RENDER' in engines or shading_panel:
+        # The Passes panel itself; its Data and Light parts are the addon's.
+        passes_panel = name == "VIEWLAYER_PT_layer_passes"
+        if 'BLENDER_RENDER' in engines or shading_panel or passes_panel:
             engines.add(ENGINE)
             _shared_panels.append(panel)
     bpy.types.VIEW3D_MT_add.append(menu_add)
+    for c in child_classes:
+        bpy.utils.register_class(c)
 
 
 def unregister():
+    for c in reversed(child_classes):
+        bpy.utils.unregister_class(c)
     bpy.types.VIEW3D_MT_add.remove(menu_add)
     for panel in _shared_panels:
         panel.COMPAT_ENGINES.discard(ENGINE)
@@ -153,3 +224,7 @@ def unregister():
 
 classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
            OBJECT_PT_bicycles_fur, OBJECT_OT_bicycles_fur_add]
+
+# Registered after Blender's own Passes panel has Bicycles among its engines.
+child_classes = [VIEWLAYER_PT_bicycles_passes_data, VIEWLAYER_PT_bicycles_passes_light,
+                 MATERIAL_PT_bicycles_settings]
