@@ -191,14 +191,17 @@ def setup(a):
     nt = fur_mat.node_tree
     strand = nt.nodes.new("ShaderNodeAttribute")
     strand.attribute_name = "strand_color"
-    strand.location = (-500, 300)
+    strand.location = (-450, 300)
     if a.fur_shader == "hair":
+        for n in [n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED']:
+            nt.nodes.remove(n)
+        nt.nodes["Material Output"].location = (300, 300)
         hair = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
         hair.model = 'CHIANG'
         hair.parametrization = 'COLOR'
         hair.inputs["Roughness"].default_value = 0.4
         hair.inputs["Radial Roughness"].default_value = 0.6
-        hair.location = (-250, 300)
+        hair.location = (-150, 300)
         nt.links.new(strand.outputs["Color"], hair.inputs["Color"])
         nt.links.new(hair.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
     else:
