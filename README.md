@@ -23,7 +23,7 @@ Frame 1030 of the ALab stoat rendered by Bicycles from stock Gaffer 1.7.7.0 with
 
 ![The ALab stoat at frame 1030, its fur rendered by Bicycles through stock Blender 5.2.0](docs/blender_alab_stoat_1030.png)
 
-The same frame rendered by Bicycles from stock Blender 5.2.0 with the Bicycles addon (`./blender.sh --render`, 18/12/2026). The skin, props and camera come from ALab's USD files through Blender's own USD importer, animated; the fur, all 3,936,441 strands, is a Bicycles Fur object that Bicycles reads once at render time, binds to the skin as Blender gives it at frame 1024 (test-only closest-point binding, not the production binding schema) and deforms with the skin at every motion step, with deformation blur over a 0.5 frame shutter. Same camera, lighting and mid-grey meshes as the Gaffer render above: mean brightness 0.624 here, 0.619 there. 1280x853, 32 samples. Rendered again on 18/12/2026 after the subdivision skin change: 109 s for the whole command on a 2-core test box with 6 GB, where the BVH build ran out of budget twice, moved 382 MB to disk and fitted. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+The same frame rendered by Bicycles from stock Blender 5.2.0 with the Bicycles addon (`./blender.sh --render`, 18/12/2026). The skin, props and camera come from ALab's USD files through Blender's own USD importer, animated; the fur, all 3,936,441 strands, is a Bicycles Fur object that Bicycles reads once at render time, binds to the skin as Blender gives it at frame 1024 (test-only closest-point binding, not the production binding schema) and deforms with the skin at every motion step, with deformation blur over a 0.5 frame shutter. Same camera, lighting and mid-grey meshes as the Gaffer render above: mean brightness 0.624 here, 0.619 there. 1280x853, 32 samples. Rendered again on 18/12/2026 after the progressive display and tiling change: mean 0.6243 (0.6240 before), 0.16 % of pixels differ by more than 10 of 255 (sampling noise); 92 s for the whole command on a 2-core test box with 6 GB, where the BVH build ran out of budget once, moved 306 MB to disk and fitted. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ![The ALab stoat at frame 1030 through the shot camera, rendered by Bicycles in Blender 5.2.0](docs/blender_alab_stoat_1030_shot.png)
 
@@ -31,9 +31,19 @@ Through the shot camera itself (`./blender.sh --render OUT.png --zoom 0`), same 
 
 ### The Blender UI
 
-![Stock Blender 5.2.0 with the Bicycles render of the ALab stoat and the Bicycles Fur panel](docs/blender_alab_ui.png)
+![Stock Blender 5.2.0 rendering the ALab stoat with Bicycles, the partial render shown at sample 9 of 64](docs/blender_alab_ui_progressive.png)
 
-`./blender.sh` on 18/12/2026, then F12: stock Blender 5.2.0 with the render in the image editor and the Fur object's Bicycles Fur panel (groom, skin, colour, strand step). This UI render keeps every second strand (Strand Step 2) at 16 samples: with the UI and all 3.9 million strands, the 6 GB test box ran out of memory budget and Bicycles stopped the render with an error message, Blender still running. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+`./blender.sh` on 18/12/2026, then F12, 55 s into the render: the image editor shows the render as it goes (sample 9 of 64), as with Cycles. The Fur object's Bicycles Fur panel is on the right. This UI render keeps every second strand (Strand Step 2), 1,968,221 strands: with the UI and all 3.9 million strands, the 6 GB test box runs out of memory budget. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with the finished Bicycles render of the ALab stoat](docs/blender_alab_ui.png)
+
+The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+### A render region in tiles through Blender 5.2.0
+
+![The ALab stoat's leg and tail fur at frame 1030, a Render Region rendered in tiles by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_border.png)
+
+`./blender.sh --render OUT.png --width 2560 --border 0.36 0.81 0.08 0.50 --crop --tile-size 512` on 18/12/2026: the same shot at 2560 pixels wide, only the Render Region around the stoat's legs and tail rendered (1152x717, cropped), in 512 pixel tiles kept on disk and read back at the end. All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 112 s of rendering on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 Upstream Cycles
 ---------------
