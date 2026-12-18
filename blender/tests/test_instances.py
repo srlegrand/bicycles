@@ -11,7 +11,7 @@ import os
 import bpy
 import numpy as np
 
-from bicycles import engine
+from bicycles import engine, sync
 
 
 def char_scene(setup, write_groom, skin_sphere, add_fur, groom, strands=200, samples=8, width=240, height=160):
@@ -56,9 +56,16 @@ def fur_counts(res):
     return [f["rendered"] for f in res.get("fur", [])]
 
 
+def placements(res):
+    """Objects each fur of the module was placed on: instances sharing one
+    fur count once each."""
+    return [f.get("placements", 0) for f in res.get("fur", [])]
+
+
 def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_warning):
     groom = os.path.join(out, case + ".balb")
     res = {}
+    module, _ = engine.load_module()
 
     if case == "inst_equal":
         # One instance where the collection's objects are: the same image as
@@ -79,8 +86,9 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
             fur_counts(res), fur_counts(direct), diff), res
 
     if case == "inst_two":
-        # Two instances side by side: fur on both, the groom read once,
-        # Cryptomatte and the metadata name the Fur object once.
+        # Two instances side by side: fur on both, made once and placed on
+        # both skins (one fur in the module, two placements), Cryptomatte and
+        # the metadata name the Fur object once.
         scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom)
         instancer(scene, char, "left", (-2.0, 0.0, 0.0))
         instancer(scene, char, "right", (2.0, 0.0, 0.0))
@@ -99,10 +107,10 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         res["halves"] = halves
         crypto = [v for k, v in meta.items() if k.startswith("cryptomatte/") and k.endswith("/manifest")]
         fur_in_manifest = sum(m.count('"fur"') for m in crypto)
-        ok = not res["error"] and fur_counts(res) == [n, n] and strands == [str(2 * n)] and \
-            min(halves) > 0.0008 and fur_counts(bald) == [] and fur_in_manifest == 1
-        return ok, "fur %s, metadata strands %s, fur changes each half by %.4f and %.4f, Cryptomatte " \
-            "Object lists the fur %d time(s)" % (fur_counts(res), strands, halves[0], halves[1],
+        ok = not res["error"] and fur_counts(res) == [2 * n] and placements(res) == [2] and \
+            strands == [str(2 * n)] and min(halves) > 0.0008 and fur_counts(bald) == [] and fur_in_manifest == 1
+        return ok, "fur %s placed %s, metadata strands %s, fur changes each half by %.4f and %.4f, Cryptomatte " \
+            "Object lists the fur %d time(s)" % (fur_counts(res), placements(res), strands, halves[0], halves[1],
                                                  fur_in_manifest), res
 
     if case == "inst_motion":
@@ -151,8 +159,8 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         instancer(scene, outer, "outer_a", (-1.0, 0.0, 0.0))
         instancer(scene, outer, "outer_b", (3.0, 0.0, 0.0))
         res = render(scene, img)
-        ok = not res["error"] and fur_counts(res) == [n, n] and res.get("image")
-        return ok, "fur %s" % fur_counts(res), res
+        ok = not res["error"] and fur_counts(res) == [2 * n] and placements(res) == [2] and res.get("image")
+        return ok, "fur %s placed %s" % (fur_counts(res), placements(res)), res
 
     if case == "inst_hidden":
         # An instancer left out of renders, and one whose instances no ray
@@ -196,16 +204,17 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         return ok, "fur %s" % fur_counts(res), res
 
     if case == "inst_many":
-        # 48 instances: every one renders its fur from one read of the groom.
+        # 48 instances: one skin mesh and one fur, made once from one read of
+        # the groom and placed 48 times.
         scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom, strands=400,
                                                samples=4)
         scene.objects["Camera"].location = (0.0, -60.0, 0.3)
         for i in range(48):
             instancer(scene, char, "grid%d" % i, ((i % 8 - 3.5) * 3.0, 0.0, (i // 8 - 2.5) * 3.0))
         res = render(scene, img)
-        ok = not res["error"] and fur_counts(res) == [n] * 48
-        return ok, "%d furs of %s strands in %.1f s" % (len(fur_counts(res)), sorted(set(fur_counts(res))),
-                                                        res.get("time", 0.0)), res
+        ok = not res["error"] and fur_counts(res) == [48 * n] and placements(res) == [48]
+        return ok, "%d fur(s) of %s strands placed %s in %.1f s" % (
+            len(fur_counts(res)), fur_counts(res), placements(res), res.get("time", 0.0)), res
 
     if case == "inst_cancel":
         scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom, samples=100000,
@@ -286,4 +295,132 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
                                                              if moved["error"] else "rendered"), \
             dict(res, error="")
 
+    if case == "inst_shared_equal":
+        # Three instances sharing one skin mesh and one fur, under motion
+        # blur with the middle instancer moving, against the same three as
+        # objects of their own (each skin its own mesh, each Fur object its
+        # own fur): the same image, one fur placed 3 times against 3 furs.
+        scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom, strands=300)
+        scene.render.use_motion_blur = True
+        scene.render.motion_blur_shutter = 1.0
+        spots = [(-2.6, 0.0, 0.0), (0.0, 0.0, 0.4), (2.6, 0.0, -0.3)]
+        inst = [instancer(scene, char, "i%d" % k, p) for k, p in enumerate(spots)]
+        inst[1].keyframe_insert("location", frame=1)
+        inst[1].location = (0.0, 0.0, 0.9)
+        inst[1].keyframe_insert("location", frame=3)
+        scene.frame_set(2)
+        res = render(scene, img)
+        # Before instances could share: real copies, each its own mesh and fur.
+        for e in inst:
+            bpy.data.objects.remove(e)
+        own = bpy.data.collections.new("own")
+        scene.collection.children.link(own)
+        for k, p in enumerate(spots):
+            s2 = skin.copy()
+            s2.data = skin.data.copy()
+            s2.name = "own_skin%d" % k
+            s2.location = (skin.location.x + p[0], skin.location.y + p[1], skin.location.z + p[2])
+            f2 = fur.copy()
+            f2.name = "own_fur%d" % k
+            f2.bicycles_fur.skin = s2
+            own.objects.link(s2)
+            own.objects.link(f2)
+            if k == 1:
+                s2.keyframe_insert("location", frame=1)
+                s2.location.z += 0.5
+                s2.keyframe_insert("location", frame=3)
+        scene.frame_set(2)
+        direct_path = os.path.join(out, case + "_own.png")
+        direct = render(scene, direct_path)
+        diff = float(np.abs(pixels(img) - pixels(direct_path)).mean()) if res.get("image") and \
+            direct.get("image") else 1.0
+        res["diff"] = diff
+        ok = not res["error"] and not direct["error"] and fur_counts(res) == [3 * n] and placements(res) == [3] \
+            and fur_counts(direct) == [n, n, n] and placements(direct) == [1, 1, 1] and diff < 0.002
+        return ok, "shared: fur %s placed %s; own copies: fur %s placed %s; mean abs difference %.5f" % (
+            fur_counts(res), placements(res), fur_counts(direct), placements(direct), diff), res
+
+    if case == "inst_visibility_split":
+        # Two instancers with different Visibility settings: the fur is not
+        # shared between them (each placement takes its instancer's settings),
+        # the skin mesh still is. One instancer a holdout, the other not.
+        scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom)
+        instancer(scene, char, "plain", (-2.0, 0.0, 0.0))
+        instancer(scene, char, "plain2", (-1.0, 0.0, 1.8))
+        instancer(scene, char, "held", (2.0, 0.0, 0.0)).is_holdout = True
+        scene.render.film_transparent = True
+        res = render(scene, img)
+        desc, _ = sync.scene_description(_Frames(scene), bpy.context.evaluated_depsgraph_get(), module)
+        refs = sum(1 for m in desc["meshes"] if "mesh_ref" in m)
+        alpha = None
+        if res.get("image"):
+            im = bpy.data.images.load(img)
+            px = np.empty(len(im.pixels), dtype=np.float32)
+            im.pixels.foreach_get(px)
+            w, h = im.size
+            bpy.data.images.remove(im)
+            a = px.reshape(h, w, 4)[:, :, 3]
+            alpha = (float(a[:, :w // 3].max()), float(a[:, 2 * w // 3:].max()))
+        ok = not res["error"] and sorted(fur_counts(res)) == [n, 2 * n] and sorted(placements(res)) == [1, 2] \
+            and refs == 2 and alpha is not None and alpha[0] > 0.5 and alpha[1] < 0.01
+        return ok, "fur %s placed %s, skin meshes placed again %d time(s), alpha max left %s, right %s" % (
+            fur_counts(res), placements(res), refs, alpha and "%.3f" % alpha[0], alpha and "%.3f" % alpha[1]), res
+
+    if case == "inst_bad_desc":
+        # The wrong way: malformed "mesh_ref" and fur "instances" handed to the
+        # module give ValueError, never a crash; the good description renders.
+        scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom, samples=1,
+                                               width=32, height=24)
+        instancer(scene, char, "a", (-2.0, 0.0, 0.0))
+        instancer(scene, char, "b", (2.0, 0.0, 0.0))
+        # A mesh of its own, to hand the fur as an instance that does not
+        # share its skin's mesh.
+        bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, 4.0, -2.0))
+        desc, _ = sync.scene_description(_Frames(scene), bpy.context.evaluated_depsgraph_get(), module)
+        good = module.render(desc)
+        skin_index = desc["furs"][0]["skin"]
+        ref_index = next(i for i, m in enumerate(desc["meshes"]) if "mesh_ref" in m)
+        other = [i for i, m in enumerate(desc["meshes"]) if i not in (skin_index, ref_index)]
+
+        def with_mesh(i, **kw):
+            d = dict(desc)
+            d["meshes"] = [dict(m) for m in desc["meshes"]]
+            d["meshes"][i].update(kw)
+            return d
+
+        def with_fur(**kw):
+            d = dict(desc)
+            d["furs"] = [dict(f) for f in desc["furs"]]
+            d["furs"][0].update(kw)
+            return d
+
+        bad = [with_mesh(ref_index, mesh_ref=ref_index), with_mesh(ref_index, mesh_ref=len(desc["meshes"])),
+               with_mesh(ref_index, mesh_ref=-1), with_mesh(ref_index, mesh_ref="0"),
+               with_mesh(0, mesh_ref=0),
+               with_fur(instances=ref_index), with_fur(instances=["x"]), with_fur(instances=[-1]),
+               with_fur(instances=[len(desc["meshes"])]), with_fur(instances=[2 ** 70]),
+               with_fur(skin=-1, instances=[ref_index])]
+        bad.append(with_fur(instances=[other[0]]))
+        outcomes = []
+        for d in bad:
+            try:
+                module.render(d)
+                outcomes.append("rendered")
+            except (ValueError, TypeError, OverflowError):
+                outcomes.append("ValueError")
+        ok = not good["error"] and [f["placements"] for f in good["fur"]] == [2] and \
+            outcomes == ["ValueError"] * len(bad)
+        return ok, "good: placed %s; malformed: %s" % ([f["placements"] for f in good["fur"]],
+                                                       ", ".join(outcomes)), dict(good, error="")
+
     return False, "unknown case", res
+
+
+class _Frames:
+    """Stands in for the render engine where sync only sets frames."""
+
+    def __init__(self, scene):
+        self.scene = scene
+
+    def frame_set(self, f, sub):
+        self.scene.frame_set(f, subframe=sub)

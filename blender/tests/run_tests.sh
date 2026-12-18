@@ -142,6 +142,9 @@ run inst_cancel
 run inst_bad
 run inst_shared_skin_differs
 run inst_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run inst_shared_equal
+run inst_visibility_split
+run inst_bad_desc
 run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
