@@ -1,0 +1,311 @@
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Writes a Gaffer script that renders the ALab stoat's fur with Bicycles.
+
+Test tool only. Run with Gaffer 1.7.7.0's Python and the GafferBicycles
+extension on GAFFER_EXTENSION_PATHS:
+
+  gaffer env python tools/bicycles/gaffer_alab.py --alab ALAB_DIR --groom GROOM.bfur \\
+      --output SCRIPT.gfr --image IMAGE.exr [--frame 1030] [--width 1280] [--samples 32]
+
+The skin, the props and the camera come from the ALab USD files through
+Gaffer's SceneReader, so Gaffer sends the skin to Bicycles with deformation
+blur. The fur is an ExternalProcedural "bicycles:fur" that names the groom
+file and the skin's location: Bicycles reads the groom once at render time
+and deforms it with the skin at every motion step (FurProcedural). The groom
+file comes from alab_export.py --groom-output; its binding is test-only, not
+the production binding schema.
+
+The script holds a Render node (batch, writes IMAGE) and an InteractiveRender
+node with a Catalogue, both with the renderer Bicycles. Lighting matches
+bicycles_alabtest: a soft sky and a key light.
+
+ALab: Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights
+reserved. ASWF Asset License.
+"""
+
+import argparse
+import math
+import os
+import sys
+
+import imath
+
+import IECore
+import IECoreScene
+
+import Gaffer
+import GafferImage
+import GafferScene
+import GafferCycles
+
+SKIN = "/root/body_M_hrc/GEO/body_M_geo"
+CAMERA = "/root/renderCam_hrc/renderCam_buffer/renderCam_srt/renderCam"
+GEO = "techvar_assets/fragment/geocache/animbase/stoat/render_high/cache/" \
+      "mk020_0281_geocache_animbase_stoat_render_high_cache/cache.usda"
+CAMERA_FILE = "techvar_assets/fragment/cameracache/animbase/camera01/base/cache/" \
+              "mk020_0281_cameracache_animbase_camera01_base_cache.usd"
+
+
+def fail(message):
+    sys.stderr.write("gaffer_alab.py: %s\n" % message)
+    sys.exit(1)
+
+
+# Node positions in the Graph Editor: the main chain down the middle, fur on
+# the left, mesh shading on the right.
+POSITIONS = {
+    "Geo": (0, 60), "Camera": (16, 60), "Merge": (8, 52),
+    "AllMeshes": (24, 46), "MeshType": (8, 46),
+    "MeshShader": (26, 40), "MeshAssignment": (8, 40),
+    "Fur": (-14, 46), "FurColour": (-44, 40), "FurShader": (-30, 40), "FurFilter": (-28, 34),
+    "FurAssignment": (-14, 34), "Parent": (8, 28), "FurSwitch": (8, 22),
+    "Sky": (-22, 16), "Key": (-8, 16), "Lights": (-14, 10), "Parent2": (8, 10),
+    "AimCamera": (-14, 2), "Parent3": (8, 2), "AimFilter": (24, -4), "Aim": (8, -4),
+    "Options": (8, -10), "CyclesOptions": (8, -16),
+    "Outputs": (0, -24), "Render": (0, -32),
+    "InteractiveOutputs": (18, -24), "InteractiveRender": (18, -32), "Catalogue": (36, -32),
+}
+
+
+def layout(s):
+    for name, (x, y) in POSITIONS.items():
+        if name in s:
+            s[name].addChild(Gaffer.V2fPlug("__uiPosition", defaultValue=imath.V2f(0),
+                                            flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+            s[name]["__uiPosition"].setValue(imath.V2f(x, y))
+    s["Notice"].addChild(Gaffer.Box2fPlug("__uiBound", defaultValue=imath.Box2f(imath.V2f(-10), imath.V2f(10)),
+                                          flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+    s["Notice"]["__uiBound"].setValue(imath.Box2f(imath.V2f(-30, -8), imath.V2f(30, 8)))
+    s["Notice"].addChild(Gaffer.V2fPlug("__uiPosition", defaultValue=imath.V2f(0),
+                                        flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+    s["Notice"]["__uiPosition"].setValue(imath.V2f(-20, 72))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--alab", required=True, help="directory holding the extracted ALab members")
+    ap.add_argument("--groom", required=True, help=".bfur groom from alab_export.py --groom-output")
+    ap.add_argument("--output", required=True, help="Gaffer script to write")
+    ap.add_argument("--image", required=True, help="image the Render node writes")
+    ap.add_argument("--frame", type=int, default=1030)
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--samples", type=int, default=32)
+    ap.add_argument("--shutter", type=float, default=0.5, help="shutter length in frames, centred on the frame")
+    ap.add_argument("--no-fur", action="store_true", help="leave the fur out (for comparisons)")
+    ap.add_argument("--zoom", type=float, default=2.0,
+                    help="render through a camera at the shot camera's position, aimed at the stoat, with "
+                         "the shot's focal length times ZOOM; 0 renders through the shot camera")
+    a = ap.parse_args()
+
+    geo = os.path.join(a.alab, GEO)
+    cam = os.path.join(a.alab, CAMERA_FILE)
+    for path, what in ((geo, "ALab stoat geocache"), (cam, "ALab camera cache"), (a.groom, "groom file")):
+        if not os.path.exists(path):
+            fail("%s not found: %s" % (what, path))
+    if a.width < 16 or a.samples < 1:
+        fail("--width must be 16 or more and --samples 1 or more")
+
+    s = Gaffer.ScriptNode()
+    s["frame"].setValue(a.frame)
+    s["frameRange"]["start"].setValue(a.frame)
+    s["frameRange"]["end"].setValue(a.frame)
+
+    s["Geo"] = GafferScene.SceneReader()
+    s["Geo"]["fileName"].setValue(geo)
+    s["Camera"] = GafferScene.SceneReader()
+    s["Camera"]["fileName"].setValue(cam)
+
+    s["Merge"] = GafferScene.MergeScenes()
+    s["Merge"]["in"][0].setInput(s["Geo"]["out"])
+    s["Merge"]["in"][1].setInput(s["Camera"]["out"])
+
+    # The skin and props render as their polygon cages, as in bicycles_alabtest.
+    # FurProcedural binds to the skin's triangles, which a subdivided skin only
+    # gets after the fur is made.
+    s["AllMeshes"] = GafferScene.PathFilter()
+    s["AllMeshes"]["paths"].setValue(IECore.StringVectorData(["/root/..."]))
+    s["MeshType"] = GafferScene.MeshType()
+    s["MeshType"]["in"].setInput(s["Merge"]["out"])
+    s["MeshType"]["filter"].setInput(s["AllMeshes"]["out"])
+    s["MeshType"]["meshType"].setValue("linear")
+
+    # Meshes: mid grey, as bicycles_alabtest gives meshes without a display colour
+    # (the stoat's geocache has none).
+    s["MeshShader"] = GafferCycles.CyclesShader()
+    s["MeshShader"].loadShader("principled_bsdf")
+    s["MeshShader"]["parameters"]["base_color"].setValue(imath.Color3f(0.5))
+    s["MeshShader"]["parameters"]["roughness"].setValue(0.6)
+    s["MeshAssignment"] = GafferScene.ShaderAssignment()
+    s["MeshAssignment"]["in"].setInput(s["MeshType"]["out"])
+    s["MeshAssignment"]["filter"].setInput(s["AllMeshes"]["out"])
+    s["MeshAssignment"]["shader"].setInput(s["MeshShader"]["out"]["BSDF"])
+
+    # Fur: read and deformed by Bicycles at render time.
+    s["Fur"] = GafferScene.ExternalProcedural()
+    s["Fur"]["name"].setValue("fur")
+    s["Fur"]["fileName"].setValue("bicycles:fur")
+    s["Fur"]["bound"].setValue(imath.Box3f(imath.V3f(-1000), imath.V3f(1000)))
+    p = s["Fur"]["parameters"]
+    p.addChild(Gaffer.NameValuePlug("groom", os.path.abspath(a.groom), "groom",
+                                    flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+    p.addChild(Gaffer.NameValuePlug("skin", SKIN, "skin", flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+
+    s["FurColour"] = GafferCycles.CyclesShader()
+    s["FurColour"].loadShader("attribute")
+    s["FurColour"]["parameters"]["attribute"].setValue("strand_color")
+    s["FurShader"] = GafferCycles.CyclesShader()
+    s["FurShader"].loadShader("principled_bsdf")
+    s["FurShader"]["parameters"]["roughness"].setValue(1.0)
+    s["FurShader"]["parameters"]["base_color"].setInput(s["FurColour"]["out"]["color"])
+    s["FurFilter"] = GafferScene.PathFilter()
+    s["FurFilter"]["paths"].setValue(IECore.StringVectorData(["/fur"]))
+    s["FurAssignment"] = GafferScene.ShaderAssignment()
+    s["FurAssignment"]["in"].setInput(s["Fur"]["out"])
+    s["FurAssignment"]["filter"].setInput(s["FurFilter"]["out"])
+    s["FurAssignment"]["shader"].setInput(s["FurShader"]["out"]["BSDF"])
+    s["FurSwitch"] = Gaffer.Switch()
+    s["FurSwitch"].setup(GafferScene.ScenePlug())
+    s["FurSwitch"]["in"][0].setInput(s["MeshAssignment"]["out"])
+
+    s["Parent"] = GafferScene.Parent()
+    s["Parent"]["in"].setInput(s["MeshAssignment"]["out"])
+    s["Parent"]["parent"].setValue("/")
+    s["Parent"]["children"][0].setInput(s["FurAssignment"]["out"])
+    s["FurSwitch"]["in"][1].setInput(s["Parent"]["out"])
+    s["FurSwitch"]["index"].setValue(0 if a.no_fur else 1)
+
+    # Lights, as in bicycles_alabtest: a soft sky and a key light.
+    s["Sky"] = GafferCycles.CyclesLight()
+    s["Sky"].loadShader("background_light")
+    s["Sky"]["name"].setValue("sky")
+    s["Sky"]["parameters"]["color"].setValue(imath.Color3f(0.55, 0.6, 0.7))
+    s["Sky"]["parameters"]["intensity"].setValue(0.6)
+    s["Key"] = GafferCycles.CyclesLight()
+    s["Key"].loadShader("distant_light")
+    s["Key"]["name"].setValue("key")
+    s["Key"]["parameters"]["color"].setValue(imath.Color3f(1.0, 0.95, 0.88))
+    s["Key"]["parameters"]["intensity"].setValue(3.0)
+    s["Key"]["parameters"]["angle"].setValue(math.degrees(0.15))
+    # A distant light shines along its -Z axis: down and away from the camera's side.
+    travel = imath.V3f(0.4, -0.8, -0.45).normalized()
+    z = -travel
+    x = imath.V3f(0, 1, 0).cross(z).normalized()
+    y = z.cross(x)
+    m = imath.M44f(x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, 0, 0, 0, 1)
+    e = imath.Eulerf()
+    e.extract(m)
+    s["Key"]["transform"]["rotate"].setValue(imath.V3f(*[math.degrees(v) for v in (e[0], e[1], e[2])]))
+
+    s["Lights"] = GafferScene.Group()
+    s["Lights"]["name"].setValue("lights")
+    s["Lights"]["in"][0].setInput(s["Sky"]["out"])
+    s["Lights"]["in"][1].setInput(s["Key"]["out"])
+    s["Parent2"] = GafferScene.Parent()
+    s["Parent2"]["in"].setInput(s["FurSwitch"]["out"])
+    s["Parent2"]["parent"].setValue("/")
+    s["Parent2"]["children"][0].setInput(s["Lights"]["out"])
+
+    # Resolution from the camera's aperture.
+    with Gaffer.Context(s.context()) as c:
+        camera = s["Merge"]["out"].object(CAMERA)
+        camera_world = s["Merge"]["out"].fullTransform(CAMERA)
+    if not isinstance(camera, IECoreScene.Camera):
+        fail("no camera at %s in %s" % (CAMERA, cam))
+    aperture = camera.getAperture()
+    height = max(16, int(round(a.width * aperture[1] / aperture[0])))
+
+    # A closer view, as bicycles_alabtest --aim-skin: the shot camera's
+    # position, aimed at the skin, with a longer lens.
+    render_camera = CAMERA
+    scene_out = s["Parent2"]["out"]
+    if a.zoom > 0:
+        s["AimCamera"] = GafferScene.Camera()
+        s["AimCamera"]["name"].setValue("aimCamera")
+        s["AimCamera"]["perspectiveMode"].setValue(GafferScene.Camera.PerspectiveMode.ApertureFocalLength)
+        s["AimCamera"]["aperture"].setValue(aperture)
+        s["AimCamera"]["focalLength"].setValue(camera.getFocalLength() * a.zoom)
+        s["AimCamera"]["clippingPlanes"].setValue(camera.getClippingPlanes())
+        s["AimCamera"]["transform"]["translate"].setValue(imath.V3f(camera_world.translation()))
+        s["Parent3"] = GafferScene.Parent()
+        s["Parent3"]["in"].setInput(scene_out)
+        s["Parent3"]["parent"].setValue("/")
+        s["Parent3"]["children"][0].setInput(s["AimCamera"]["out"])
+        s["AimFilter"] = GafferScene.PathFilter()
+        s["AimFilter"]["paths"].setValue(IECore.StringVectorData(["/aimCamera"]))
+        s["Aim"] = GafferScene.AimConstraint()
+        s["Aim"]["in"].setInput(s["Parent3"]["out"])
+        s["Aim"]["filter"].setInput(s["AimFilter"]["out"])
+        s["Aim"]["target"].setValue(SKIN)
+        s["Aim"]["targetMode"].setValue(GafferScene.Constraint.TargetMode.BoundCenter)
+        s["Aim"]["aim"].setValue(imath.V3f(0, 0, -1))
+        s["Aim"]["up"].setValue(imath.V3f(0, 1, 0))
+        scene_out = s["Aim"]["out"]
+        render_camera = "/aimCamera"
+
+    s["Options"] = GafferScene.StandardOptions()
+    s["Options"]["in"].setInput(scene_out)
+    o = s["Options"]["options"]
+    for name, value in (
+        ("render:camera", render_camera),
+        ("render:resolution", imath.V2i(a.width, height)),
+        ("render:transformBlur", True),
+        ("render:deformationBlur", True),
+        ("render:shutter", imath.V2f(-0.5 * a.shutter, 0.5 * a.shutter)),
+        ("render:defaultRenderer", "Bicycles"),
+    ):
+        o[name]["enabled"].setValue(True)
+        o[name]["value"].setValue(value)
+
+    s["CyclesOptions"] = GafferCycles.CyclesOptions()
+    s["CyclesOptions"]["in"].setInput(s["Options"]["out"])
+    co = s["CyclesOptions"]["options"]
+    co["cycles:session:samples"]["enabled"].setValue(True)
+    co["cycles:session:samples"]["value"].setValue(a.samples)
+    # Indirect clamping keeps fireflies down at test sample counts, as in bicycles_alabtest.
+    co["cycles:integrator:sample_clamp_indirect"]["enabled"].setValue(True)
+    co["cycles:integrator:sample_clamp_indirect"]["value"].setValue(10.0)
+    # The sky shows behind the stoat.
+    co["cycles:background:transparent"]["enabled"].setValue(True)
+    co["cycles:background:transparent"]["value"].setValue(False)
+
+    s["Outputs"] = GafferScene.Outputs()
+    s["Outputs"]["in"].setInput(s["CyclesOptions"]["out"])
+    s["Outputs"].addOutput("beauty", IECoreScene.Output(os.path.abspath(a.image), "exr", "rgba", {}))
+
+    s["Render"] = GafferScene.Render()
+    s["Render"]["in"].setInput(s["Outputs"]["out"])
+    s["Render"]["renderer"].setValue("Bicycles")
+
+    # Interactive: the same scene with the catalogue output on.
+    s["InteractiveOutputs"] = GafferScene.Outputs()
+    s["InteractiveOutputs"]["in"].setInput(s["CyclesOptions"]["out"])
+    s["InteractiveOutputs"].addOutput("interactive", IECoreScene.Output(
+        "beauty", "ieDisplay", "rgba", {
+            "driverType": "ClientDisplayDriver",
+            "displayHost": "localhost",
+            "displayPort": "${image:catalogue:port}",
+            "remoteDisplayType": "GafferScene::GafferDisplayDriver",
+        }))
+    s["InteractiveRender"] = GafferScene.InteractiveRender()
+    s["InteractiveRender"]["in"].setInput(s["InteractiveOutputs"]["out"])
+    s["InteractiveRender"]["renderer"].setValue("Bicycles")
+    s["Catalogue"] = GafferImage.Catalogue()
+
+    s["Notice"] = Gaffer.Backdrop()
+    s["Notice"]["title"].setValue("ALab fur through Bicycles")
+    s["Notice"]["description"].setValue(
+        "Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.\n"
+        "Fur: ExternalProcedural bicycles:fur, read and deformed by Bicycles at render time.\n"
+        "The groom's binding is test-only, not the production binding schema.")
+
+    layout(s)
+    s["fileName"].setValue(os.path.abspath(a.output))
+    s.save()
+    print("wrote %s (%dx%d, %d samples, frame %d)" % (a.output, a.width, height, a.samples, a.frame))
+
+
+if __name__ == "__main__":
+    main()
