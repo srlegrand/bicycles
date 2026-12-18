@@ -85,6 +85,9 @@ def main():
     ap.add_argument("--fast-gi", action="store_true",
                     help="Light Paths > Fast GI Approximation (Replace) after one bounce, World > AO Distance 30 "
                          "(centimetres, ALab's units); the key sun at 4500 K, its strength 0.75 at Exposure 2 (3 in all, as without the option)")
+    ap.add_argument("--clay", action="store_true",
+                    help="View Layer > Override > Material Override with a grey clay material: the stoat and every "
+                         "strand of its fur render in it, to judge the fur's shape")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
@@ -366,6 +369,13 @@ def setup(a):
         sun_data.color = (1.0, 1.0, 1.0)
         sun_data.exposure = 2.0
         sun_data.energy = 3.0 / 4.0
+
+    if a.clay:
+        clay = bpy.data.materials.new("clay")
+        b = next(n for n in clay.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        b.inputs["Base Color"].default_value = (0.55, 0.55, 0.55, 1.0)
+        b.inputs["Roughness"].default_value = 0.7
+        scene.view_layers[0].material_override = clay
 
     if a.shadow_catcher and a.render and a.render.lower().endswith(".exr"):
         scene.view_layers[0].bicycles.use_pass_shadow_catcher = True
