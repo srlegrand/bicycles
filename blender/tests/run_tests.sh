@@ -96,6 +96,15 @@ run aov_border
 run aov_cancel
 run aov_bad
 run aov_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run vis_cycles
+run vis_cycles_pass
+run vis_film
+run vis_collections
+run vis_fur
+run vis_fur_pass
+run vis_cancel
+run vis_bad
+run vis_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"

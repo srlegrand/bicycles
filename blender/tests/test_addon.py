@@ -151,6 +151,10 @@ def main():
         import test_aov
         ok, note, res = test_aov.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
                                      has_warning)
+    elif case.startswith("vis_"):
+        import test_visibility
+        ok, note, res = test_visibility.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
+                                            has_warning)
     elif case.startswith("shading_"):
         import test_shading
         ok, note, res = test_shading.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
