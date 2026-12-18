@@ -42,6 +42,9 @@ import GafferScene
 import GafferCycles
 
 SKIN = "/root/body_M_hrc/GEO/body_M_geo"
+# Where --instance puts the fur: in the stoat's body hierarchy, so a copy of it
+# holds the fur and the skin together.
+FUR_PARENT = "/root/body_M_hrc"
 CAMERA = "/root/renderCam_hrc/renderCam_buffer/renderCam_srt/renderCam"
 GEO = "techvar_assets/fragment/geocache/animbase/stoat/render_high/cache/" \
       "mk020_0281_geocache_animbase_stoat_render_high_cache/cache.usda"
@@ -75,6 +78,8 @@ POSITIONS = {
     # --shadow-catcher
     "Ground": (-28, 22), "GroundShader": (-28, 16), "GroundAttributes": (-28, 10), "GroundFilter": (-42, 16),
     "GroundParent": (8, 6),
+    # --instance
+    "StoatFilter": (24, 19), "Duplicate": (8, 19), "CopyFilter": (24, 14), "CopyTransform": (8, 14),
 }
 
 
@@ -123,6 +128,11 @@ def main():
                     help="a ground under the stoat as a shadow catcher, the film transparent: the image holds "
                          "the stoat and the shadows its fur and skin cast on the ground, in colour and alpha "
                          "(no Shadow Catcher pass, so Combined holds the catcher, as Cycles without that pass)")
+    ap.add_argument("--instance", action="store_true",
+                    help="a second stoat beside the first, to the right as the camera sees it: the stoat's "
+                         "meshes and its fur duplicated by a Duplicate node, the fur under /root/body_M_hrc "
+                         "with its skin relative to it (../GEO/body_M_geo), so the copy's fur binds to the "
+                         "copy's skin; the aimed camera takes in both")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
@@ -185,7 +195,11 @@ def main():
     p = s["Fur"]["parameters"]
     p.addChild(Gaffer.NameValuePlug("groom", os.path.abspath(a.groom), "groom",
                                     flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
-    p.addChild(Gaffer.NameValuePlug("skin", SKIN, "skin", flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+    # With --instance the fur sits under /root/body_M_hrc and names its skin
+    # relative to its own location, as a relative USD path, so every copy of
+    # /root/body_M_hrc binds its fur to its own skin.
+    p.addChild(Gaffer.NameValuePlug("skin", "../GEO/body_M_geo" if a.instance else SKIN, "skin",
+                                    flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
 
     s["FurColour"] = GafferCycles.CyclesShader()
     s["FurColour"].loadShader("attribute")
@@ -229,10 +243,47 @@ def main():
 
     s["Parent"] = GafferScene.Parent()
     s["Parent"]["in"].setInput(s["MeshAssignment"]["out"])
-    s["Parent"]["parent"].setValue("/")
+    s["Parent"]["parent"].setValue(FUR_PARENT if a.instance else "/")
     s["Parent"]["children"][0].setInput(fur_out)
     s["FurSwitch"]["in"][1].setInput(s["Parent"]["out"])
     s["FurSwitch"]["index"].setValue(0 if a.no_fur else 1)
+    stoat_out = s["FurSwitch"]["out"]
+    fur_location = FUR_PARENT + "/fur" if a.instance else "/fur"
+
+    if a.instance:
+        # The stoat's meshes (every child of /root from the geocache) and its
+        # fur, duplicated once to the right as the camera sees it, by 0.9
+        # times the skin's width that way.
+        with Gaffer.Context(s.context()):
+            parts = ["/root/" + str(c) for c in s["Geo"]["out"].childNames("/root")]
+            skin = s["Merge"]["out"].object(SKIN)
+            skin_world = s["Merge"]["out"].fullTransform(SKIN)
+            cam_world = s["Merge"]["out"].fullTransform(CAMERA)
+        if "P" not in skin:
+            fail("no skin mesh at %s" % SKIN)
+        right = imath.V3f()
+        cam_world.multDirMatrix(imath.V3f(1, 0, 0), right)
+        right.normalize()
+        along = [(point * skin_world).dot(right) for point in skin["P"].data]
+        width = max(along) - min(along)
+        offset_world = right * (0.9 * width)
+        s["StoatFilter"] = GafferScene.PathFilter()
+        s["StoatFilter"]["paths"].setValue(IECore.StringVectorData(parts))
+        s["Duplicate"] = GafferScene.Duplicate()
+        s["Duplicate"]["in"].setInput(stoat_out)
+        s["Duplicate"]["filter"].setInput(s["StoatFilter"]["out"])
+        s["Duplicate"]["copies"].setValue(1)
+        # The copies (Duplicate names them body_M_hrc1 and so on) moved in
+        # world space: Duplicate's own transform applies in each part's local
+        # space, which differs from part to part.
+        s["CopyFilter"] = GafferScene.PathFilter()
+        s["CopyFilter"]["paths"].setValue(IECore.StringVectorData([p + "1" for p in parts]))
+        s["CopyTransform"] = GafferScene.Transform()
+        s["CopyTransform"]["in"].setInput(s["Duplicate"]["out"])
+        s["CopyTransform"]["filter"].setInput(s["CopyFilter"]["out"])
+        s["CopyTransform"]["space"].setValue(GafferScene.Transform.Space.World)
+        s["CopyTransform"]["transform"]["translate"].setValue(offset_world)
+        stoat_out = s["CopyTransform"]["out"]
 
     # Lights, as in bicycles_alabtest: a soft sky and a key light.
     s["Sky"] = GafferCycles.CyclesLight()
@@ -273,7 +324,7 @@ def main():
                                      flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
             lights_out = s["LightGroup_" + light]["out"]
     s["Parent2"] = GafferScene.Parent()
-    s["Parent2"]["in"].setInput(s["FurSwitch"]["out"])
+    s["Parent2"]["in"].setInput(stoat_out)
     s["Parent2"]["parent"].setValue("/")
     s["Parent2"]["children"][0].setInput(lights_out)
 
@@ -336,7 +387,8 @@ def main():
         s["AimCamera"]["name"].setValue("aimCamera")
         s["AimCamera"]["perspectiveMode"].setValue(GafferScene.Camera.PerspectiveMode.ApertureFocalLength)
         s["AimCamera"]["aperture"].setValue(aperture)
-        s["AimCamera"]["focalLength"].setValue(camera.getFocalLength() * a.zoom)
+        # With --instance, a wider lens and aimed between the two stoats.
+        s["AimCamera"]["focalLength"].setValue(camera.getFocalLength() * a.zoom * (0.6 if a.instance else 1.0))
         s["AimCamera"]["clippingPlanes"].setValue(camera.getClippingPlanes())
         s["AimCamera"]["transform"]["translate"].setValue(imath.V3f(camera_world.translation()))
         s["Parent3"] = GafferScene.Parent()
@@ -350,6 +402,8 @@ def main():
         s["Aim"]["filter"].setInput(s["AimFilter"]["out"])
         s["Aim"]["target"].setValue(SKIN)
         s["Aim"]["targetMode"].setValue(GafferScene.Constraint.TargetMode.BoundCenter)
+        if a.instance:
+            s["Aim"]["targetOffset"].setValue(offset_world * 0.5)
         s["Aim"]["aim"].setValue(imath.V3f(0, 0, -1))
         s["Aim"]["up"].setValue(imath.V3f(0, 1, 0))
         scene_out = s["Aim"]["out"]
@@ -436,7 +490,7 @@ def main():
         s["Cryptomatte"] = GafferScene.Cryptomatte()
         s["Cryptomatte"]["in"].setInput(s["Catalogue"]["out"])
         s["Cryptomatte"]["layer"].setValue("cryptomatte_object")
-        s["Cryptomatte"]["matteNames"].setValue(IECore.StringVectorData(["/fur"]))
+        s["Cryptomatte"]["matteNames"].setValue(IECore.StringVectorData([fur_location]))
 
     s["Notice"] = Gaffer.Backdrop()
     s["Notice"]["title"].setValue("ALab fur through Bicycles")

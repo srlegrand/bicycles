@@ -15,10 +15,13 @@
 #                          the shading system to SVM (Cycles 5.2 renders AOVs in SVM only)
 #   --shadow-catcher       also put a shadow catcher ground under the stoat on a transparent film: the image
 #                          holds the stoat and the shadows its fur and skin cast, in colour and alpha
+#   --instance             also render a second stoat beside the first: the stoat's meshes and its fur
+#                          copied by a Duplicate node, the fur's skin given relative to the fur ("../GEO/
+#                          body_M_geo"), so the copy's fur binds to the copy's skin
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
-# SHADING_SYSTEM=OSL or SVM (Gaffer's default, OSL, when unset).
+# SHADING_SYSTEM=OSL or SVM (Gaffer's default, OSL, when unset), STRAND_STEP=N (every Nth strand of the fur).
 set -euo pipefail
 cd "$(dirname "$0")"
 . tools/bicycles/gaffer.env
@@ -34,6 +37,7 @@ for a in "$@"; do
     --aovs) EXTRA+=(--aovs) ;;
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
     --shadow-catcher) EXTRA+=(--shadow-catcher) ;;
+    --instance) EXTRA+=(--instance) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac
@@ -67,6 +71,24 @@ if [ ! -f "$GROOM" ] || [ ! -d "$ALAB_DIR/techvar_assets" ]; then
   echo "Run tools/bicycles/alab_prepare.sh, which downloads the ALab members the test needs (about 8 GB)"
   echo "into $ALAB_DIR and exports the groom, or set ALAB_DIR to where you have it."
   exit 1
+fi
+
+# STRAND_STEP=N renders every Nth strand, from a thinned copy of the groom kept next to it in ALAB_DIR
+# (tools/bicycles/bfur_thin.py): for --instance on a machine without room for two whole stoats.
+STEP=${STRAND_STEP:-1}
+case "$STEP" in
+  ''|*[!0-9]*) echo "STRAND_STEP must be a whole number from 1 to 1000, not $STEP."; exit 1 ;;
+esac
+if [ "$STEP" -lt 1 ] || [ "$STEP" -gt 1000 ]; then
+  echo "STRAND_STEP must be a whole number from 1 to 1000, not $STEP."
+  exit 1
+fi
+if [ "$STEP" -gt 1 ]; then
+  THIN="$ALAB_DIR/stoat_1024_step$STEP.bfur"
+  if [ ! -f "$THIN" ] || [ "$GROOM" -nt "$THIN" ]; then
+    python3 -I tools/bicycles/bfur_thin.py "$GROOM" "$THIN" "$STEP" || exit 1
+  fi
+  GROOM=$THIN
 fi
 
 OUT=$PWD/build/gaffer-out
