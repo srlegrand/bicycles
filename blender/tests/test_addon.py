@@ -420,8 +420,9 @@ def main():
         # Degradation ladder: fur on a deforming skin with 33 motion steps,
         # under a memory cap a little above what Blender itself holds (set
         # here, before the first render reads it), without a scratch
-        # directory. The fur's BVH does not fit with 33 keys: Bicycles drops
-        # it to 2 and renders, warns, and writes the rung into the metadata.
+        # directory. The fur's keys at 33 steps do not fit: Bicycles takes 2
+        # keys before making them (so Blender never holds the 33), renders,
+        # warns, and writes the rung into the metadata.
         scene = setup(samples=4)
         bpy.ops.mesh.primitive_uv_sphere_add(segments=256, ring_count=128, radius=1.0)
         skin = bpy.context.active_object
@@ -458,7 +459,9 @@ def main():
         fur = res.get("fur") or [{}]
         ok = not res["error"] and fur[0].get("rendered") == n and res.get("image") and \
             meta.get("bicycles.ViewLayer.degradation") == "motion_keys" and \
-            has_warning(res, "fur uses 2 motion keys")
+            has_warning(res, "fur uses 2 motion keys") and \
+            has_warning(res, "chosen before its keys were made") and \
+            not has_warning(res, "Stepping down the degradation ladder")
         note = "%s strands, cap %s GB, degradation %s, %s" % (
             fur[0].get("rendered"), os.environ["BICYCLES_MEMORY_CAP_GB"],
             meta.get("bicycles.ViewLayer.degradation"), res["error"] or "rendered")

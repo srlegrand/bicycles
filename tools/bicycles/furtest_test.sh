@@ -55,6 +55,19 @@ check_log() {
   fi
 }
 
+# The peak RSS of case NAME (bicycles_furtest's "Peak RSS" line) stayed at or
+# under CAP_GB: the render never held more than its memory budget.
+check_peak() {
+  local name="$1" cap_gb="$2" peak
+  peak=$(sed -n 's/^Peak RSS \([0-9.]*\) MiB$/\1/p' "$OUT/$name.log" | tail -1)
+  if [ -n "$peak" ] && awk -v p="$peak" -v c="$cap_gb" 'BEGIN { exit !(p <= c * 1024) }'; then
+    echo "ok    $name peak RSS $peak MiB under the $cap_gb GB cap"
+  else
+    echo "FAIL  $name: peak RSS ${peak:-unknown} MiB over the $cap_gb GB cap (log in $OUT/$name.log)"
+    FAILED=1
+  fi
+}
+
 R=(--samples 4 --width 160 --height 120)
 check good 0 "$BIN" --strands 5000 --cvs 8 --output "$OUT/good.png" "${R[@]}"
 check_log good "^Fur: 5000 strands rendered"
@@ -116,20 +129,24 @@ check scratch_missing 0 env BICYCLES_SCRATCH="$OUT/no/such/dir" \
 check cancelled 3 "$BIN" --strands 50000 --cvs 8 --samples 4096 --width 640 --height 480 \
   --cancel-after 0.05 --output "$OUT/x.png"
 
-# Degradation ladder: a skin with 33 motion steps whose fur's BVH does not fit
-# the cap. The fur drops to 2 motion keys and renders, the rung in the log and
-# in the image's metadata (bicycles:degradation). Without a scratch directory
-# the spill rung cannot help; with one, both rungs are taken. Under a smaller cap
-# even 2 keys do not fit: a clean error after the step down. Without motion
-# blur there is no rung to take. A cancel during the step down ends the render.
+# Degradation ladder: a skin with 33 motion steps whose fur does not fit the
+# cap. Without a scratch directory the fur's keys at 33 steps (708 MB in RAM)
+# do not fit a 0.5 GB cap: the fur takes 2 motion keys before its keys are
+# made, renders, and never holds more than the cap; the rung is in the log and
+# in the image's metadata (bicycles:degradation). With a scratch directory the
+# keys go to disk and the BVH build steps down: both rungs are taken. Under
+# smaller caps 2 keys are chosen and then the BVH does not fit, or even 2 keys
+# do not fit: a clean error either way, under the cap. Without motion blur there
+# is no rung to take. A cancel during the step down ends the render.
 check bad_motion_steps_even 1 "$BIN" --motion-steps 4
 check bad_motion_steps_one 1 "$BIN" --motion-steps 1
 check bad_motion_steps_huge 1 "$BIN" --motion-steps 131
 L=(--strands 50000 --cvs 16 --motion-steps 33)
 check ladder_motion_keys 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" "${L[@]}" --output "$OUT/ladder_motion_keys.png" "${R[@]}"
-check_log ladder_motion_keys "Stepping down the degradation ladder"
-check_log ladder_motion_keys "degradation ladder: fur uses 2 motion keys"
+check_log ladder_motion_keys "degradation ladder: fur uses 2 motion keys .* chosen before its keys were made"
+check_no_log ladder_motion_keys "Stepping down the degradation ladder"
+check_peak ladder_motion_keys 0.5
 check_log ladder_motion_keys "^Degradation: motion_keys$"
 check_log ladder_motion_keys "^Fur: 50000 strands rendered"
 if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_motion_keys.png" > "$OUT/ladder_motion_keys_meta.log" 2>&1; then
@@ -138,17 +155,33 @@ fi
 check ladder_spill_and_keys 0 env BICYCLES_SCRATCH="$OUT" BICYCLES_SPILL_MIN_MB=8 BICYCLES_MEMORY_CAP_GB=0.6 \
   BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${L[@]}" --output "$OUT/ladder_spill_and_keys.png" "${R[@]}"
 check_log ladder_spill_and_keys "^Degradation: spill,motion_keys$"
+check_log ladder_spill_and_keys "Stepping down the degradation ladder"
+check_no_log ladder_spill_and_keys "chosen before its keys were made"
 check ladder_subdiv 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.0 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" "${L[@]}" --subdiv 1 --output "$OUT/ladder_subdiv.png" "${R[@]}"
 check_log ladder_subdiv "^Degradation: motion_keys$"
-check ladder_exhausted 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.3 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+check_peak ladder_subdiv 1.0
+check ladder_early 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.4 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${L[@]}" --output "$OUT/ladder_early.png" "${R[@]}"
+check_log ladder_early "chosen before its keys were made"
+check_log ladder_early "^Degradation: motion_keys$"
+check_log ladder_early "^Fur: 50000 strands rendered"
+check_peak ladder_early 0.4
+check ladder_exhausted 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
-check_log ladder_exhausted "Stepping down the degradation ladder"
+check_log ladder_exhausted "chosen before its keys were made"
 check_log ladder_exhausted "^Error: Embree BVH build failed"
+check_peak ladder_exhausted 0.2
+check ladder_exhausted_early 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.12 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_exhausted_early "^Error: Fur fur: its strands need .* at 2 motion key\(s\), more than the memory budget leaves"
+check_no_log ladder_exhausted_early "fur uses 2 motion keys"
+check_peak ladder_exhausted_early 0.12
 check ladder_no_motion 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.3 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" --strands 400000 --cvs 16 --motion 0 --output "$OUT/x.png" "${R[@]}"
 check_no_log ladder_no_motion "Stepping down"
-check_log ladder_no_motion "^Error: Embree BVH build failed"
+check_log ladder_no_motion "^Error: Fur fur: its strands need .* at 1 motion key\(s\)"
+check_peak ladder_no_motion 0.3
 check_log ladder_no_motion "^Degradation: none$"
 check ladder_cancelled 3 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" "${L[@]}" --samples 100000 --width 160 --height 120 --cancel-after 1.0 --output "$OUT/x.png"
