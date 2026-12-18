@@ -69,6 +69,10 @@ def main():
     ap.add_argument("--passes", action="store_true",
                     help="render passes as well (data, indexes, light); the skin has object index 1, the fur 2, "
                          "the props 3. A --render file ending in .exr is a multilayer EXR holding them all")
+    ap.add_argument("--cryptomatte", action="store_true",
+                    help="Cryptomatte Object, Material and Asset passes (Levels 6): the fur is the object "
+                         "'stoat_fur', its material 'stoat_fur', its asset the skin's. A --render file ending in .exr holds "
+                         "them with their manifests")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
@@ -295,6 +299,13 @@ def setup(a):
         fur_mat.pass_index = 2
         mist = scene.world.mist_settings
         mist.start, mist.depth, mist.falloff = 50.0, 400.0, 'LINEAR'
+
+    if a.cryptomatte:
+        vl = scene.view_layers[0]
+        vl.use_pass_cryptomatte_object = True
+        vl.use_pass_cryptomatte_material = True
+        vl.use_pass_cryptomatte_asset = True
+        vl.pass_cryptomatte_depth = 6
 
     # Select the fur so its panel is the one open in Object Properties.
     for o in scene.objects:
