@@ -88,6 +88,10 @@ def main():
     ap.add_argument("--clay", action="store_true",
                     help="View Layer > Override > Material Override with a grey clay material: the stoat and every "
                          "strand of its fur render in it, to judge the fur's shape")
+    ap.add_argument("--instance", action="store_true",
+                    help="put the stoat's meshes and its Fur object in a collection and render a second stoat beside "
+                         "the first as a collection instance of it, its fur instanced with it (the closeup camera "
+                         "widens to hold both)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
 
@@ -386,6 +390,31 @@ def setup(a):
         vl.use_pass_cryptomatte_material = True
         vl.use_pass_cryptomatte_asset = True
         vl.pass_cryptomatte_depth = 6
+
+    if a.instance:
+        # The stoat as a character: its meshes and Fur object in a collection,
+        # instanced once more beside it, to the right as the camera sees it.
+        import mathutils
+        char = bpy.data.collections.new("stoat_character")
+        stoat = [o for o in scene.objects if o.type == 'MESH' and o.name not in ("ground",)] + [fur]
+        for o in stoat:
+            char.objects.link(o)
+        cam = scene.camera
+        right = (cam.matrix_world.to_3x3() @ mathutils.Vector((1.0, 0.0, 0.0))).normalized()
+        dg = bpy.context.evaluated_depsgraph_get()
+        skin_eval = skin.evaluated_get(dg)
+        corners = [skin_eval.matrix_world @ mathutils.Vector(c) for c in skin_eval.bound_box]
+        along = [c.dot(right) for c in corners]
+        width = max(along) - min(along)
+        copy = bpy.data.objects.new("stoat_instance", None)
+        copy.instance_type = 'COLLECTION'
+        copy.instance_collection = char
+        copy.location = right * width * 0.9
+        scene.collection.objects.link(copy)
+        if cam.name == "fur_closeup":
+            centre = sum(corners, mathutils.Vector()) / 8.0 + right * width * 0.45
+            cam.rotation_quaternion = (centre - cam.matrix_world.translation).to_track_quat('-Z', 'Y')
+            cam.data.lens *= 0.6
 
     # Select the fur so its panel is the one open in Object Properties.
     for o in scene.objects:
