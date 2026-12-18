@@ -281,6 +281,123 @@ def main():
         res = render(scene, img)
         ok = res.get("cancelled") and not res["error"]
         note = "cancelled after %.1f s" % res.get("time", 0.0)
+    elif case == "progressive":
+        # Display updates while rendering, as in the UI (blender -b updates
+        # only every 30 s): partial results come in and brighten towards the
+        # final image, which matches a render without updates.
+        scene = setup(samples=1500, width=320, height=240)
+        scene.bicycles.use_adaptive_sampling = False
+        skin, world, tris = skin_sphere(scene)
+        n = write_groom(groom, world, tris, 400)
+        add_fur(scene, groom, skin)
+        engine.TEST_HEADLESS = False
+        res = render(scene, img)
+        means = res.get("update_means") or []
+        final = res.get("final_mean") or 0.0  # Linear, as the updates.
+        ok = not res["error"] and res.get("updates", 0) >= 3 and all(m > 0.0 for m in means) and \
+            abs(means[-1] - final) < 0.05 * final and res["fur"][0]["rendered"] == n
+        note = "%d display updates in %.1f s, last update mean %.4f, final %.4f" % (
+            res.get("updates", 0), res.get("time", 0.0), means[-1] if means else 0.0, final)
+    elif case in ("tiles", "tiles_cancel", "tiles_temp_missing"):
+        # Tiled renders, as Blender's Cycles: 64 pixel tiles kept in a file in
+        # the temporary directory and read back at the end.
+        scene = setup(samples=16, width=200, height=150)
+        skin, world, tris = skin_sphere(scene)
+        n = write_groom(groom, world, tris, 400)
+        add_fur(scene, groom, skin)
+        tmp = os.path.join(out, case + "_tmp")
+        os.makedirs(tmp, exist_ok=True)
+        engine.TEST_TEMP_DIR = tmp
+        if case == "tiles":
+            scene.bicycles.use_auto_tile = False
+            whole = render(scene, os.path.join(out, "tiles_whole.png"))
+            scene.bicycles.use_auto_tile = True
+            scene.bicycles.tile_size = 64
+            engine.TEST_HEADLESS = False
+            res = render(scene, img)
+            diff = 1.0
+            if res.get("image") and whole.get("image"):
+                a = np.array(bpy.data.images.load(res["image"]).pixels[:])
+                b = np.array(bpy.data.images.load(whole["image"]).pixels[:])
+                diff = float(np.abs(a - b).mean())
+            ok = not res["error"] and not whole["error"] and diff < 0.002 and not os.listdir(tmp) and \
+                res["fur"][0]["rendered"] == n
+            note = "tiled against whole: mean abs difference %.5f, %d updates, %d files left" % (
+                diff, res.get("updates", 0), len(os.listdir(tmp)))
+        elif case == "tiles_cancel":
+            scene.bicycles.samples = 100000
+            scene.bicycles.use_adaptive_sampling = False
+            scene.bicycles.tile_size = 64
+            engine.TEST_CANCEL_AFTER = 2.0
+            engine.TEST_HEADLESS = False  # As in the UI, where Esc cancels.
+            res = render(scene, img)
+            ok = res.get("cancelled") and not res["error"] and not os.listdir(tmp) and res.get("time", 99) < 10
+            note = "cancelled after %.1f s, %d tile files left" % (res.get("time", 0.0), len(os.listdir(tmp)))
+        else:
+            scene.bicycles.tile_size = 64
+            engine.TEST_TEMP_DIR = os.path.join(out, "no", "such", "dir")
+            res = render(scene, img)
+            ok = bool(res["error"]) and not res.get("image")
+            note = res["error"]
+    elif case in ("border", "border_crop"):
+        # A border render gives the pixels of the whole render inside the
+        # border, placed where Blender's Cycles places them.
+        scene = setup(samples=16, width=200, height=150)
+        skin, world, tris = skin_sphere(scene)
+        write_groom(groom, world, tris, 400)
+        add_fur(scene, groom, skin)
+        whole = render(scene, os.path.join(out, case + "_whole.png"))
+        r = scene.render
+        r.use_border = True
+        r.use_crop_to_border = case == "border_crop"
+        r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y = 0.23, 0.71, 0.31, 0.88
+        res = render(scene, img)
+        # Blender's rounding: single precision, truncated.
+        x0, x1 = (int(np.float32(v) * np.float32(200)) for v in (0.23, 0.71))
+        y0, y1 = (int(np.float32(v) * np.float32(150)) for v in (0.31, 0.88))
+        diff, outside, size = 1.0, 1.0, None
+        if res.get("image") and whole.get("image"):
+            bi = bpy.data.images.load(res["image"])
+            size = tuple(bi.size)
+            b = np.array(bi.pixels[:]).reshape(size[1], size[0], 4)
+            a = np.array(bpy.data.images.load(whole["image"]).pixels[:]).reshape(150, 200, 4)
+            if case == "border_crop":
+                diff = float(np.abs(b - a[y0:y1, x0:x1]).mean())
+                outside = 0.0
+            else:
+                diff = float(np.abs(b[y0:y1, x0:x1] - a[y0:y1, x0:x1]).mean())
+                # Outside the border: transparent, as Blender pads it.
+                mask = np.ones((150, 200), dtype=bool)
+                mask[y0:y1, x0:x1] = False
+                outside = float(b[mask][:, 3].max()) + float(b[mask][:, :3].max() > 0.01)
+        # Stock Cycles gives an image of the same size.
+        scene.render.engine = 'CYCLES'
+        scene.cycles.samples = 4
+        scene.cycles.use_denoising = False
+        ref = render(scene, os.path.join(out, case + "_cycles.png"))
+        ref_size = None
+        if ref.get("image"):
+            ref_size = tuple(bpy.data.images.load(ref["image"]).size)
+        ok = not res["error"] and size is not None and size == ref_size and diff < 0.002 and outside == 0.0 and \
+            res.get("width") == x1 - x0 and res.get("height") == y1 - y0
+        note = "image %s (stock Cycles %s), border %dx%d, mean abs difference with the whole render %.5f" % (
+            size, ref_size, res.get("width", 0), res.get("height", 0), diff)
+    elif case == "border_empty":
+        scene = setup()
+        r = scene.render
+        r.use_border = True
+        r.border_min_x, r.border_max_x = 0.5, 0.502
+        res = render(scene, img)
+        # Blender itself refuses it ("Image too small") before the engine
+        # runs; the addon refuses it as well when called another way.
+        from bicycles import sync
+        try:
+            sync.render_border(r, 160, 120)
+            own = ""
+        except sync.SyncError as e:
+            own = str(e)
+        ok = bool(res["error"]) and not res.get("image") and "no pixels" in own
+        note = "Blender: %s; addon: %s" % (res["error"].strip(), own)
     elif case == "memory_cap":
         # Run with BICYCLES_MEMORY_CAP_GB far too small: a clean error.
         scene = setup()

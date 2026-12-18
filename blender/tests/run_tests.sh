@@ -42,6 +42,13 @@ run fur_wrong_skin
 run fur_moved_skin
 run no_camera
 run cancel
+run progressive
+run tiles
+run tiles_cancel
+run tiles_temp_missing
+run border
+run border_crop
+run border_empty
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
 
