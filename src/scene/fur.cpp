@@ -450,7 +450,11 @@ uint FurProcedural::fur_visibility() const
   if (visibility >= 0) {
     return uint(visibility) & PATH_RAY_VISIBILITY_ALL;
   }
-  return skin_object ? skin_object->get_visibility() : uint(PATH_RAY_VISIBILITY_ALL);
+  /* Only the ray visibility bits: a host that sets more on the skin (all bits
+   * set, say) would make the fur seen by the shadow catcher's rays as well,
+   * as if it were a shadow catcher. */
+  return (skin_object ? skin_object->get_visibility() : uint(PATH_RAY_VISIBILITY_ALL)) &
+         PATH_RAY_VISIBILITY_ALL;
 }
 
 void FurProcedural::generate(Scene *scene, Progress &progress)
