@@ -165,6 +165,16 @@ The Cryptomatte Object pass of the same EXR, each name in a colour of its own mi
 
 `./blender.sh --shadow-catcher --strand-step 2 --samples 16`, then F12, on 18/12/2026: the render over Blender's transparency checkerboard, the ground's shadow catcher leaving only the shadows. Object Properties > Visibility for the Fur object: Blender's own Holdout, then Shadow Catcher and Ray Visibility (Camera, Diffuse, Glossy, Transmission, Volume Scatter, Shadow) for Bicycles, as Blender's Cycles shows them; meshes and lights get them too, and Render > Film and World Properties > Ray Visibility are there for Bicycles. Every second strand (1,968,221), 16 samples, motion blur, 51 s of rendering. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Collection instances through Blender 5.2.0
+
+![Two ALab stoats at frame 1030 rendered by Bicycles through Blender 5.2.0, the right one a collection instance of the left one's meshes and Fur object, its fur instanced with it](docs/blender_alab_stoat_1030_instance.png)
+
+`./blender.sh --render OUT.png --instance --strand-step 2` on 18/12/2026: the stoat's meshes and its Fur object put in a collection, and a second stoat beside the first as a collection instance of it, the way a furred character is linked into a shot. The instance's fur binds to the instance's own skin and follows its transform and motion blur; the groom file was read and bound once for both. Every second strand (1,968,221 strands each, 3,936,442 in all), motion blur over a 0.5 frame shutter, 32 samples, 81 s of rendering on the 2-core test box with `BICYCLES_MEMORY_HEADROOM_GB=0.5`, mean 161.2 of 255 (159.1 for the single stoat: the second stoat is mostly pale fur and shirt). With every strand, both stoats' fur took the degradation ladder's three rungs (spill, 2 motion keys, all 8 chunks of each as linear curves) and still did not fit the 6 GB box: the render stopped with a clean error and a memory report, Blender kept running. The single stoat render above, made again with this change, is the same to the pixel (`oiiotool --diff` passes). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with the Bicycles render of the two ALab stoats, the instancer stoat_instance selected in Object Properties](docs/blender_alab_ui_instance.png)
+
+The same render in stock Blender 5.2.0's UI, with the instancer `stoat_instance` selected. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### A render region in tiles through Blender 5.2.0
 
 ![The ALab stoat's leg and tail fur at frame 1030, a Render Region rendered in tiles by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_border.png)
