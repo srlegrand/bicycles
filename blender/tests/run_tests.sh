@@ -63,6 +63,15 @@ run shading_image_packed
 run shading_unsupported
 run shading_bad_graph
 run shading_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run passes_cycles
+run passes_fur
+run passes_fur_vector
+run passes_tiles
+run passes_border
+run passes_cancel
+run passes_unsupported
+run passes_bad
+run passes_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
 
