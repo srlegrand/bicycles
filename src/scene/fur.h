@@ -99,6 +99,13 @@ class FurProcedural : public Procedural {
 
   void generate(Scene *scene, Progress &progress) override;
 
+  /* Delete the fur chunks this procedural made. Hosts call it before deleting
+   * the procedural itself, since the chunks are its own Hair and Object nodes. */
+  void clear(Scene *scene)
+  {
+    clear_chunks(scene);
+  }
+
   /* Statistics of the last generate. */
   size_t num_strands_rendered() const
   {
