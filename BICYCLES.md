@@ -2,6 +2,20 @@
 
 Fork of Cycles 5.2.0 for dense fur on CPU render farms.
 
+## Try it
+
+From this repository, on Ubuntu 26.04 or Rocky Linux 9 (podman or docker for the build):
+
+| Command | What it does |
+| --- | --- |
+| `./build.sh --test` | Builds Bicycles, runs the fur tests, renders the ALab stoat's fur and opens each image as it is written. |
+| `./build.sh --gaffer --test` | Also downloads Gaffer 1.7.7.0, builds GafferBicycles and renders the ALab fur through Gaffer with motion blur. |
+| `./gaffer.sh` | Opens Gaffer 1.7.7.0 with GafferBicycles and the ALab fur script, ready to render (`--start` starts the interactive render, `--render` renders in batch, `--test` runs the GafferBicycles tests). |
+| `tools/bicycles/alab_prepare.sh` | Downloads the ALab members the tests use (about 8 GB, into `~/Software/alab` or `ALAB_DIR`) and exports the fur. |
+
+The Blender addon has no launcher yet (plan item 7).
+Each launcher prints what is missing (Gaffer, GafferBicycles, the ALab data) and how to get it.
+
 ## Changes from Cycles 5.2.0
 
 - Memory governor (`src/util/memory_governor.*`): budget from the cgroup limit, `MemAvailable` and an optional user cap.
@@ -12,6 +26,8 @@ Fork of Cycles 5.2.0 for dense fur on CPU render farms.
 - Hair and point cloud keys are packed straight into the device table, with no temporary copy of every key at every motion step.
 - `FurProcedural` (`src/scene/fur.*`): render-time binding of a rest groom to a skin mesh, deformed at every skin motion step into chunked Hair nodes. A missing skin mesh or a groom without strands logs a warning and renders without fur, as stock Cycles does with missing data; a groom that cannot be read or does not validate (fewer than 2 control points in a strand, mismatched arrays) stops the render with an error.
 - `CYCLES_NAMESPACE` CMake option, so Bicycles can link into a process that also holds stock Cycles.
+- The memory governor leaves the page cache out of the cgroup's other memory (recently read scene files, textures and this process's own spill files), since the kernel drops it under pressure. Before, reading a 3.4 GB USD file could shrink the budget by 3.4 GB.
+- Every Embree block is checked against the budget, small ones too. Before, blocks under 16 MB were never checked, so a BVH of many small blocks could grow past a cap.
 - GPU devices and Open Image Denoise are off by default.
 
 ## Memory settings
@@ -29,7 +45,7 @@ An empty `BICYCLES_SCRATCH` also turns off moving buffers to disk on a failed BV
 
 ## Local build and test
 
-`./build.sh` builds in an Ubuntu 24.04 container (podman or docker) into `build/linux`. `./build.sh --deps` first installs podman. `./build.sh --test` also renders the fur tests into `build/linux/out`. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. These builds are tuned to the local CPU: local testing only.
+`./build.sh` builds in an Ubuntu 24.04 container (podman or docker) into `build/linux`. `./build.sh --deps` first installs podman. `./build.sh --test` also renders the fur tests into `build/linux/out`, and, when `ALAB_DIR` (default `~/Software/alab`) holds the ALab exports, renders the ALab stoat with `bicycles_alabtest` into `build/linux/out/alab` and, after `--gaffer`, through Gaffer into `build/gaffer-out`, opening each image with `xdg-open` as soon as it is written. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. These builds are tuned to the local CPU: local testing only.
 
 `bicycles_furtest` renders a deforming furred sphere through `FurProcedural`:
 
@@ -55,7 +71,7 @@ Exit codes: 0 rendered, 1 bad arguments or no CPU device, 2 stopped with an erro
 - Skin and props: `alab-techvars.v2.2.0.zip`, the stoat `geocache/animbase/stoat/render_high` cache, the `cameracache/animbase/camera01` camera, and `geo/modelling/stoat_body01/render_high` for the skin UVs.
 - Fur colour: `alab-textures.v2.2.0.zip` (76 GB, only the 18 `stoat_body01_surfaceColor` tiles are needed, 155 MB).
 
-The zips serve byte ranges, so single members can be pulled without the whole download.
+The zips serve byte ranges, so single members can be pulled without the whole download: `tools/bicycles/alab_zip.py list URL [TEXT]` and `get URL DIR MEMBER...` (standard library only) do that, and `tools/bicycles/alab_prepare.sh [ALAB_DIR]` fetches everything below and runs the export.
 
 The exporter converts the USD cubic B-splines to points a Catmull-Rom curve passes through (each segment at t = 0 and 0.5, plus the end), and binds each strand root to its closest point on the skin at that frame. That binding is test-only, not the production binding schema. Each strand's colour is the skin texture at its bound root.
 
@@ -91,6 +107,30 @@ Frame 1030 bound at 1024, all 3,936,441 strands (16/12/2026, 2-core box): the ba
 
 `FurGroom::strand_color`, when set, is written to every fur chunk as the curve attribute `strand_color` (`color` would be read as the standard volume colour attribute).
 
+## GafferBicycles (Gaffer 1.7.7.0)
+
+GafferBicycles is Gaffer 1.7.7.0's Cycles renderer (`src/GafferCycles/IECoreCyclesPreview`) ported to the Cycles 5.2 API and built against Bicycles, as a Gaffer extension for the stock Gaffer 1.7.7.0 release. It registers the renderer `Bicycles` next to Gaffer's own `Cycles` (Cycles 5.1 in that release) and reads the same `cycles:` options, attributes and shaders, so the stock Cycles nodes drive it. Its source is on branch `bicycles-1.7.7.0` of [srlegrand/gaffer-bicycles](https://github.com/srlegrand/gaffer-bicycles/tree/bicycles-1.7.7.0) (`src/GafferBicycles`, `python/GafferBicycles`, `python/GafferBicyclesTest`, `startup/GafferScene/bicyclesRenderer.py`). The Gaffer version and its checksum live in `tools/bicycles/gaffer.env`.
+
+`./build.sh --gaffer` downloads the Gaffer release into `build/gaffer` (`tools/bicycles/gaffer_fetch.sh`, which also makes its CMake files usable where it is unpacked), builds Bicycles against Gaffer's own OpenImageIO 3.0.6, OpenColorIO 2.4.2, Embree 4.4 and oneTBB 2021.13 in namespace `bcl` with position independent code into `build/gaffer-bicycles`, and builds the extension from `../gaffer-bicycles` (or `GAFFER_BICYCLES_SOURCE`) into `build/gafferBicycles`. Every symbol in the extension is hidden, so Gaffer's own Cycles loads in the same process.
+
+Differences from Gaffer's Cycles renderer:
+- Curves with a B-spline, Bezier or other cubic basis are resampled to Catmull-Rom (every segment at t = 0 and 0.5, plus the end), since Cycles only renders Catmull-Rom and linear curves. Before, Gaffer rendered every basis as Catmull-Rom, with the wrong shape. Linear curves render as thick linear curves.
+- Lights become a node of their own type (Cycles 5.2 has one node type per light), replaced when a light changes type.
+- Output denoising is refused with a warning: the output image is never denoised.
+- No OSL, OpenVDB, OpenSubdiv or path guiding in this build.
+- Bicycles' warnings and errors (missing skin, memory) go to Gaffer's messages.
+
+Fur: an `ExternalProcedural` with the file name `bicycles:fur` makes a FurProcedural. Its parameters: `groom` (groom file), `skin` (scene location of the skin mesh), and optional `primPath`, `strandsPerChunk`, `radiusScale`. The fur takes the skin object's transform and motion, and the shader assigned to the procedural's location. Bicycles reads the groom once at render time and deforms it with the skin at every motion step: Gaffer never loads the fur, and motion blur does not load a second fur cache. A skin location that is not in the render, or not a mesh, renders without fur and warns; a groom that cannot be read stops the render with an error. The fur is made again when the skin changes in an interactive render. A subdivision skin is not handled yet (FurProcedural binds to the skin's triangles before Cycles subdivides it): render the skin as polygons.
+
+`.bfur` grooms come from `tools/bicycles/alab_export.py --groom-output` and are test-only, read only when `BICYCLES_TEST_GROOMS=1` (`gaffer.sh` sets it).
+
+Tests, run with `./gaffer.sh --test` (`gaffer test GafferBicyclesTest`):
+- `RendererTest`: Gaffer 1.7.7.0's own tests of its Cycles renderer, run against Bicycles. 66 pass; the 4 OSL and OpenVDB tests are skipped, since this build has neither.
+- `InteractiveBicyclesRenderTest`: Gaffer's interactive render tests for Cycles, run against Bicycles.
+- `FurTest`: fur the right way and the wrong way: deformation blur follows the skin; missing, wrong and non-mesh skin; empty groom; missing groom parameter and file; truncated, corrupt, wrong version and oversized grooms; 0, 1 and 2 control points per strand; a binding outside the skin; a rest skin of the wrong size; interactive edits that remove and add fur and skin; cancelling a render; a tiny memory cap with and without a scratch directory (clean error, exit code 2, never killed).
+
+`./gaffer.sh` writes the ALab script with `tools/bicycles/gaffer_alab.py`: the stoat's skin, props and camera from the ALab USD files through SceneReader, the fur as `bicycles:fur`, lighting as `bicycles_alabtest`, deformation and transform blur over a 0.5 frame shutter, a Render node (batch) and an InteractiveRender with a Catalogue. `WIDTH`, `SAMPLES` and `FRAME` change the render.
+
 ## Groom reader
 
 `FurProcedural` reads files through a loader registered with `fur_register_groom_loader`. The USD loader is not written yet: it needs the USD schema of the binding.
@@ -101,3 +141,4 @@ Frame 1030 bound at 1024, all 3,936,441 strands (16/12/2026, 2-core box): the ba
 - Moving a buffer assumes nothing writes it during the BVH builds. That holds inside one render session; two sessions in one process could break it, so keep one render session per process on the farm.
 - Embree's own BVH memory cannot spill. When it does not fit even after every movable buffer has moved, the render stops with an error and a memory report.
 - The degradation ladder (fewer motion keys, linear curves, strand LOD) is not implemented yet.
+- GafferBicycles links Bicycles built for the local CPU (`-march=native`) and Ubuntu 24.04's C++ library: for local testing, not for the farm (plan item 9).

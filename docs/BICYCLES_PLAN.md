@@ -39,8 +39,13 @@ Status: done 16/12/2026 (see Done).
 
 ### 6. GafferBicycles
 Port GafferCycles to the 5.2 API, build it twice (Cycles and Bicycles), `ExternalProcedural` for fur.
-Built against Gaffer 1.7.7.0 (production, question 3), kept in one place.
-Status: in progress 17/12/2026 23:45 UTC.
+Built against Gaffer 1.7.7.0 (production, question 3), named in one place: `tools/bicycles/gaffer.env`.
+Status: slice 1 done 18/12/2026 (see Done): renderer `Bicycles` as an extension for stock Gaffer 1.7.7.0, fur through `ExternalProcedural` `bicycles:fur`, `./build.sh --gaffer`, `./gaffer.sh`, tests.
+Open:
+- OSL, OpenVDB and OpenSubdiv in the Gaffer build (they need Gaffer's OSL, OpenVDB and OpenSubdiv libraries).
+- Fur on a subdivision skin: FurProcedural binds to the skin's triangles, which a subdivided skin only gets after the fur is made. The ALab test renders the skin as polygons.
+- Building inside the Gaffer branch itself (GafferCycles twice, `setUpBicycles()` in `_gaffer.py`) and a Bicycles project in the dependencies repo. Not needed while the extension works with the stock release.
+- Farm build on Rocky 9 (item 9); the local build uses `-march=native` and Ubuntu 24.04's C++ library.
 
 ### 7. Blender addon
 Render engine `BICYCLES` for stock Blender 5.2.0, own scene sync, Fur object.
@@ -115,6 +120,7 @@ Status: open.
 6. Missing skin and empty groom now stop the render with an error (exit code 2) instead of rendering without fur. Keep that, or render bald with a warning?
    Answered by srlegrand in chat (recorded 16/12/2026): render without fur and log a warning, like stock Cycles. Done in item 5b.
 7. main lacks the 16/12/2026 session's degradation ladder patches (2a2db93d8, c0aa66c2d, 06642d2a8, 1e1001896). Without the fix in them, Embree blocks under 16 MB are never checked against the budget, so `alab_test.sh` case `tiny_cap` renders past a 0.05 GB cap (exit 0, expected 2) on main. Apply them to main, or should a run redo that fix?
+   In part (18/12/2026): a run redid the fix: every Embree block is checked against the budget, and `tiny_cap` and `compare_tiny_cap` pass on main. The ladder's motion-key rung (item 2) is not redone yet, so the question stays open until it is on main.
 
 ## Done
 
@@ -123,3 +129,4 @@ Status: open.
 - 16/12/2026, item 5a slice 1: `bicycles_alabtest` renders one frame of the ALab stoat (3,936,441 strands, 20M points) through FurProcedural with a test-only closest-point binding; `FurGroom::strand_color` adds a per-strand colour attribute. Commits listed in the design doc once they are on GitHub.
 - 16/12/2026, item 5a slice 2: `alab_export.py --bind-frame`, `bicycles_alabtest --compare`, `--max-error`, `--render-reference`, `FurProcedural::read_back_points`, version 2 files. Frame 1030 bound at 1024: median 0.0023 cm, p99 0.45 cm, max 8.6 cm from the baked fur, which moved 3.37 cm (median). Commits listed in the design doc once they are on GitHub.
 - 16/12/2026, item 5b: a missing skin mesh or an empty groom logs a warning and renders without fur (exit 0) instead of stopping. `bicycles_furtest` checks its arguments (negative or non-numeric values used to reach `std::vector::assign` with a huge size) and refuses a groom over the memory budget before building it; `tools/bicycles/furtest_test.sh` runs it the right way and the wrong way from `./build.sh --test`. `bicycles_alabtest --compare` refuses to run without the skin. Commits listed in the design doc once they are on GitHub.
+- 18/12/2026, item 6 slice 1 (GafferBicycles for Gaffer 1.7.7.0): Gaffer 1.7.7.0's Cycles renderer ported to the Cycles 5.2 API and built against Bicycles as an extension for the stock Gaffer release, registered as the renderer `Bicycles` next to Gaffer's own Cycles and driven by the stock Cycles nodes. Fur through `ExternalProcedural` `bicycles:fur`: the ALab stoat (3,936,441 strands) renders through Gaffer with deformation blur, the fur read once at render time. Gaffer's own RendererTest (66 pass, 4 OSL and OpenVDB tests skipped) and interactive render tests pass against Bicycles, and FurTest (17 cases) tries fur the right way and the wrong way. The governor no longer counts the page cache as other memory, and every Embree block is checked against the budget. Commits: gaffer-bicycles branch `bicycles-1.7.7.0` [6fc1a5d51](https://github.com/srlegrand/gaffer-bicycles/commit/6fc1a5d51a1405464ab9e090bbac5e70baf1f137), [2ff0d9da9](https://github.com/srlegrand/gaffer-bicycles/commit/2ff0d9da9763d6dd9278469db532affad9b1cd27), [412d364cc](https://github.com/srlegrand/gaffer-bicycles/commit/412d364ccfc6ecf5711350496ef9fea3889ae5f4), [669c97d6c](https://github.com/srlegrand/gaffer-bicycles/commit/669c97d6c68c0ca6ea7568d67899bc56edda8b35); bicycles main [2fc64df](https://github.com/srlegrand/bicycles/commit/2fc64dfbfa01fdf3713e071e40500eae951104dc), [466ed25](https://github.com/srlegrand/bicycles/commit/466ed25eb10e6c40016515816a798086471754fb), [761bb44](https://github.com/srlegrand/bicycles/commit/761bb445bdc84a206700f6eb630f972bc790c18a), [743b16a](https://github.com/srlegrand/bicycles/commit/743b16adff95cb06ad160b48c22ba3179900cb9a), [89980ec](https://github.com/srlegrand/bicycles/commit/89980eceaf799134427e9085233e235c92019c3e), [3c42b84](https://github.com/srlegrand/bicycles/commit/3c42b84388b84898b1c2cd3c72332e1108945b9d), [d3adca7](https://github.com/srlegrand/bicycles/commit/d3adca77d1c706ddf3406721a451e0a6a6b16cbc).
