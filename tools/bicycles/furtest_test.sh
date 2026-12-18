@@ -297,6 +297,83 @@ for c in 1 5 10 17 18 19 20; do
     "$BIN" "${LIN[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
 
+# Instances: several objects placing one skin mesh share one fur, made once
+# (one set of Hair nodes, its keys and BVH once), each placement with its own
+# transform and object motion. The same picture as one fur per instance.
+I=(--strands 20000 --cvs 8 --instances 3 --camera-distance 9 --samples 4 --width 240 --height 120)
+check instances_shared 0 "$BIN" "${I[@]}" --output "$OUT/instances_shared.png"
+check_log instances_shared "^Fur: 60000 strands rendered, 0 dropped$"
+check_log instances_shared "^Fur placements: 3, fur Hair nodes: 1$"
+# The skins keep their object motion (3 steps) after the fur takes it: before
+# 18/12/2026 the fur took it away and the skin rendered without transform blur.
+check_log instances_shared "^Skin object motion: 3 transforms$"
+check instances_own 0 "$BIN" "${I[@]}" --share-fur 0 --output "$OUT/instances_own.png"
+check_log instances_own "^Fur: 60000 strands rendered, 0 dropped$"
+check_log instances_own "^Fur placements: 3, fur Hair nodes: 3$"
+if command -v oiiotool >/dev/null; then
+  check instances_same_picture 0 "${RUN[@]}" oiiotool "$OUT/instances_shared.png" "$OUT/instances_own.png" \
+    --fail 0.02 --failpercent 0.5 --diff
+fi
+# Memory: 3 instances of 100,000 strands of 16 points at 9 motion steps under
+# a 3 GB cap without a scratch disk. Shared, the fur's keys and BVH are made
+# once and it renders with no rung taken; one fur per instance needs about 3
+# times that and steps down to 2 motion keys.
+MI=(--strands 100000 --cvs 16 --motion-steps 9 --instances 3 --camera-distance 9 --samples 2 --width 240 --height 120)
+check instances_memory 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=3.0 "$BIN" "${MI[@]}" \
+  --output "$OUT/instances_memory.png"
+check_log instances_memory "^Degradation: none$"
+check_log instances_memory "^Fur: 300000 strands rendered"
+check_peak instances_memory 3.0
+check instances_memory_own 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=3.0 "$BIN" "${MI[@]}" --share-fur 0 \
+  --output "$OUT/x.png"
+check_log instances_memory_own "^Degradation: motion_keys$"
+check_peak instances_memory_own 3.0
+# Linear curves on a shared fur: a chunk goes linear only when it is far
+# enough at every placement.
+check instances_linear 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
+  --camera-distance 4 --output "$OUT/x.png" "${R[@]}"
+check_log instances_linear "^Linear curves: 20 of 20 chunks, 400000 strands$"
+check_log instances_linear "^Degradation: motion_keys,linear_curves$"
+# The linear step down of 20 chunks peaks up to 1 % over the cap with one
+# instance as with two (1194 to 1241 MiB, 18/12/2026; plan item 2, open), so
+# the peak is checked against 1.25 GB here.
+check_peak instances_linear 1.25
+check instances_linear_close 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
+  --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
+check_log instances_linear_close "^Linear curves: [0-7] of 20 chunks"
+check_log instances_linear_close "^Error: Embree BVH build failed"
+# No peak check here: when even linear curves do not fit, the step down can
+# leave a few MB over the cap, as ladder_linear_exhausted (plan item 2, open).
+check instances_chunks 0 "$BIN" "${I[@]}" --chunk 7000 --output "$OUT/x.png"
+check_log instances_chunks "^Fur placements: 3, fur Hair nodes: 3$"
+check instances_no_motion 0 "$BIN" "${I[@]}" --motion 0 --output "$OUT/x.png"
+check_log instances_no_motion "^Fur: 60000 strands rendered"
+check instances_subdiv 0 "$BIN" "${I[@]}" --subdiv 1 --output "$OUT/x.png"
+check_log instances_subdiv "^Fur: 60000 strands rendered"
+# Wrong way: an instance object holding another mesh gets no fur, with a
+# warning; no skin, an empty groom, bad options, a cancel, a tiny cap.
+check instances_mismatch 0 "$BIN" "${I[@]}" --instance-mismatch 1 --output "$OUT/x.png"
+check_log instances_mismatch "WARNING.*instance object other does not hold the skin object's mesh, no fur there"
+check_log instances_mismatch "^Fur placements: 3, fur Hair nodes: 1$"
+check instances_no_skin 0 "$BIN" "${I[@]}" --no-skin 1 --output "$OUT/x.png"
+check_log instances_no_skin "no skin mesh to bind the groom to, rendering without fur"
+check_log instances_no_skin "^Fur: 0 strands rendered"
+check instances_empty 0 "$BIN" "${I[@]}" --strands 0 --output "$OUT/x.png"
+check_log instances_empty "^Fur: 0 strands rendered"
+check instances_zero 1 "$BIN" --instances 0
+check instances_too_many 1 "$BIN" --instances 65
+check instances_text 1 "$BIN" --instances two
+check share_fur_bad 1 "$BIN" --share-fur 2
+check mismatch_bad 1 "$BIN" --instance-mismatch yes
+check instances_one_cvs 2 "$BIN" "${I[@]}" --cvs 1 --output "$OUT/x.png"
+check instances_cancelled 3 "$BIN" --strands 20000 --cvs 8 --instances 8 --camera-distance 20 --samples 100000 \
+  --width 160 --height 120 --cancel-after 3 --output "$OUT/x.png"
+check instances_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.02 BICYCLES_SCRATCH= "$BIN" "${I[@]}" --output "$OUT/x.png"
+check instances_many 0 "$BIN" --strands 2000 --cvs 8 --instances 64 --camera-distance 120 --samples 2 \
+  --width 320 --height 80 --output "$OUT/x.png"
+check_log instances_many "^Fur: 128000 strands rendered"
+check_log instances_many "^Fur placements: 64, fur Hair nodes: 1$"
+
 if [ "$FAILED" = 0 ]; then
   echo "All furtest cases passed."
 fi

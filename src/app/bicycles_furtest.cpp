@@ -72,6 +72,13 @@ struct Args {
   CurveShapeType hair_shape = CURVE_THICK;
   /* Distance of the camera from the sphere's centre. */
   double camera_distance = 4.2;
+  /* Furred spheres side by side, each an object placing the same skin mesh. */
+  int instances = 1;
+  /* Instances share one fur (FurProcedural's instance objects), or each gets
+   * a fur of its own (as before instances could share). */
+  bool share_fur = true;
+  /* Also hand the fur an instance object holding another mesh. */
+  bool instance_mismatch = false;
   string output = "furtest.png";
 };
 
@@ -96,6 +103,7 @@ static void usage()
           "                        [--chunk N] [--motion 0|1] [--motion-steps N] [--no-skin 0|1]\n"
           "                        [--subdiv 0|1|2] [--cancel-after SECONDS]\n"
           "                        [--hair-shape thick|linear|ribbon] [--camera-distance D]\n"
+          "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
           "                        [--output FILE]\n");
 }
 
@@ -165,6 +173,19 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--subdiv") {
       ok &= parse_int(v, a.subdiv) && a.subdiv >= 0 && a.subdiv <= 2;
+    }
+    else if (k == "--instances") {
+      ok &= parse_int(v, a.instances) && a.instances >= 1 && a.instances <= 64;
+    }
+    else if (k == "--share-fur") {
+      int b = 0;
+      ok &= parse_int(v, b) && (b == 0 || b == 1);
+      a.share_fur = b != 0;
+    }
+    else if (k == "--instance-mismatch") {
+      int b = 0;
+      ok &= parse_int(v, b) && (b == 0 || b == 1);
+      a.instance_mismatch = b != 0;
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
@@ -429,20 +450,69 @@ int main(const int argc, const char **argv)
     }
   }
 
-  Object *skin_object = scene->create_node<Object>();
-  skin_object->name = ustring("skin");
-  skin_object->set_geometry(skin);
-  skin_object->set_tfm(transform_identity());
-
-  /* Fur. */
-  FurProcedural *fur = scene->create_node<FurProcedural>();
-  fur->name = ustring("fur");
-  if (!args.no_skin) {
-    fur->set_skin_object(skin_object);
+  /* One object per instance, all placing the same skin mesh, side by side
+   * along X. With more than one instance and motion blur, each also moves
+   * up over the shutter, by more the further right it is. */
+  vector<Object *> skin_objects;
+  for (int k = 0; k < args.instances; k++) {
+    Object *object = scene->create_node<Object>();
+    object->name = ustring(k == 0 ? string("skin") : string_printf("skin%d", k));
+    object->set_geometry(skin);
+    const float x = (float(k) - 0.5f * float(args.instances - 1)) * 2.6f;
+    object->set_tfm(transform_translate(x, 0.0f, 0.0f));
+    if (args.instances > 1 && args.motion) {
+      array<Transform> motion(args.motion_steps);
+      for (int t = 0; t < args.motion_steps; t++) {
+        const float time = -1.0f + 2.0f * float(t) / float(args.motion_steps - 1);
+        motion[t] = transform_translate(x, 0.04f * float(k + 1) * time, 0.0f);
+      }
+      object->set_motion(motion);
+    }
+    skin_objects.push_back(object);
   }
-  fur->set_shader(fur_shader);
-  fur->set_strands_per_chunk(args.chunk);
-  fur->set_groom(std::move(groom));
+  Object *skin_object = skin_objects.front();
+
+  /* Fur: one placed on every instance, or one per instance, each with its
+   * own copy of the groom. */
+  vector<FurProcedural *> furs;
+  const int num_furs = args.share_fur ? 1 : args.instances;
+  for (int k = 0; k < num_furs; k++) {
+    FurProcedural *f = scene->create_node<FurProcedural>();
+    f->name = ustring("fur");
+    if (!args.no_skin) {
+      f->set_skin_object(skin_objects[k]);
+      if (args.share_fur) {
+        array<Node *> others;
+        for (size_t i = 1; i < skin_objects.size(); i++) {
+          others.push_back_slow(skin_objects[i]);
+        }
+        if (args.instance_mismatch) {
+          /* Wrong way: an object holding another mesh. */
+          Mesh *other = scene->create_node<Mesh>();
+          other->name = ustring("other");
+          other->set_used_shaders(skin_shaders);
+          build_sphere(other, 8, 16);
+          Object *o = scene->create_node<Object>();
+          o->name = ustring("other");
+          o->set_geometry(other);
+          o->set_tfm(transform_translate(0.0f, 1.6f, 0.0f));
+          others.push_back_slow(o);
+        }
+        f->set_instance_objects(others);
+      }
+    }
+    f->set_shader(fur_shader);
+    f->set_strands_per_chunk(args.chunk);
+    if (k + 1 < num_furs) {
+      FurGroom copy = groom;
+      f->set_groom(std::move(copy));
+    }
+    else {
+      f->set_groom(std::move(groom));
+    }
+    furs.push_back(f);
+  }
+  FurProcedural *fur = furs.front();
 
   Pass *pass = scene->create_node<Pass>();
   pass->set_name(ustring("combined"));
@@ -454,12 +524,14 @@ int main(const int argc, const char **argv)
   buffer_params.full_width = args.width;
   buffer_params.full_height = args.height;
 
-  printf("Strands %d, CVs per strand %d, motion %s, chunk %d, skin %s\n",
+  printf("Strands %d, CVs per strand %d, motion %s, chunk %d, skin %s, %d instance(s), %s\n",
          args.strands,
          args.cvs,
          args.motion ? string_printf("%d steps", args.motion_steps).c_str() : "off",
          args.chunk,
-         args.subdiv ? "subdivision" : "triangles");
+         args.subdiv ? "subdivision" : "triangles",
+         args.instances,
+         args.share_fur ? "one fur" : "one fur each");
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 
   const double t0 = time_dt();
@@ -495,9 +567,25 @@ int main(const int argc, const char **argv)
   if (!error.empty()) {
     printf("Error: %s\n", error.c_str());
   }
-  printf("Fur: %zu strands rendered, %zu dropped\n",
-         fur->num_strands_rendered(),
-         fur->num_strands_dropped());
+  /* Strands of every placement, the same whether instances share a fur. */
+  size_t rendered = 0, dropped = 0, placements = 0, hair_nodes = 0;
+  for (const FurProcedural *f : furs) {
+    const size_t places = f->num_placements_rendered();
+    rendered += f->num_strands_rendered() * places;
+    dropped += f->num_strands_dropped() * std::max<size_t>(places, 1);
+    placements += places;
+    hair_nodes += places > 0 ? f->num_chunks() : 0;
+  }
+  printf("Fur: %zu strands rendered, %zu dropped\n", rendered, dropped);
+  printf("Fur placements: %zu, fur Hair nodes: %zu\n", placements, hair_nodes);
+  /* The skins keep their own object motion once the fur took it: before
+   * 18/12/2026 the fur's objects took the skin's motion array away (socket
+   * array setters steal it), so the skin rendered without transform blur. */
+  size_t skin_motion = SIZE_MAX;
+  for (const Object *o : skin_objects) {
+    skin_motion = std::min(skin_motion, o->get_motion().size());
+  }
+  printf("Skin object motion: %zu transforms\n", skin_motion);
   printf("Linear curves: %zu of %zu chunks, %zu strands\n",
          fur->num_chunks_linear(),
          fur->num_chunks(),
