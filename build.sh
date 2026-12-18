@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Builds Bicycles for local testing on Linux: ./build.sh [--deps] [--test]
-#   --deps  install what the build itself needs first: podman, through apt (Ubuntu 26.04) or dnf (Rocky Linux 9)
-#   --test  render the fur tests into build/linux/out and run the spill test when the build is done
+# Builds Bicycles for local testing on Linux: ./build.sh [--deps] [--gaffer] [--test]
+#   --deps    install what the build itself needs first: podman, through apt (Ubuntu 26.04) or dnf (Rocky Linux 9)
+#   --gaffer  also build GafferBicycles for Gaffer 1.7.7.0 (tools/bicycles/gaffer.env): downloads that Gaffer
+#             release into build/gaffer, builds Bicycles against its libraries into build/gaffer-bicycles and
+#             the GafferBicycles extension from ../gaffer-bicycles into build/gafferBicycles (./gaffer.sh runs it)
+#   --test    render the fur tests into build/linux/out and run the spill test when the build is done; with the
+#             ALab data (tools/bicycles/alab_prepare.sh), also render the ALab fur and open each image as it lands
 # The build runs in an Ubuntu 24.04 container (podman, or docker if that is what is installed), so nothing else is
 # needed on this machine. The container builds OpenColorIO 2.5.0 from source, the version Blender 5.2.0 uses. The
 # binaries are tuned to this machine's CPU: they are for local testing, not for the farm.
@@ -10,11 +14,12 @@ cd "$(dirname "$0")"
 
 [ "$(uname -s)" = Linux ] || { echo "This is the Linux build."; exit 1; }
 
-DEPS=0 TEST=0
+DEPS=0 TEST=0 GAFFER=0
 for a in "$@"; do
   case "$a" in
     --deps) DEPS=1 ;;
     --test) TEST=1 ;;
+    --gaffer) GAFFER=1 ;;
     \#*) break ;; # the rest of a line pasted with its comment: zsh passes "# ..." on as arguments
     *) echo "unknown option $a"; exit 1 ;;
   esac
@@ -57,6 +62,44 @@ cmake -G Ninja -S /src -B /src/build/linux \
 cmake --build /src/build/linux
 '
 
+if [ "$GAFFER" = 1 ]; then
+  . tools/bicycles/gaffer.env
+  GAFFER_BICYCLES_SOURCE=${GAFFER_BICYCLES_SOURCE:-$(cd .. && pwd)/gaffer-bicycles}
+  if [ ! -f "$GAFFER_BICYCLES_SOURCE/src/GafferBicycles/CMakeLists.txt" ]; then
+    echo "GafferBicycles source not found in $GAFFER_BICYCLES_SOURCE. Clone it next to this repository:"
+    echo "  git clone -b $GAFFER_BICYCLES_BRANCH https://github.com/srlegrand/gaffer-bicycles.git $GAFFER_BICYCLES_SOURCE"
+    echo "or set GAFFER_BICYCLES_SOURCE to your clone (branch $GAFFER_BICYCLES_BRANCH)."
+    exit 1
+  fi
+  GAFFER_ROOT=$(tools/bicycles/gaffer_fetch.sh build/gaffer | tail -n 1)
+  # Gaffer's CMake files hold absolute paths, so the container sees the
+  # repository, Gaffer and the GafferBicycles source at their own paths.
+  "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":"$PWD":Z -v "$GAFFER_BICYCLES_SOURCE":"$GAFFER_BICYCLES_SOURCE":Z \
+    -e GAFFER_ROOT="$GAFFER_ROOT" -e GAFFER_BICYCLES_SOURCE="$GAFFER_BICYCLES_SOURCE" \
+    -w "$PWD" "$IMAGE" bash -euo pipefail -c '
+# Bicycles against the OpenImageIO, OpenColorIO, Embree and oneTBB of the Gaffer release,
+# in namespace bcl and position independent, so it links into a Gaffer
+# extension next to the Cycles that Gaffer ships.
+cmake -G Ninja -S "$PWD" -B "$PWD/build/gaffer-bicycles" \
+  -DCMAKE_BUILD_TYPE=Release -DWITH_LIBS_PRECOMPILED=OFF -DCMAKE_PREFIX_PATH="$GAFFER_ROOT" \
+  -DEMBREE_ROOT_DIR="$GAFFER_ROOT" -DTBB_ROOT_DIR="$GAFFER_ROOT" \
+  -DCYCLES_NAMESPACE=bcl -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DWITH_CYCLES_ALEMBIC=OFF -DWITH_CYCLES_OPENIMAGEDENOISE=OFF -DWITH_CYCLES_OPENSUBDIV=OFF \
+  -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_USD=OFF \
+  -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
+  -DWITH_CYCLES_DEVICE_HIP=OFF -DWITH_CYCLES_DEVICE_HIPRT=OFF -DWITH_CYCLES_DEVICE_METAL=OFF \
+  -DWITH_CYCLES_DEVICE_ONEAPI=OFF -DWITH_CYCLES_NATIVE_ONLY=ON -DWITH_CYCLES_PATH_GUIDING=OFF \
+  -DWITH_GTESTS=OFF
+cmake --build "$PWD/build/gaffer-bicycles"
+cmake -G Ninja -S "$GAFFER_BICYCLES_SOURCE/src/GafferBicycles" -B "$PWD/build/gafferBicycles-build" \
+  -DGAFFER_ROOT="$GAFFER_ROOT" -DBICYCLES_SOURCE="$PWD" -DBICYCLES_BUILD="$PWD/build/gaffer-bicycles"
+cmake --build "$PWD/build/gafferBicycles-build"
+rm -rf "$PWD/build/gafferBicycles"
+cmake --install "$PWD/build/gafferBicycles-build" --prefix "$PWD/build/gafferBicycles"
+'
+  echo "GafferBicycles for Gaffer $GAFFER_VERSION in build/gafferBicycles. ./gaffer.sh opens it."
+fi
+
 if [ "$TEST" = 1 ]; then
   "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -w /src/build/linux "$IMAGE" bash -uo pipefail -c '
 mkdir -p out
@@ -93,5 +136,45 @@ echo "Spill test exit code $? (0 means every check passed)."
     echo "ALab test exit code $ALAB (0 means every case passed)."
   else
     echo "python3 is missing on this machine: skipped tools/bicycles/alab_test.sh."
+  fi
+fi
+
+if [ "$TEST" = 1 ]; then
+  # ALab fur, the gold standard: the stoat at frame 1030 with its fur bound at
+  # 1024. Each image opens in the image viewer as soon as it is written.
+  ALAB_DIR=${ALAB_DIR:-$HOME/Software/alab}
+  open_image() {
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null; then
+      xdg-open "$1" >/dev/null 2>&1 &
+    fi
+    echo "Image: $1"
+  }
+  if [ -f "$ALAB_DIR/stoat_1030_from_1024.balb" ]; then
+    mkdir -p build/linux/out/alab
+    if "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -v "$ALAB_DIR":/alab:ro,Z -w /src "$IMAGE" \
+      ./build/linux/bin/bicycles_alabtest --input /alab/stoat_1030_from_1024.balb --compare 1 --aim-skin 2 \
+        --width 1280 --samples 32 --output build/linux/out/alab/stoat_1030_standalone.png; then
+      open_image build/linux/out/alab/stoat_1030_standalone.png
+    else
+      echo "bicycles_alabtest on the ALab stoat failed (exit code $?)."
+    fi
+    if [ -f build/gafferBicycles/lib/libGafferBicycles.so ]; then
+      # Through Gaffer 1.7.7.0 and GafferBicycles, with motion blur.
+      if ALAB_DIR="$ALAB_DIR" ./gaffer.sh --render; then
+        if command -v oiiotool >/dev/null; then
+          oiiotool build/gaffer-out/alab_fur.exr --ch R,G,B --powc 0.4545 -d uint8 -o build/gaffer-out/alab_fur.png
+          open_image build/gaffer-out/alab_fur.png
+        else
+          open_image build/gaffer-out/alab_fur.exr
+        fi
+      else
+        echo "The Gaffer ALab render failed (exit code $?)."
+      fi
+    else
+      echo "GafferBicycles is not built: ./build.sh --gaffer --test also renders the ALab fur through Gaffer."
+    fi
+  else
+    echo "No ALab data in $ALAB_DIR: tools/bicycles/alab_prepare.sh downloads it (about 8 GB), then"
+    echo "./build.sh --test renders the ALab fur as well."
   fi
 fi
