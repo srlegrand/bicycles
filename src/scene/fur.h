@@ -159,6 +159,17 @@ class FurProcedural : public Procedural {
 
   bool load_groom(Progress &progress);
   bool bind(const SkinSurface &surface, Progress &progress);
+  /* RAM the chunks' buffers, and the scene's curve key table that packs them for
+   * the render, take beyond what they hold now when the keys are made at
+   * `attr_steps` position steps, counting only the buffers the memory
+   * governor cannot place on disk: those below the spill size, or every buffer
+   * when `spill_usable` is false. These land in RAM whatever the budget says. */
+  size_t ram_bytes_for_keys(int attr_steps, bool spill_usable) const;
+  /* Degradation ladder before the keys are made: when the fur's keys at every
+   * motion step would not fit the memory budget, moves idle buffers to disk,
+   * then drops to 2 motion keys. Returns false, with the render stopped by an
+   * error, when even that does not fit. */
+  bool fit_keys_in_budget(int skin_time_steps, int skin_attr_steps, Progress &progress);
   void build_chunks(Scene *scene);
   void clear_chunks(Scene *scene);
 

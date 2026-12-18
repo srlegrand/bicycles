@@ -15,8 +15,10 @@
 
 #include "util/boundbox.h"
 #include "util/log.h"
+#include "util/memory_governor.h"
 #include "util/progress.h"
 #include "util/set.h"
+#include "util/spill_alloc.h"
 #include "util/tbb.h"
 #include "util/transform.h"
 
@@ -489,13 +491,19 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
 
   build_chunks(scene);
 
-  progress.set_status("Updating Fur", "Deforming strands");
-
   const array<int> &triangles = *surface.triangles;
   const size_t num_verts = surface.num_verts;
   const Attribute *skin_P = surface.P;
   const bool use_motion = skin->get_use_motion_blur() && skin_P->has_motion();
   const int skin_time_steps = use_motion ? int(skin->get_motion_steps()) : 1;
+
+  if (!fit_keys_in_budget(skin_time_steps, use_motion ? skin_P->num_motion_steps() : 1, progress))
+  {
+    clear_chunks(scene);
+    return;
+  }
+
+  progress.set_status("Updating Fur", "Deforming strands");
   /* Degradation ladder: 2 keys, the skin's first and last time steps (shutter
    * open and close). Attribute step 0 of a 2 step Hair is its first time step. */
   const bool reduce = use_motion && motion_keys_reduced_ && skin_time_steps > 2 &&
@@ -619,6 +627,110 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
            << " chunks, " << num_attr_steps << " motion step(s)"
            << (reduce ? " (degradation ladder: shutter open and close only)." : ".");
+}
+
+size_t FurProcedural::ram_bytes_for_keys(const int attr_steps, const bool spill_usable) const
+{
+  const size_t spill_min = MemoryGovernor::instance().spill_min_size();
+  /* Bytes of one buffer that stay in RAM. Attribute buffers carry 4 bytes of
+   * padding for Embree (see attribute_alloc_bytes in scene/attribute.cpp). */
+  auto in_ram = [&](const size_t bytes) -> size_t {
+    return (spill_usable && bytes >= spill_min) ? 0 : bytes;
+  };
+  const bool has_color = !groom_.strand_color.empty();
+  size_t total = 0;
+  /* Keys and radii packed for the render (a float4 per key and step, in the
+   * scene's one curve key table, see geometry_attributes.cpp), beyond what the
+   * table holds for these chunks now. */
+  size_t table_bytes = 0;
+  for (const Chunk &chunk : chunks_) {
+    const Hair *hair = chunk.hair;
+    const bool same_size = hair->num_keys() == chunk.num_cvs &&
+                           hair->num_curves() == chunk.count;
+    const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
+    /* Position steps already allocated at this size are reused. */
+    const int held_steps = (same_size && attr_P != nullptr) ? attr_P->num_motion_steps() : 0;
+    const size_t step_bytes = in_ram(chunk.num_cvs * sizeof(packed_float3) + 4);
+    total += size_t(std::max(attr_steps - held_steps, 0)) * step_bytes;
+    table_bytes += size_t(std::max(attr_steps - held_steps, 0)) * chunk.num_cvs * sizeof(float4);
+    if (!same_size) {
+      total += in_ram(chunk.num_cvs * sizeof(float));       /* radius */
+      total += 2 * in_ram(chunk.count * sizeof(int));       /* first key, shader */
+      if (has_color) {
+        total += in_ram(chunk.count * sizeof(packed_float3) + 4);
+      }
+    }
+  }
+  return total + in_ram(table_bytes);
+}
+
+bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
+                                       const int skin_attr_steps,
+                                       Progress &progress)
+{
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  const bool can_reduce = skin_time_steps > 2 && skin_attr_steps == skin_time_steps;
+  const int steps = (motion_keys_reduced_ && can_reduce) ? 2 : skin_attr_steps;
+
+  /* Buffers at or above the spill size go to the scratch disk when they do not
+   * fit, if the scratch disk can take them all. */
+  const string scratch = governor.scratch_dir();
+  const size_t all_bytes = ram_bytes_for_keys(steps, false);
+  const bool spill_usable = !scratch.empty() &&
+                            spill_scratch_usable(scratch, all_bytes, nullptr);
+  size_t need = ram_bytes_for_keys(steps, spill_usable);
+  if (need == 0 || governor.fits_in_ram(need)) {
+    return true;
+  }
+
+  /* First rung: move idle buffers (the skin's and other geometry's) to disk.
+   * Nothing writes them while procedurals generate. */
+  size_t moved = 0;
+  string not_moved;
+  {
+    const SpillMigrationWindow window;
+    moved = spill_migrate(governor.ram_shortfall(need), &not_moved);
+  }
+  if (moved > 0) {
+    LOG_WARNING << "Bicycles: fur " << name << " needs " << string_human_readable_size(need)
+                << " of RAM for its keys at " << steps << " motion step(s): moved "
+                << string_human_readable_size(moved) << " of other buffers to disk. "
+                << governor.describe();
+  }
+  if (governor.fits_in_ram(need)) {
+    return true;
+  }
+
+  /* Next rung: 2 motion keys, chosen before the keys at every step are made, so
+   * the fur never holds more than the budget for a moment. */
+  if (steps > 2 && can_reduce) {
+    const size_t need_2 = ram_bytes_for_keys(2, spill_usable);
+    if (governor.fits_in_ram(need_2)) {
+      motion_keys_reduced_ = true;
+      LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
+                     "close) instead of "
+                  << steps << " for " << name << ", chosen before its keys were made: they need "
+                  << string_human_readable_size(need) << " of RAM at " << steps << " keys and "
+                  << string_human_readable_size(need_2)
+                  << " at 2, and the memory budget does not leave room for "
+                  << string_human_readable_size(need) << ". " << governor.describe();
+      return true;
+    }
+    need = need_2;
+  }
+
+  const string message = string_printf(
+      "Fur %s: its strands need %s of RAM at %d motion key(s), more than the memory budget "
+      "leaves%s. %s",
+      name.c_str(),
+      string_human_readable_size(need).c_str(),
+      (steps > 2 && can_reduce) ? 2 : steps,
+      (moved == 0 && !not_moved.empty()) ? (", and nothing could move to disk: " + not_moved).c_str() :
+                                           "",
+      governor.describe().c_str());
+  LOG_ERROR << message;
+  progress.set_error(message);
+  return false;
 }
 
 bool FurProcedural::can_reduce_motion_keys() const
