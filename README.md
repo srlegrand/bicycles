@@ -35,6 +35,10 @@ The same frame rendered by Bicycles from stock Blender 5.2.0 with the Bicycles a
 
 The same shot with the fur material's node tree changed to a Principled Hair BSDF (Chiang model, direct colouring from the groom's `strand_color`, roughness 0.4, radial roughness 0.6): `./blender.sh --render OUT.png --fur-shader hair`, 18/12/2026. The pale strand colours give near-white, glinting fur; at 32 samples the glints are still noisy. All 3,936,441 strands, motion blur, mean 0.629 (0.624 with the Principled BSDF), 151 s for the whole command on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+![The ALab stoat at frame 1030, its fur colour graded with RGB Curves and a Float Curve by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_graded.png)
+
+The same shot with the fur colour graded in the fur material by curve nodes, which Bicycles now renders: an RGB Curves S curve on the groom's `strand_color`, times a Float Curve on Hair Info Intercept that darkens each strand toward its root (`./blender.sh --render OUT.png --fur-grade`, 18/12/2026). All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 71 s of rendering on the 2-core test box. Mean brightness 155.9 of 255 against 159.2 without the grade; the render without `--fur-grade`, made in the same run, is the same to the byte as the one above. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ![The ALab stoat at frame 1030 through the shot camera, rendered by Bicycles in Blender 5.2.0](docs/blender_alab_stoat_1030_shot.png)
 
 Through the shot camera itself (`./blender.sh --render OUT.png --zoom 0`), same settings, 57 s. Only the stoat's geocache is loaded, not the lab set. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
@@ -52,6 +56,10 @@ The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Anim
 ![Stock Blender 5.2.0 with the ALab stoat's fur material in the Shader Editor and the finished Bicycles render](docs/blender_alab_ui_fur_material.png)
 
 `./blender.sh --fur-shader hair --strand-step 2`, then F12, on 18/12/2026: the fur material's node tree in the Shader Editor (Attribute `strand_color` into a Principled Hair BSDF), the finished render beside it (32 samples, every second strand, 1,968,221 strands, 2 min 26 s in the UI on the 2-core test box) and the Fur object's Material in the Bicycles Fur panel. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with the ALab stoat's graded fur material, RGB Curves and Float Curve, in the Shader Editor beside the finished Bicycles render](docs/blender_alab_ui_curves.png)
+
+`./blender.sh --fur-grade --strand-step 2 --samples 16`, then F12, on 18/12/2026: the fur material in the Shader Editor (Attribute `strand_color` through RGB Curves, Curves Info Intercept through a Float Curve, multiplied into the Principled BSDF) beside the finished render, every second strand (1,968,221), 16 samples, 68 s in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ### Render passes through Blender 5.2.0
 
