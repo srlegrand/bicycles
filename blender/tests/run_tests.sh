@@ -49,6 +49,20 @@ run tiles_temp_missing
 run border
 run border_crop
 run border_empty
+run shading_all_nodes
+run shading_textures
+run shading_udim
+run shading_normal_map
+run shading_world
+run shading_color_attribute
+run shading_groups
+run shading_fur_material
+run shading_image_missing
+run shading_image_corrupt
+run shading_image_packed
+run shading_unsupported
+run shading_bad_graph
+run shading_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
 

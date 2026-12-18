@@ -20,6 +20,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 import bicycles  # noqa: E402
 from bicycles import engine  # noqa: E402
 
@@ -133,7 +134,11 @@ def main():
     ok, note = False, ""
     res = {}
 
-    if case == "basic":
+    if case.startswith("shading_"):
+        import test_shading
+        ok, note, res = test_shading.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
+                                         has_warning)
+    elif case == "basic":
         # The default scene, against stock Cycles in the same Blender.
         scene = setup(samples=16)
         res = render(scene, img)
