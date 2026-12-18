@@ -193,6 +193,7 @@ def world_description(scene):
 
 def world_with_graph(scene, warnings):
     d = world_description(scene)
+    d["lightgroup"] = (getattr(scene.world, "lightgroup", "") or "") if scene.world is not None else ""
     g = shading.world_graph(scene.world, warnings) if scene.world is not None else None
     if g is not None:
         d["graph"] = g
@@ -231,10 +232,19 @@ def asset_name(ob):
     return ob.name
 
 
-def light_description(obj, matrices):
+def lightgroup(inst):
+    """Light group of an object instance, as Blender's Cycles: the object's,
+    or its instancer's when the object has none."""
+    group = getattr(inst.object.original, "lightgroup", "") or ""
+    if not group and inst.is_instance and inst.parent is not None:
+        group = getattr(inst.parent.original, "lightgroup", "") or ""
+    return group
+
+
+def light_description(obj, matrices, group=""):
     light = obj.data
     d = {"name": obj.name, "type": light.type, "matrices": matrices, "color": tuple(light.color[:3]),
-         "energy": float(light.energy), "asset_name": asset_name(obj)}
+         "energy": float(light.energy), "asset_name": asset_name(obj), "lightgroup": group}
     if light.type == 'SUN':
         d["angle"] = float(light.angle)
     elif light.type in {'POINT', 'SPOT'}:
@@ -334,6 +344,9 @@ def scene_description(engine, depsgraph, module):
         "meshes": [],
         "furs": [],
         "passes": [(name, cycles_type) for name, _, _, cycles_type in passes.enabled(depsgraph.view_layer)],
+        # Light groups, each a Combined pass "Combined_<name>", as Blender's
+        # Cycles.
+        "lightgroups": passes.lightgroups(depsgraph.view_layer),
         # Cryptomatte, as Blender's Cycles: the types asked for and the number
         # of RGBA passes each.
         "cryptomatte": {"types": [kind for kind, _ in passes.cryptomatte(depsgraph.view_layer)],
@@ -358,7 +371,7 @@ def scene_description(engine, depsgraph, module):
             matrices = [matrix16(inst.matrix_world)]
         matrices = np.concatenate(matrices)
         if ob.type == 'LIGHT':
-            desc["lights"].append(light_description(ob, matrices))
+            desc["lights"].append(light_description(ob, matrices, lightgroup(inst)))
             continue
         if ob.type not in MESH_TYPES:
             continue
@@ -371,7 +384,7 @@ def scene_description(engine, depsgraph, module):
         entry = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
                  "verts": verts, "tris": tris, "tri_material": mat, "tri_smooth": smooth,
                  "matrices": matrices, "materials": materials, "attributes": attrs,
-                 "pass_index": int(ob.pass_index),
+                 "pass_index": int(ob.pass_index), "lightgroup": lightgroup(inst),
                  # Cryptomatte Object and Asset names, as Blender's Cycles:
                  # instances share their object's name.
                  "object_name": ob.original.name, "asset_name": asset_name(ob)}
@@ -403,7 +416,9 @@ def scene_description(engine, depsgraph, module):
         d = {"name": ob.name, "filepath": path, "strand_step": fur.strand_step, "radius_scale": fur.radius_scale,
              "chunk": fur.chunk, "color": tuple(fur.color), "roughness": fur.roughness,
              "skin": mesh_index.get(fur.skin.name, -1) if fur.skin else -1,
-             "pass_index": int(ob.pass_index)}
+             "pass_index": int(ob.pass_index),
+             # The Fur object's light group; empty takes the skin's.
+             "lightgroup": ob.lightgroup or ""}
         if fur.material is not None:
             d["material_pass_index"] = int(fur.material.pass_index)
             d["material_name"] = fur.material.name

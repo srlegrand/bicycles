@@ -990,12 +990,18 @@ const PassKind pass_kinds[] = {
     {"emission", PASS_EMISSION, 3},
     {"background", PASS_BACKGROUND, 3},
     {"ao", PASS_AO, 3},
+    /* Shader AOVs, named as the view layer's AOVs: AOV Output nodes of the
+     * same name write into them. */
+    {"aov_color", PASS_AOV_COLOR, 4},
+    {"aov_value", PASS_AOV_VALUE, 1},
 };
 
 struct PassRequest {
   string name; /* Blender's name, also the Cycles pass name. */
   PassType type;
   int channels;
+  /* Light group of a Combined pass of one light group, else empty. */
+  string lightgroup;
 };
 
 /* desc["passes"]: a list of (name, type) pairs, type as in pass_kinds. */
@@ -1039,7 +1045,37 @@ vector<PassRequest> get_passes(PyObject *desc)
         throw InputError{string("pass '") + name + "' is listed twice"};
       }
     }
-    passes.push_back({name, kind->pass_type, kind->channels});
+    passes.push_back({name, kind->pass_type, kind->channels, ""});
+  }
+
+  /* desc["lightgroups"]: the view layer's light group names. As Blender's
+   * Cycles, each is a Combined pass of the light reaching the camera from the
+   * lights, emissive objects and world in that group, named "Combined_<name>",
+   * RGB. */
+  PyObject *groups = item(desc, "lightgroups");
+  if (groups == nullptr || groups == Py_None) {
+    return passes;
+  }
+  if (!PyList_Check(groups)) {
+    throw InputError{"'lightgroups' must be a list"};
+  }
+  for (Py_ssize_t i = 0; i < PyList_Size(groups); i++) {
+    PyObject *g = PyList_GetItem(groups, i);
+    const char *group = PyUnicode_Check(g) ? PyUnicode_AsUTF8(g) : nullptr;
+    if (group == nullptr) {
+      PyErr_Clear();
+      throw InputError{"each light group must be a name"};
+    }
+    if (group[0] == '\0') {
+      throw InputError{"a light group has no name"};
+    }
+    const string name = string("Combined_") + group;
+    for (const PassRequest &r : passes) {
+      if (r.name == name) {
+        throw InputError{"pass '" + name + "' is listed twice"};
+      }
+    }
+    passes.push_back({name, PASS_COMBINED, 3, group});
   }
   return passes;
 }
@@ -1339,6 +1375,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     }
     scene->default_background->set_graph(std::move(graph));
     scene->default_background->tag_update(scene);
+    /* The world's light group, as Blender's Cycles. */
+    scene->background->set_lightgroup(ustring(world ? get_string(world, "lightgroup", "") : ""));
   }
 
   /* Lights, with Blender's units: colour times power, through a white
@@ -1399,6 +1437,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       Object *object = scene->create_node<Object>();
       object->name = ustring(get_string(l, "name", "light"));
       object->set_asset_name(ustring(get_string(l, "asset_name", object->name.string())));
+      object->set_lightgroup(ustring(get_string(l, "lightgroup", "")));
       object->set_geometry(light);
       object->set_tfm(m[m.size() / 2]);
     }
@@ -1542,6 +1581,8 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       object->set_asset_name(ustring(get_string(d, "asset_name", object->name.string())));
       object->set_geometry(mesh);
       object->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
+      /* Emission of the object goes to its light group's pass. */
+      object->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
       object->set_tfm(m[m.size() / 2]);
       if (num_steps > 1 && m.size() > 1) {
         array<Transform> motion;
@@ -1574,6 +1615,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
       if (item(d, "pass_index")) {
         fur->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
       }
+      fur->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
       fur->set_filepath(ustring(filepath));
       Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;
       fur->set_skin_object(skin_object);
@@ -1652,6 +1694,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     Pass *extra = scene->create_node<Pass>();
     extra->set_name(ustring(p.name));
     extra->set_type(p.type);
+    extra->set_lightgroup(ustring(p.lightgroup));
   }
   /* Cryptomatte: two ID and weight pairs per RGBA pass, as Blender's Cycles. */
   scene->film->set_cryptomatte_passes(cryptomatte.types);

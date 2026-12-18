@@ -98,9 +98,6 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             self._fail(str(e))
             return
         view_layer = depsgraph.view_layer
-        missing = passes.unsupported(view_layer)
-        if missing:
-            warnings.append("not rendered yet, left out: " + ", ".join(missing) + " passes")
         for w in warnings:
             LAST["log"].append("Warning: " + w)
             self.report({'WARNING'}, "Bicycles: " + w)

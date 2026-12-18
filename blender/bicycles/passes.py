@@ -121,12 +121,34 @@ def cryptomatte_metadata(view_layer_name, view_layer, manifests):
 
 
 def enabled(view_layer):
-    """The passes besides Combined that the view layer asks for."""
+    """The passes besides Combined, Cryptomatte and light groups that the view
+    layer asks for, shader AOVs last, as Blender's Cycles lists them."""
     own = getattr(view_layer, "bicycles", None)
     for prop, owner, name, chans, kind, cycles_type in PASSES:
         settings = view_layer if owner == "layer" else own
         if settings is not None and getattr(settings, prop, False):
             yield name, chans, kind, cycles_type
+    for aov in aovs(view_layer):
+        yield aov
+
+
+def aovs(view_layer):
+    """Shader AOVs, as Blender's Cycles: one pass per valid AOV of the view
+    layer, under its name, RGBA for a colour AOV and X for a value. An AOV
+    whose name clashes with another pass is not valid (Blender says so in the
+    Shader AOV panel) and is left out, as in Cycles."""
+    for aov in getattr(view_layer, "aovs", ()):
+        if not aov.is_valid:
+            continue
+        if aov.type == 'VALUE':
+            yield aov.name, "X", 'VALUE', "aov_value"
+        else:
+            yield aov.name, "RGBA", 'COLOR', "aov_color"
+
+
+def lightgroups(view_layer):
+    """Names of the view layer's light groups."""
+    return [lg.name for lg in getattr(view_layer, "lightgroups", ()) if lg.name]
 
 
 def register_passes(engine, scene, view_layer):
@@ -135,18 +157,9 @@ def register_passes(engine, scene, view_layer):
         engine.register_pass(scene, view_layer, name, len(chans), chans, kind)
     for name, _ in cryptomatte_passes(view_layer):
         engine.register_pass(scene, view_layer, name, 4, "RGBA", 'COLOR')
-
-
-def unsupported(view_layer):
-    """Passes the view layer asks for that Bicycles does not render yet."""
-    names = []
-    if getattr(view_layer, "use_pass_shadow", False):
-        names.append("Shadow")
-    if len(getattr(view_layer, "aovs", ())):
-        names.append("Shader AOVs")
-    if len(getattr(view_layer, "lightgroups", ())):
-        names.append("Light Groups")
-    return names
+    # Light groups, as Blender's Cycles: "Combined_<light group>", RGB.
+    for group in lightgroups(view_layer):
+        engine.register_pass(scene, view_layer, "Combined_%s" % group, 3, "RGB", 'COLOR')
 
 
 def human_time(seconds):

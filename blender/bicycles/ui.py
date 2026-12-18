@@ -5,6 +5,7 @@
 """Panels and the Add Fur operator."""
 
 import bpy
+from bl_ui.properties_view_layer import ViewLayerAOVPanelHelper, ViewLayerLightgroupsPanelHelper
 
 ENGINE = "BICYCLES"
 
@@ -164,6 +165,57 @@ class VIEWLAYER_PT_bicycles_passes_crypto(BicyclesPanel, bpy.types.Panel):
         layout.prop(vl, "pass_cryptomatte_depth", text="Levels")
 
 
+class VIEWLAYER_PT_bicycles_passes_aov(BicyclesPanel, ViewLayerAOVPanelHelper, bpy.types.Panel):
+    bl_label = "Shader AOV"
+    bl_context = "view_layer"
+    bl_parent_id = "VIEWLAYER_PT_layer_passes"
+
+
+class VIEWLAYER_PT_bicycles_passes_lightgroups(BicyclesPanel, ViewLayerLightgroupsPanelHelper, bpy.types.Panel):
+    bl_label = "Light Groups"
+    bl_context = "view_layer"
+    bl_parent_id = "VIEWLAYER_PT_layer_passes"
+
+
+def _lightgroup_row(layout, owner, view_layer):
+    """Light group field and its add button, as Blender's Cycles draws them."""
+    layout.use_property_split = True
+    row = layout.row(align=True)
+    row.use_property_decorate = False
+    sub = row.column(align=True)
+    sub.prop_search(owner, "lightgroup", view_layer, "lightgroups", text="Light Group",
+                    results_are_suggestions=True)
+    sub = row.column(align=True)
+    sub.enabled = bool(owner.lightgroup) and not any(lg.name == owner.lightgroup for lg in view_layer.lightgroups)
+    sub.operator("scene.view_layer_add_lightgroup", icon='ADD', text="").name = owner.lightgroup
+
+
+class OBJECT_PT_bicycles_lightgroup(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Light Group"
+    bl_context = "object"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.object is not None
+
+    def draw(self, context):
+        _lightgroup_row(self.layout, context.object, context.view_layer)
+
+
+class WORLD_PT_bicycles_lightgroup(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Light Group"
+    bl_context = "world"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.world is not None
+
+    def draw(self, context):
+        _lightgroup_row(self.layout, context.world, context.view_layer)
+
+
 class MATERIAL_PT_bicycles_settings(BicyclesPanel, bpy.types.Panel):
     bl_label = "Settings"
     bl_context = "material"
@@ -240,8 +292,10 @@ def unregister():
 
 
 classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
-           OBJECT_PT_bicycles_fur, OBJECT_OT_bicycles_fur_add]
+           OBJECT_PT_bicycles_fur, OBJECT_PT_bicycles_lightgroup, WORLD_PT_bicycles_lightgroup,
+           OBJECT_OT_bicycles_fur_add]
 
 # Registered after Blender's own Passes panel has Bicycles among its engines.
 child_classes = [VIEWLAYER_PT_bicycles_passes_data, VIEWLAYER_PT_bicycles_passes_light,
-                 VIEWLAYER_PT_bicycles_passes_crypto, MATERIAL_PT_bicycles_settings]
+                 VIEWLAYER_PT_bicycles_passes_crypto, VIEWLAYER_PT_bicycles_passes_aov,
+                 VIEWLAYER_PT_bicycles_passes_lightgroups, MATERIAL_PT_bicycles_settings]

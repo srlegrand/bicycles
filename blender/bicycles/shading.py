@@ -430,12 +430,14 @@ NODES = {
     "ShaderNodeVolumeScatter": ("scatter_volume", {"phase": "phase"}),
     "ShaderNodeWavelength": ("wavelength", {}),
     "ShaderNodeWireframe": ("wireframe", {"use_pixel_size": "use_pixel_size"}),
+    # Writes its Color or Value into the view layer's shader AOV of the same
+    # name (graph_from_tree adds every one in the tree, linked or not).
+    "ShaderNodeOutputAOV": ("aov_output", {"name": "aov_name"}),
 }
 
 # Nodes that only matter to other renderers or to outputs Bicycles does not
 # write: left out without a warning.
-IGNORED = {"NodeFrame", "ShaderNodeOutputLineStyle", "ShaderNodeUVAlongStroke", "ShaderNodeOutputLight",
-           "ShaderNodeOutputAOV"}
+IGNORED = {"NodeFrame", "ShaderNodeOutputLineStyle", "ShaderNodeUVAlongStroke", "ShaderNodeOutputLight"}
 
 
 def _cycles_type(node, warnings, owner):
@@ -608,7 +610,24 @@ def graph_from_tree(tree, owner, kind, warnings):
         src = f.source((), sock)
         if src is not None and src[0] == "link":
             outputs.append((src[1], src[2], name))
+    _aov_outputs(f, tree, ())
     return {"name": owner, "nodes": f.nodes, "links": f.links, "outputs": outputs}
+
+
+def _aov_outputs(f, tree, ctx):
+    """Adds every AOV Output node of a tree and of the node groups in it, as
+    Blender's Cycles does: they write their AOV whether or not anything links
+    them to the output. Muted ones are left out."""
+    for node in tree.nodes:
+        if node.mute:
+            continue
+        if node.bl_idname == "ShaderNodeOutputAOV":
+            f.node_index(ctx, node)
+        elif node.bl_idname == "ShaderNodeGroup" and node.node_tree is not None:
+            if len(ctx) >= 32:
+                f.warnings.append("%s: node groups nested more than 32 deep: left out" % f.owner)
+                continue
+            _aov_outputs(f, node.node_tree, ctx + (node,))
 
 
 def material_graph(mat, warnings):
