@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Settings: render settings on the scene, fur settings on Empty objects."""
+
+import bpy
+from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
+
+
+class BicyclesSceneSettings(bpy.types.PropertyGroup):
+    samples: IntProperty(name="Samples", description="Samples per pixel", default=32, min=1, max=1 << 24,
+                         soft_max=4096)
+    motion_steps: IntProperty(
+        name="Motion Steps", default=3, min=3, max=129,
+        description="Times the scene is read across the shutter (odd; motion blur itself is "
+                    "Blender's Output > Motion Blur switch and shutter)")
+    threads: IntProperty(name="Threads", description="CPU threads, 0 for all", default=0, min=0, max=4096)
+    seed: IntProperty(name="Seed", default=0, min=0)
+    clamp_indirect: FloatProperty(name="Clamp Indirect", default=10.0, min=0.0,
+                                  description="Largest indirect light sample, 0 for no clamping")
+
+
+def _poll_skin(self, obj):
+    return obj.type == 'MESH'
+
+
+class BicyclesFurSettings(bpy.types.PropertyGroup):
+    enabled: BoolProperty(name="Fur", default=False,
+                          description="This Empty is a Bicycles Fur object: a groom bound to a skin mesh at "
+                                      "render time")
+    filepath: StringProperty(
+        name="Groom", subtype='FILE_PATH',
+        description="Groom file. Test grooms from tools/bicycles/alab_export.py (.balb) are bound here with "
+                    "the test-only closest-point binding; the USD groom reader waits for the binding schema")
+    prim_path: StringProperty(name="Prim Path", description="Groom prim in a USD groom file")
+    skin: PointerProperty(name="Skin", type=bpy.types.Object, poll=_poll_skin,
+                          description="Mesh the groom is bound to. Without one the fur is left out with a "
+                                      "warning")
+    strand_step: IntProperty(name="Strand Step", default=1, min=1, max=1 << 20,
+                             description="Keep every Nth strand, for quick looks")
+    radius_scale: FloatProperty(name="Radius Scale", default=1.0, min=0.0)
+    chunk: IntProperty(name="Strands per Chunk", default=500000, min=1000,
+                       description="Strands per Bicycles hair node; each chunk has its own BVH")
+    color: FloatVectorProperty(name="Colour", subtype='COLOR', size=3, default=(1.0, 1.0, 1.0), min=0.0,
+                               description="Fur colour, times the groom's strand colours when it has them")
+    roughness: FloatProperty(name="Roughness", default=1.0, min=0.0, max=1.0)
+
+
+classes = [BicyclesSceneSettings, BicyclesFurSettings]
+
+
+def register():
+    bpy.types.Scene.bicycles = PointerProperty(type=BicyclesSceneSettings)
+    bpy.types.Object.bicycles_fur = PointerProperty(type=BicyclesFurSettings)
+
+
+def unregister():
+    del bpy.types.Object.bicycles_fur
+    del bpy.types.Scene.bicycles

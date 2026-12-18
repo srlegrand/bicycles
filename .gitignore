@@ -31,3 +31,4 @@ install*/
 
 # OSL compiled examples
 examples/osl/*.oso
+/blender/bicycles/lib/

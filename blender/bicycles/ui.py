@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Panels and the Add Fur operator."""
+
+import bpy
+
+ENGINE = "BICYCLES"
+
+
+class BicyclesPanel:
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    COMPAT_ENGINES = {ENGINE}
+
+    @classmethod
+    def poll(cls, context):
+        return context.engine in cls.COMPAT_ENGINES
+
+
+class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Bicycles"
+    bl_context = "render"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        s = context.scene.bicycles
+        layout.prop(s, "samples")
+        layout.prop(s, "clamp_indirect")
+        layout.prop(s, "seed")
+        layout.prop(s, "threads")
+
+
+class RENDER_PT_bicycles_motion_blur(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Motion Blur"
+    bl_context = "render"
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.render, "use_motion_blur", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.active = context.scene.render.use_motion_blur
+        layout.prop(context.scene.render, "motion_blur_shutter")
+        layout.prop(context.scene.bicycles, "motion_steps")
+
+
+class OBJECT_PT_bicycles_fur(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Bicycles Fur"
+    bl_context = "object"
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.object is not None and context.object.type == 'EMPTY'
+
+    def draw_header(self, context):
+        self.layout.prop(context.object.bicycles_fur, "enabled", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        fur = context.object.bicycles_fur
+        layout.active = fur.enabled
+        layout.prop(fur, "filepath")
+        layout.prop(fur, "prim_path")
+        layout.prop(fur, "skin")
+        layout.prop(fur, "color")
+        layout.prop(fur, "roughness")
+        layout.prop(fur, "radius_scale")
+        layout.prop(fur, "strand_step")
+        layout.prop(fur, "chunk")
+
+
+class OBJECT_OT_bicycles_fur_add(bpy.types.Operator):
+    """Add a Bicycles Fur object, bound to the active mesh"""
+    bl_idname = "object.bicycles_fur_add"
+    bl_label = "Bicycles Fur"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filepath: bpy.props.StringProperty(subtype='FILE_PATH')
+
+    def execute(self, context):
+        skin = context.active_object if context.active_object and context.active_object.type == 'MESH' else None
+        fur = bpy.data.objects.new("Fur", None)
+        fur.empty_display_type = 'SPHERE'
+        context.collection.objects.link(fur)
+        fur.bicycles_fur.enabled = True
+        fur.bicycles_fur.filepath = self.filepath
+        fur.bicycles_fur.skin = skin
+        if skin is not None:
+            fur.location = skin.matrix_world.translation
+        return {'FINISHED'}
+
+
+def menu_add(self, context):
+    if context.engine == ENGINE:
+        self.layout.operator(OBJECT_OT_bicycles_fur_add.bl_idname, icon='STRANDS')
+
+
+# Engine-independent Blender panels (camera, light, output, ...) shown for
+# Bicycles too.
+_shared_panels = []
+
+
+def register():
+    for name in dir(bpy.types):
+        panel = getattr(bpy.types, name)
+        engines = getattr(panel, "COMPAT_ENGINES", None)
+        if isinstance(engines, set) and 'BLENDER_RENDER' in engines and ENGINE not in engines:
+            engines.add(ENGINE)
+            _shared_panels.append(panel)
+    bpy.types.VIEW3D_MT_add.append(menu_add)
+
+
+def unregister():
+    bpy.types.VIEW3D_MT_add.remove(menu_add)
+    for panel in _shared_panels:
+        panel.COMPAT_ENGINES.discard(ENGINE)
+    _shared_panels.clear()
+
+
+classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_motion_blur, OBJECT_PT_bicycles_fur,
+           OBJECT_OT_bicycles_fur_add]
