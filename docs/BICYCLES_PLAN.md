@@ -50,7 +50,7 @@ Open:
 ### 7. Blender addon
 Render engine `BICYCLES` for stock Blender 5.2.0, own scene sync, Fur object.
 The addon lives in `blender/` in this repo. Its compiled module is built by `build.sh` against Blender 5.2.0's Python 3.13 and library versions, so stock Blender 5.2.0 loads it. Blender itself is never forked or changed.
-Status: slice 1 done 18/12/2026 (see Done): render engine `BICYCLES`, scene sync at every motion step, Fur objects, `./blender.sh`, `./build.sh --blender`, Blender `-b` tests.
+Status: slice 2 (progressive display while rendering, border renders) in progress 18/12/2026 02:24 UTC. Slice 1 done 18/12/2026 (see Done): render engine `BICYCLES`, scene sync at every motion step, Fur objects, `./blender.sh`, `./build.sh --blender`, Blender `-b` tests.
 Open:
 - Materials beyond flat Principled values (textures, node trees), image textures, render passes and EXR output with metadata, progressive display while rendering, border renders.
 - Instanced Fur objects and fur on instanced or subdivided skins (the skin is bound as Blender gives its triangles; a Subdivision Surface modifier changes them).
