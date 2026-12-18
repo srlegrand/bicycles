@@ -66,6 +66,11 @@ else()
   set(app_install_dir ${CMAKE_INSTALL_PREFIX})
 endif()
 
+# Bicycles: reader of the test files alab_export.py writes and the test-only
+# closest-point binding, for bicycles_alabtest and the Blender addon.
+add_library(bicycles_alabfile STATIC alab_file.cpp alab_file.h)
+target_link_libraries(bicycles_alabfile PRIVATE cycles_scene cycles_util)
+
 # Application build targets
 
 if(WITH_CYCLES_STANDALONE)
@@ -99,7 +104,7 @@ if(WITH_CYCLES_STANDALONE)
 
   # Bicycles: one frame of the ALab stoat through FurProcedural (test only).
   add_executable(bicycles_alabtest bicycles_alabtest.cpp oiio_output_driver.cpp oiio_output_driver.h)
-  target_link_libraries(bicycles_alabtest PRIVATE ${LIB})
+  target_link_libraries(bicycles_alabtest PRIVATE bicycles_alabfile ${LIB})
 
   if(APPLE)
     if(WITH_CYCLES_STANDALONE_GUI)
