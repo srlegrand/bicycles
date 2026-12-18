@@ -62,6 +62,8 @@ class Progress {
     sync_substatus = "";
     cancel = false;
     cancel_message = "";
+    cancel_requested = false;
+    requested_cancel_message = "";
     error = false;
     error_message = "";
   }
@@ -72,6 +74,8 @@ class Progress {
     const thread_scoped_lock lock(progress_mutex);
     cancel_message = cancel_message_;
     cancel = true;
+    cancel_requested = true;
+    requested_cancel_message = cancel_message_;
   }
 
   bool get_cancel() const
@@ -108,6 +112,29 @@ class Progress {
   bool get_error() const
   {
     return error;
+  }
+
+  /* Bicycles: clears an error set with exactly `error_message_`, and the cancel
+   * it caused, so the degradation ladder can update the scene again. Returns
+   * false and leaves the error when it differs. When the host also asked for a
+   * cancel (before or after the error), the error is cleared but the cancel
+   * stays, with the host's message, and it returns false too: the render ends
+   * as cancelled, not as failed. */
+  bool clear_error_if(const string &error_message_)
+  {
+    const thread_scoped_lock lock(progress_mutex);
+    if (!error || error_message != error_message_) {
+      return false;
+    }
+    error = false;
+    error_message = "";
+    if (cancel_requested) {
+      cancel_message = requested_cancel_message;
+      return false;
+    }
+    cancel = false;
+    cancel_message = "";
+    return true;
   }
 
   string get_error_message() const
@@ -349,6 +376,10 @@ class Progress {
   string cancel_message;
 
   volatile bool error = false;
+  /* Bicycles: set_cancel was called, not only set_error: a cancel the host asked
+   * for, which clear_error_if must never undo. */
+  bool cancel_requested = false;
+  string requested_cancel_message;
   string error_message;
 };
 

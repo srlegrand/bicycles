@@ -219,6 +219,11 @@ class Scene : public NodeOwner {
   void enable_update_stats();
 
   bool update(Progress &progress);
+  /* Bicycles: the rungs of the degradation ladder this scene used to fit its
+   * memory budget, for render logs and image metadata: "none", or a comma
+   * separated list of "spill" (buffers on the scratch disk, no change to the
+   * image) and "motion_keys" (fur with 2 motion keys). */
+  string degradation() const;
   bool update_camera_resolution(Progress &progress, int width, int height);
 
   bool has_shadow_catcher();

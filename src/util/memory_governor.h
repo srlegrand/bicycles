@@ -18,6 +18,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -86,6 +87,12 @@ class MemoryGovernor {
   size_t spilled_peak() const;
   void reset_spilled_peak();
 
+  /* Returns memory the C library holds freed but not given back to the system
+   * (glibc's malloc_trim), so RSS counts only what is in use. A scene update
+   * that frees many mid-sized buffers (fur dropping motion keys) otherwise keeps
+   * them in this process's RSS. Returns how much the RSS dropped. */
+  size_t release_free_heap();
+
   /* One line for logs and render metadata. */
   std::string describe() const;
 
@@ -109,6 +116,35 @@ class MemoryGovernor {
   std::atomic<int64_t> embree_last_refused_{0};
   std::atomic<int64_t> spilled_bytes_{0};
   std::atomic<int64_t> spilled_peak_{0};
+};
+
+/* Degradation ladder (plan item 2): the steps a render takes, from free to
+ * visible, when it does not fit its memory budget. Moving buffers to the
+ * scratch disk is the first rung (see BVHEmbree::build); the next is fur with
+ * 2 motion keys (shutter open and close) instead of the skin's N.
+ *
+ * Scene::update opens a ladder scope around each scene update, keyed by the
+ * update's Progress, and says whether a lower rung is left. When a BVH build
+ * (on any thread: Cycles builds object BVHs in a task pool) still does not fit
+ * after moving what it can to disk, it asks for that rung instead of stopping
+ * the render, stops the update with the scope's message, and Scene::update
+ * takes the rung and updates the scene again. Scopes are keyed by Progress, so
+ * two sessions in one process never take each other's rungs. */
+class DegradationLadder {
+ public:
+  /* Opens the scope of `key`. `can_step_down` says whether a lower rung is left;
+   * it is asked when a build runs out of budget, since the scene's fur is only
+   * made during the update. */
+  static void begin(const void *key, std::function<bool()> can_step_down);
+  /* Closes the scope. Returns true when a step down was asked for in it, with
+   * the error message the update was stopped with. */
+  static bool end(const void *key, std::string &r_message);
+  /* Asks for the next rung in the scope of `key`. Returns false when there is no
+   * scope or no lower rung. Otherwise returns true and sets `r_message` to the
+   * error to stop the update with: `message` from the first build that asked,
+   * the same text for every later one, so Scene::update can tell the step down
+   * from any other error. */
+  static bool request_step_down(const void *key, const std::string &message, std::string &r_message);
 };
 
 /* Low-level readers, exposed for tests. All return 0 / SIZE_MAX when unknown. */

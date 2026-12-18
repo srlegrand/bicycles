@@ -115,6 +115,20 @@ class FurProcedural : public Procedural {
     clear_chunks(scene);
   }
 
+  /* Degradation ladder (see DegradationLadder in util/memory_governor.h): the
+   * fur keeps 2 motion keys, shutter open and close, instead of one per motion
+   * step of the skin, from the next generate on. The skin itself keeps its
+   * steps. `can_reduce_motion_keys` is true when the skin has more than 2 motion
+   * steps and the fur does not already use 2; `reduce_motion_keys` returns
+   * whether it changed anything. The setting stays for the procedural's life,
+   * so an interactive render does not climb back over its budget. */
+  bool can_reduce_motion_keys() const;
+  bool reduce_motion_keys();
+  bool motion_keys_reduced() const
+  {
+    return motion_keys_reduced_;
+  }
+
   /* Statistics of the last generate. */
   size_t num_strands_rendered() const
   {
@@ -165,6 +179,13 @@ class FurProcedural : public Procedural {
   vector<Chunk> chunks_;
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
+  bool motion_keys_reduced_ = false;
 };
+
+/* Degradation ladder over every FurProcedural of a scene: whether any can still
+ * drop to 2 motion keys, and dropping them all. */
+bool fur_can_reduce_motion_keys(const Scene *scene);
+bool fur_reduce_motion_keys(Scene *scene);
+bool fur_motion_keys_reduced(const Scene *scene);
 
 CCL_NAMESPACE_END

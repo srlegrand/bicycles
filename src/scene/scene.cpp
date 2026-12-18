@@ -14,6 +14,7 @@
 #include "scene/curves.h"
 #include "scene/devicescene.h"
 #include "scene/film.h"
+#include "scene/fur.h"
 #include "scene/hair.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
@@ -34,6 +35,7 @@
 
 #include "util/guarded_allocator.h"
 #include "util/log.h"
+#include "util/memory_governor.h"
 #include "util/progress.h"
 
 CCL_NAMESPACE_BEGIN
@@ -652,9 +654,43 @@ bool Scene::update(Progress &progress)
 
   /* Upload scene data to the GPU. */
   progress.set_status("Updating Scene");
-  MEM_GUARDED_CALL(&progress, device_update, device, progress);
+
+  /* Bicycles: the degradation ladder. When the BVH build does not fit the memory
+   * budget even after moving buffers to disk, it asks for the next rung instead
+   * of stopping the render: the fur drops to 2 motion keys and the scene
+   * updates again. A scene without fur, or whose fur already uses 2 keys, has
+   * no rung left and stops with the error as before. */
+  while (true) {
+    DegradationLadder::begin(&progress, [this]() { return fur_can_reduce_motion_keys(this); });
+    MEM_GUARDED_CALL(&progress, device_update, device, progress);
+    string message;
+    if (!DegradationLadder::end(&progress, message) || !progress.clear_error_if(message)) {
+      break;
+    }
+    if (!fur_reduce_motion_keys(this)) {
+      progress.set_error(message);
+      break;
+    }
+    LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
+                   "close) instead of one per motion step of its skin, so the scene fits its "
+                   "memory budget. Updating the scene again.";
+    procedural_manager->tag_update();
+    object_manager->tag_update(this, ObjectManager::GEOMETRY_MANAGER);
+  }
 
   return true;
+}
+
+string Scene::degradation() const
+{
+  string rungs;
+  if (MemoryGovernor::instance().spilled_peak() > 0) {
+    rungs = "spill";
+  }
+  if (fur_motion_keys_reduced(this)) {
+    rungs += rungs.empty() ? "motion_keys" : ",motion_keys";
+  }
+  return rungs.empty() ? "none" : rungs;
 }
 
 bool Scene::update_camera_resolution(Progress &progress, int width, int height)

@@ -493,14 +493,26 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   const size_t num_verts = surface.num_verts;
   const Attribute *skin_P = surface.P;
   const bool use_motion = skin->get_use_motion_blur() && skin_P->has_motion();
-  const int motion_steps = use_motion ? int(skin->get_motion_steps()) : 1;
-  const int num_attr_steps = use_motion ? skin_P->num_motion_steps() : 1;
+  const int skin_time_steps = use_motion ? int(skin->get_motion_steps()) : 1;
+  /* Degradation ladder: 2 keys, the skin's first and last time steps (shutter
+   * open and close). Attribute step 0 of a 2 step Hair is its first time step. */
+  const bool reduce = use_motion && motion_keys_reduced_ && skin_time_steps > 2 &&
+                      skin_P->num_motion_steps() == skin_time_steps;
+  const int motion_steps = reduce ? 2 : skin_time_steps;
+  const int num_attr_steps = reduce ? 2 : (use_motion ? skin_P->num_motion_steps() : 1);
+  /* The skin's attribute step for each of the fur's attribute steps. */
+  vector<int> skin_step(num_attr_steps);
+  for (int step = 0; step < num_attr_steps; step++) {
+    skin_step[step] = reduce ? skin_P->time_step_to_attr_step(
+                                   step == 0 ? 0 : skin_time_steps - 1, skin_time_steps) :
+                               step;
+  }
 
   /* Vertex normals per motion step of the skin. */
   vector<vector<float3>> step_normals(num_attr_steps);
   for (int step = 0; step < num_attr_steps; step++) {
     compute_vertex_normals(
-        skin_P->data<packed_float3>(step), num_verts, triangles, step_normals[step]);
+        skin_P->data<packed_float3>(skin_step[step]), num_verts, triangles, step_normals[step]);
   }
 
   num_strands_rendered_ = 0;
@@ -563,7 +575,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     });
 
     for (int step = 0; step < num_attr_steps; step++) {
-      const packed_float3 *skin_verts = skin_P->data<packed_float3>(step);
+      const packed_float3 *skin_verts = skin_P->data<packed_float3>(skin_step[step]);
       const vector<float3> &normals = step_normals[step];
       packed_float3 *keys = attr_P->data_for_write<packed_float3>(step);
       parallel_for(
@@ -603,7 +615,64 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   }
 
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
-           << " chunks, " << num_attr_steps << " motion step(s).";
+           << " chunks, " << num_attr_steps << " motion step(s)"
+           << (reduce ? " (degradation ladder: shutter open and close only)." : ".");
+}
+
+bool FurProcedural::can_reduce_motion_keys() const
+{
+  if (motion_keys_reduced_ || skin_object == nullptr || skin_object->get_geometry() == nullptr ||
+      !skin_object->get_geometry()->is_mesh())
+  {
+    return false;
+  }
+  const Geometry *skin = skin_object->get_geometry();
+  return skin->get_use_motion_blur() && skin->get_motion_steps() > 2 && !chunks_.empty();
+}
+
+bool FurProcedural::reduce_motion_keys()
+{
+  if (!can_reduce_motion_keys()) {
+    return false;
+  }
+  motion_keys_reduced_ = true;
+  tag_modified();
+  return true;
+}
+
+bool fur_can_reduce_motion_keys(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->can_reduce_motion_keys())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool fur_reduce_motion_keys(Scene *scene)
+{
+  bool reduced = false;
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      reduced |= static_cast<FurProcedural *>(procedural)->reduce_motion_keys();
+    }
+  }
+  return reduced;
+}
+
+bool fur_motion_keys_reduced(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->motion_keys_reduced())
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool FurProcedural::read_back_points(const int step,

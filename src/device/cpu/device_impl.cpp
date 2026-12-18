@@ -288,7 +288,10 @@ void CPUDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       bvh->params.bvh_layout == BVH_LAYOUT_MULTI_EMBREEGPU_EMBREE)
   {
     BVHEmbree *const bvh_embree = static_cast<BVHEmbree *>(bvh);
-    if (refit) {
+    /* Bicycles: a BVH whose last build failed (out of memory budget, before the
+     * degradation ladder updates the scene again) or was cancelled holds no
+     * Embree scene to refit: build it instead. */
+    if (refit && bvh_embree->scene != nullptr) {
       bvh_embree->refit(progress);
     }
     else {

@@ -135,8 +135,10 @@ void BVHEmbree::build(Progress &progress,
    * retry, until the build fits or nothing more can move. */
   MemoryGovernor &governor = MemoryGovernor::instance();
   constexpr int max_retries = 8;
+  constexpr int max_trims = 3;
   size_t moved_total = 0;
   size_t target = 0;
+  int trims = 0;
   for (int attempt = 0;; attempt++) {
     governor.reset_embree_refused();
     const RTCError error_code = build_scene(progress);
@@ -155,11 +157,22 @@ void BVHEmbree::build(Progress &progress,
     const bool out_of_memory = error_code == RTC_ERROR_OUT_OF_MEMORY ||
                                governor.embree_refused();
     string not_moved;
-    if (out_of_memory && attempt < max_retries) {
+    if (out_of_memory && attempt - trims < max_retries) {
       /* Free what the failed attempt holds before measuring and moving. */
       if (scene) {
         rtcReleaseScene(scene);
         scene = nullptr;
+      }
+      /* Freed memory the C library still holds counts in this process's RSS:
+       * give it back first. After the degradation ladder drops fur motion
+       * keys, the freed keys can be most of what stands in the way. */
+      const size_t released = governor.release_free_heap();
+      if (released >= (size_t(16) << 20) && trims < max_trims) {
+        trims++;
+        LOG_WARNING << "Bicycles: BVH build ran out of memory budget, gave "
+                    << string_human_readable_size(released)
+                    << " of freed memory back to the system, retrying. " << governor.describe();
+        continue;
       }
       const size_t refused = governor.embree_last_refused_bytes();
       if (target == 0) {
@@ -184,6 +197,14 @@ void BVHEmbree::build(Progress &progress,
         message += " Nothing more could move to disk: " + not_moved + ".";
       }
       message += " " + governor.describe();
+      string ladder_message;
+      if (DegradationLadder::request_step_down(&progress, message, ladder_message)) {
+        /* A lower rung of the degradation ladder is left: Scene::update takes it
+         * and updates the scene again, so this is not the end of the render. */
+        LOG_WARNING << "Bicycles: " << message << " Stepping down the degradation ladder.";
+        progress.set_error(ladder_message);
+        return;
+      }
     }
     LOG_ERROR << message;
     progress.set_error(message);

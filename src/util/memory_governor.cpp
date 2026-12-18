@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
+#ifdef __GLIBC__
+#  include <malloc.h>
+#endif
 #include <sstream>
 
 #ifndef _WIN32
@@ -320,6 +324,16 @@ void MemoryGovernor::refresh() const
   snapshot_time_ = time_dt();
 }
 
+size_t MemoryGovernor::release_free_heap()
+{
+  const size_t before = snapshot(true).process_rss;
+#ifdef __GLIBC__
+  malloc_trim(0);
+#endif
+  const size_t after = snapshot(true).process_rss;
+  return (before > after) ? before - after : 0;
+}
+
 MemorySnapshot MemoryGovernor::snapshot(const bool force_refresh) const
 {
   const std::lock_guard lock(mutex_);
@@ -464,6 +478,59 @@ std::string MemoryGovernor::describe() const
      << string_human_readable_size(spill_movable_bytes()) << ", embree "
      << string_human_readable_size(embree_bytes());
   return ss.str();
+}
+
+namespace {
+struct LadderScope {
+  std::function<bool()> can_step_down;
+  bool requested = false;
+  std::string message;
+};
+std::mutex ladder_mutex;
+std::map<const void *, LadderScope> ladder_scopes;
+}  // namespace
+
+void DegradationLadder::begin(const void *key, std::function<bool()> can_step_down)
+{
+  const std::lock_guard<std::mutex> lock(ladder_mutex);
+  LadderScope &scope = ladder_scopes[key];
+  scope = LadderScope();
+  scope.can_step_down = std::move(can_step_down);
+}
+
+bool DegradationLadder::end(const void *key, std::string &r_message)
+{
+  const std::lock_guard<std::mutex> lock(ladder_mutex);
+  auto it = ladder_scopes.find(key);
+  if (it == ladder_scopes.end()) {
+    r_message.clear();
+    return false;
+  }
+  const bool requested = it->second.requested;
+  r_message = it->second.message;
+  ladder_scopes.erase(it);
+  return requested;
+}
+
+bool DegradationLadder::request_step_down(const void *key,
+                                          const std::string &message,
+                                          std::string &r_message)
+{
+  const std::lock_guard<std::mutex> lock(ladder_mutex);
+  auto it = ladder_scopes.find(key);
+  if (it == ladder_scopes.end()) {
+    return false;
+  }
+  LadderScope &scope = it->second;
+  if (!scope.requested) {
+    if (!scope.can_step_down || !scope.can_step_down()) {
+      return false;
+    }
+    scope.requested = true;
+    scope.message = message;
+  }
+  r_message = scope.message;
+  return true;
 }
 
 CCL_NAMESPACE_END
