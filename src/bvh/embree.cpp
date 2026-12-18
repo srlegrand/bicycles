@@ -132,7 +132,19 @@ void BVHEmbree::build(Progress &progress,
   /* Bicycles: when the memory governor refuses an Embree allocation, move large
    * buffers that sit idle in RAM during the build (geometry attributes, fur
    * data) to the scratch disk and build again. The amount moved doubles on each
-   * retry, until the build fits or nothing more can move. */
+   * retry, until the build fits or nothing more can move.
+   *
+   * Building the same scene again grows the process by at least as much as the
+   * failed attempt did before it was refused, plus the refused block: the
+   * larger of its RSS growth and the Embree memory it took (freed heap the
+   * process held when the attempt started is reused without growing the RSS,
+   * so the RSS alone can say too little). A retry without
+   * moving anything is only made when that now fits: memory freed since the
+   * failed attempt started (given back by the C library, or freed by the
+   * degradation ladder) or a larger budget. Before, a failed build was tried
+   * again up to 3 times whenever giving freed heap back returned 16 MB, each
+   * attempt failing at the same point (33 motion steps of fur on the 6 GB test
+   * box: 3 retries of 20 s each before the ladder stepped down). */
   MemoryGovernor &governor = MemoryGovernor::instance();
   constexpr int max_retries = 8;
   constexpr int max_trims = 3;
@@ -141,6 +153,8 @@ void BVHEmbree::build(Progress &progress,
   int trims = 0;
   for (int attempt = 0;; attempt++) {
     governor.reset_embree_refused();
+    const size_t rss_before = governor.snapshot(true).process_rss;
+    const size_t embree_before = governor.embree_bytes();
     const RTCError error_code = build_scene(progress);
     if (progress.get_cancel()) {
       return;
@@ -154,8 +168,8 @@ void BVHEmbree::build(Progress &progress,
       return;
     }
 
-    const bool out_of_memory = error_code == RTC_ERROR_OUT_OF_MEMORY ||
-                               governor.embree_refused();
+    const bool refused_by_budget = governor.embree_refused();
+    const bool out_of_memory = error_code == RTC_ERROR_OUT_OF_MEMORY || refused_by_budget;
     string not_moved;
     if (out_of_memory && attempt - trims < max_retries) {
       /* Free what the failed attempt holds before measuring and moving. */
@@ -167,16 +181,43 @@ void BVHEmbree::build(Progress &progress,
        * give it back first. After the degradation ladder drops fur motion
        * keys, the freed keys can be most of what stands in the way. */
       const size_t released = governor.release_free_heap();
-      if (released >= (size_t(16) << 20) && trims < max_trims) {
+      const size_t refused = governor.embree_last_refused_bytes();
+      size_t shortfall;
+      bool retry_as_is;
+      if (refused_by_budget) {
+        /* Memory the failed attempt still holds (Embree frees part of it only
+         * when the next build starts) does not make room for the next one. */
+        const size_t rss_now = governor.snapshot(true).process_rss;
+        const size_t embree_held = governor.embree_held_at_refusal();
+        const size_t grew = std::max(
+            std::max(governor.embree_refused_at_rss(), rss_before) - rss_before,
+            (embree_held > embree_before) ? embree_held - embree_before : size_t(0));
+        const size_t still_held = (rss_now > rss_before) ? rss_now - rss_before : 0;
+        const size_t needed = grew + refused;
+        shortfall = governor.ram_shortfall(needed > still_held ? needed - still_held : 0);
+        retry_as_is = shortfall == 0;
+        if (!retry_as_is) {
+          LOG_WARNING << "Bicycles: the failed BVH build grew this process by "
+                      << string_human_readable_size(grew)
+                      << " before it was refused; building it again needs "
+                      << string_human_readable_size(shortfall) << " more room. "
+                      << governor.describe();
+        }
+      }
+      else {
+        /* Embree itself ran out of memory: the governor knows nothing of what it held. */
+        shortfall = governor.ram_shortfall(refused);
+        retry_as_is = released >= (size_t(16) << 20);
+      }
+      if (retry_as_is && trims < max_trims) {
         trims++;
         LOG_WARNING << "Bicycles: BVH build ran out of memory budget, gave "
                     << string_human_readable_size(released)
                     << " of freed memory back to the system, retrying. " << governor.describe();
         continue;
       }
-      const size_t refused = governor.embree_last_refused_bytes();
       if (target == 0) {
-        target = std::max({governor.ram_shortfall(refused), 2 * refused, size_t(256) << 20});
+        target = std::max({shortfall, 2 * refused, size_t(256) << 20});
       }
       else {
         target *= 2;

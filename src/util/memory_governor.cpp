@@ -410,6 +410,9 @@ bool MemoryGovernor::embree_monitor(const int64_t bytes)
    * snapshot plus what Embree took since it was read, so it stays cheap. */
   if (!fits_in_ram(size_t(bytes))) {
     embree_last_refused_ = bytes;
+    embree_held_at_refusal_ = embree_bytes_.load();
+    embree_refused_at_rss_ = int64_t(snapshot().process_rss) +
+                             std::max<int64_t>(0, embree_since_refresh_.load());
     if (!embree_refused_.exchange(true)) {
       LOG_WARNING << "Bicycles: refused Embree allocation of "
                   << string_human_readable_size(size_t(bytes)) << ". " << describe();
@@ -439,6 +442,16 @@ void MemoryGovernor::reset_embree_refused()
 size_t MemoryGovernor::embree_last_refused_bytes() const
 {
   return size_t(std::max<int64_t>(0, embree_last_refused_.load()));
+}
+
+size_t MemoryGovernor::embree_refused_at_rss() const
+{
+  return size_t(std::max<int64_t>(0, embree_refused_at_rss_.load()));
+}
+
+size_t MemoryGovernor::embree_held_at_refusal() const
+{
+  return size_t(std::max<int64_t>(0, embree_held_at_refusal_.load()));
 }
 
 size_t MemoryGovernor::spilled_peak() const

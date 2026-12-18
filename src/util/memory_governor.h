@@ -78,6 +78,11 @@ class MemoryGovernor {
   void reset_embree_refused();
   /* Size of the last allocation the monitor refused. */
   size_t embree_last_refused_bytes() const;
+  /* RAM the process held when the monitor refused its last allocation: its RSS
+   * plus what Embree took since the RSS was read. */
+  size_t embree_refused_at_rss() const;
+  /* Bytes Embree held (embree_bytes()) when the monitor refused its last allocation. */
+  size_t embree_held_at_refusal() const;
 
   /* Bytes currently placed in file-backed spill. */
   size_t spilled_bytes() const;
@@ -114,6 +119,8 @@ class MemoryGovernor {
   mutable std::atomic<int64_t> embree_since_refresh_{0};
   std::atomic<bool> embree_refused_{false};
   std::atomic<int64_t> embree_last_refused_{0};
+  std::atomic<int64_t> embree_refused_at_rss_{0};
+  std::atomic<int64_t> embree_held_at_refusal_{0};
   std::atomic<int64_t> spilled_bytes_{0};
   std::atomic<int64_t> spilled_peak_{0};
 };
