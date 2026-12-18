@@ -68,6 +68,10 @@ struct Args {
   int subdiv = 0;
   /* Cancel the render this many seconds after it starts, 0 for never. */
   double cancel_after = 0.0;
+  /* Curve shape of the scene: thick (Catmull-Rom), linear or ribbon. */
+  CurveShapeType hair_shape = CURVE_THICK;
+  /* Distance of the camera from the sphere's centre. */
+  double camera_distance = 4.2;
   string output = "furtest.png";
 };
 
@@ -90,7 +94,9 @@ static void usage()
   fprintf(stderr,
           "Usage: bicycles_furtest [--strands N] [--cvs N] [--samples N] [--width N] [--height N]\n"
           "                        [--chunk N] [--motion 0|1] [--motion-steps N] [--no-skin 0|1]\n"
-          "                        [--subdiv 0|1|2] [--cancel-after SECONDS] [--output FILE]\n");
+          "                        [--subdiv 0|1|2] [--cancel-after SECONDS]\n"
+          "                        [--hair-shape thick|linear|ribbon] [--camera-distance D]\n"
+          "                        [--output FILE]\n");
 }
 
 static bool parse(const int argc, const char **argv, Args &a)
@@ -136,6 +142,26 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--cancel-after") {
       a.cancel_after = atof(v);
+    }
+    else if (k == "--hair-shape") {
+      const string shape = v;
+      if (shape == "thick") {
+        a.hair_shape = CURVE_THICK;
+      }
+      else if (shape == "linear") {
+        a.hair_shape = CURVE_THICK_LINEAR;
+      }
+      else if (shape == "ribbon") {
+        a.hair_shape = CURVE_RIBBON;
+      }
+      else {
+        ok = false;
+      }
+    }
+    else if (k == "--camera-distance") {
+      char *end = nullptr;
+      a.camera_distance = strtod(v, &end);
+      ok &= end != v && *end == '\0' && a.camera_distance >= 1.5 && a.camera_distance <= 1e5;
     }
     else if (k == "--subdiv") {
       ok &= parse_int(v, a.subdiv) && a.subdiv >= 0 && a.subdiv <= 2;
@@ -300,7 +326,7 @@ int main(const int argc, const char **argv)
   session_params.device = devices.front();
 
   SceneParams scene_params;
-  scene_params.hair_shape = CURVE_THICK;
+  scene_params.hair_shape = args.hair_shape;
 
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
   unique_ptr<OIIOOutputDriver> output_driver = make_unique<OIIOOutputDriver>(
@@ -314,7 +340,7 @@ int main(const int argc, const char **argv)
 
   /* Camera looking at the origin from -Z. */
   Camera *camera = scene->camera;
-  camera->set_matrix(transform_translate(0.0f, 0.0f, -4.2f));
+  camera->set_matrix(transform_translate(0.0f, 0.0f, -float(args.camera_distance)));
   camera->set_full_width(args.width);
   camera->set_full_height(args.height);
   camera->set_fov(0.6f);
@@ -472,6 +498,10 @@ int main(const int argc, const char **argv)
   printf("Fur: %zu strands rendered, %zu dropped\n",
          fur->num_strands_rendered(),
          fur->num_strands_dropped());
+  printf("Linear curves: %zu of %zu chunks, %zu strands\n",
+         fur->num_chunks_linear(),
+         fur->num_chunks(),
+         fur->num_strands_linear());
   printf("Degradation: %s\n", scene->degradation().c_str());
   printf("Time %.2f s\n", t1 - t0);
   printf("%s\n", MemoryGovernor::instance().describe().c_str());

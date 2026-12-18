@@ -562,6 +562,10 @@ int main(const int argc, const char **argv)
     printf("Fur: %zu strands rendered, %zu dropped\n",
            fur->num_strands_rendered(),
            fur->num_strands_dropped());
+    printf("Linear curves: %zu of %zu chunks, %zu strands\n",
+           fur->num_chunks_linear(),
+           fur->num_chunks(),
+           fur->num_strands_linear());
   }
   printf("Degradation: %s\n", scene->degradation().c_str());
   printf("Time %.2f s\n", t1 - t0);

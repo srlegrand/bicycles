@@ -190,6 +190,79 @@ for c in 0.3 0.4 0.5 0.6 0.7; do
     "$BIN" "${L[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
 
+# Degradation ladder, linear curves beyond a camera distance: 400,000 strands of
+# 16 points with 3 motion steps under a 1.6 GB cap without a scratch directory.
+# The fur takes 2 motion keys, the BVH still does not fit, and the chunks far
+# enough from the camera that linear curves stay within half a pixel of the
+# Catmull-Rom curves (BICYCLES_LINEAR_CURVE_PIXELS) render as linear curves,
+# and it renders; the rung is in the log and the image's metadata. In 20 chunks
+# of 20,000 with the camera at 1.6, only the 7 chunks on the far side of the
+# sphere are far enough, which a 1.0 GB cap does not leave room for: clean
+# error. Turned off (BICYCLES_LINEAR_CURVE_PIXELS=0), with a tolerance no chunk
+# meets, with ribbons (which keep their shape) and under a cap where even linear
+# curves do not fit, the render stops with a clean error, under the cap.
+# Without motion blur linear curves are the first rung after spill. A tolerance
+# that is not a number warns and takes 0.5; a cancel at any point ends the
+# render.
+check bad_hair_shape 1 "$BIN" --hair-shape round
+check bad_camera_distance 1 "$BIN" --camera-distance 1.2
+check bad_camera_distance_text 1 "$BIN" --camera-distance far
+LIN=(--strands 400000 --cvs 16)
+LIN20=(--strands 400000 --cvs 16 --chunk 20000)
+NOSCRATCH=(env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05)
+check ladder_linear 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+  "$BIN" "${LIN[@]}" --output "$OUT/ladder_linear.png" "${R[@]}"
+check_log ladder_linear "degradation ladder: fur far enough from the camera renders as linear curves"
+check_log ladder_linear "renders 1 of 1 chunks \(400000 of 400000 strands\) as linear curves"
+check_log ladder_linear "^Linear curves: 1 of 1 chunks, 400000 strands$"
+check_log ladder_linear "^Degradation: motion_keys,linear_curves$"
+check_log ladder_linear "^Fur: 400000 strands rendered"
+check_peak ladder_linear 1.6
+if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_linear.png" > "$OUT/ladder_linear_meta.log" 2>&1; then
+  check_log ladder_linear_meta 'bicycles:degradation: "motion_keys,linear_curves"'
+fi
+check ladder_linear_near 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
+  "$BIN" "${LIN20[@]}" --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_near "renders 7 of 20 chunks \(140000 of 400000 strands\) as linear curves"
+check_log ladder_linear_near "^Linear curves: 7 of 20 chunks, 140000 strands$"
+check_log ladder_linear_near "^Error: Embree BVH build failed"
+check_peak ladder_linear_near 1.0
+check ladder_linear_off 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
+  "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_off "^Error: Embree BVH build failed"
+check_no_log ladder_linear_off "as linear curves"
+check_log ladder_linear_off "^Degradation: motion_keys$"
+check_peak ladder_linear_off 1.6
+check ladder_linear_strict 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0.0001 \
+  "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_strict "^Error: Embree BVH build failed"
+check_no_log ladder_linear_strict "as linear curves"
+check_log ladder_linear_strict "^Linear curves: 0 of 1 chunks, 0 strands$"
+check_peak ladder_linear_strict 1.6
+check ladder_linear_ribbon 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_ribbon "^Error: Embree BVH build failed"
+check_no_log ladder_linear_ribbon "as linear curves"
+check_peak ladder_linear_ribbon 0.9
+check ladder_linear_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
+  "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_exhausted "^Error: Embree BVH build failed"
+check_log ladder_linear_exhausted "^Degradation: motion_keys,linear_curves$"
+check_peak ladder_linear_exhausted 0.9
+check ladder_linear_no_motion 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.8 \
+  "$BIN" "${LIN[@]}" --motion 0 --output "$OUT/ladder_linear_no_motion.png" "${R[@]}"
+check_log ladder_linear_no_motion "^Degradation: linear_curves$"
+check_log ladder_linear_no_motion "^Linear curves: 1 of 1 chunks, 400000 strands$"
+check_peak ladder_linear_no_motion 0.8
+check ladder_linear_bad_env 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=lots \
+  "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_bad_env "BICYCLES_LINEAR_CURVE_PIXELS=lots is not a number of pixels from 0 to 1000, using 0.5"
+check_log ladder_linear_bad_env "^Linear curves: 1 of 1 chunks, 400000 strands$"
+for c in 1 5 10 17 18 19 20; do
+  check "ladder_linear_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+    "$BIN" "${LIN[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
+done
+
 if [ "$FAILED" = 0 ]; then
   echo "All furtest cases passed."
 fi
