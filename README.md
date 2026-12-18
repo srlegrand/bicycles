@@ -47,6 +47,16 @@ The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Anim
 
 `./blender.sh --fur-shader hair --strand-step 2`, then F12, on 18/12/2026: the fur material's node tree in the Shader Editor (Attribute `strand_color` into a Principled Hair BSDF), the finished render beside it (32 samples, every second strand, 1,968,221 strands, 2 min 26 s in the UI on the 2-core test box) and the Fur object's Material in the Bicycles Fur panel. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Render passes through Blender 5.2.0
+
+![Nine render passes of the ALab stoat at frame 1030 from one multilayer EXR rendered by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_passes.png)
+
+`./blender.sh --render OUT.exr --passes` on 18/12/2026: the same shot as above written as one multilayer EXR holding Combined and 16 render passes, nine of them shown here: Combined, Depth, Normal, Object Index (skin, fur and props each their own index), Diffuse Color (the fur takes the stoat's body texture at each root), Diffuse Direct, Diffuse Indirect and Glossy Direct (both times 4), Ambient Occlusion. All 3,936,441 strands, motion blur over a 0.5 frame shutter, 32 samples, 101 s of rendering on the 2-core test box. With the passes on, the Combined image is the same to the byte as the render above without them (mean 0.6243). Bicycles' metadata is in the EXR header: samples, times, memory peak 4907 MB against a budget of 5926 MB, 1503 MB at most on the scratch disk, `degradation: spill`, and 3,936,441 fur strands rendered, none dropped. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with the View Layer passes of Bicycles and the finished render of the ALab stoat](docs/blender_alab_ui_passes.png)
+
+`./blender.sh --passes --strand-step 2`, then F12, on 18/12/2026: View Layer > Passes for Bicycles (Data and Light, as for Cycles) beside the finished render, whose passes the image editor's pass menu shows. Vector is greyed out with motion blur on, as in Cycles. Every second strand (1,968,221), 32 samples, 91 s of rendering in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### A render region in tiles through Blender 5.2.0
 
 ![The ALab stoat's leg and tail fur at frame 1030, a Render Region rendered in tiles by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_border.png)
