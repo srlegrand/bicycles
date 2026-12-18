@@ -40,7 +40,7 @@ Status: done 16/12/2026 (see Done).
 ### 6. GafferBicycles
 Port GafferCycles to the 5.2 API, build it twice (Cycles and Bicycles), `ExternalProcedural` for fur.
 Built against Gaffer 1.7.7.0 (production, question 3), named in one place: `tools/bicycles/gaffer.env`.
-Status: slice 1 done 18/12/2026 (see Done): renderer `Bicycles` as an extension for stock Gaffer 1.7.7.0, fur through `ExternalProcedural` `bicycles:fur`, `./build.sh --gaffer`, `./gaffer.sh`, tests.
+Status: slice 2 in progress 18/12/2026 01:26 UTC (fur on a subdivision skin, OpenSubdiv in the Gaffer build). Slice 1 done 18/12/2026 (see Done): renderer `Bicycles` as an extension for stock Gaffer 1.7.7.0, fur through `ExternalProcedural` `bicycles:fur`, `./build.sh --gaffer`, `./gaffer.sh`, tests.
 Open:
 - OSL, OpenVDB and OpenSubdiv in the Gaffer build (they need Gaffer's OSL, OpenVDB and OpenSubdiv libraries).
 - Fur on a subdivision skin: FurProcedural binds to the skin's triangles, which a subdivided skin only gets after the fur is made. The ALab test renders the skin as polygons.
