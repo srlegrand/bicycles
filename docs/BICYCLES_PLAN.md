@@ -15,7 +15,7 @@ Open: Embree's own BVH memory cannot spill, so a BVH larger than the whole budge
 ### 2. Degradation ladder
 Rungs in order: chunked fur builds, spill, 2 motion keys, linear curves beyond a camera distance, strand LOD (off unless allowed).
 Each rung used is written to the render log and EXR metadata.
-Status: slice 4 done 18/12/2026 (see Done): linear curves beyond a camera distance. Slice 3 done 18/12/2026 (see Done): 2 motion keys chosen before the fur's keys are made. Slice 2 done 18/12/2026 (see Done): Bicycles metadata in GafferBicycles file outputs. Slice 1 done 18/12/2026 (see Done): the 2 motion keys rung after spill, in the render log and image metadata (standalone tests and Blender).
+Status: slice 5 (Bicycles metadata and Cryptomatte manifests in images sent to Gaffer's Catalogue) in progress 18/12/2026 15:26 UTC. Slice 4 done 18/12/2026 (see Done): linear curves beyond a camera distance. Slice 3 done 18/12/2026 (see Done): 2 motion keys chosen before the fur's keys are made. Slice 2 done 18/12/2026 (see Done): Bicycles metadata in GafferBicycles file outputs. Slice 1 done 18/12/2026 (see Done): the 2 motion keys rung after spill, in the render log and image metadata (standalone tests and Blender).
 Open:
 - Strand LOD (off unless allowed).
 - The estimate before the keys are made covers the fur's key buffers and the curve key table, not Embree's BVH: when the keys fit and the BVH does not, the motion keys rung is still taken after the build fails (the keys made first fitted the budget), and the linear curves rung is only ever taken after a build fails.
