@@ -45,6 +45,12 @@ The same render, with the script's Cryptomatte node after the Catalogue selected
 
 `./gaffer.sh --start --lightgroups --aovs` on 18/12/2026: the interactive render (960x640, 16 samples, motion blur) in the Viewer, its light group and AOV passes as layers of the same Catalogue image, and the script's new nodes in the Graph Editor (the AOV Output shaders and their assignments on the left, the two light group CustomAttributes under the lights). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Shadow catcher through Gaffer 1.7.7.0
+
+![The ALab stoat at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0 on a transparent film, the shadows of its skin and fur caught by a shadow catcher ground, shown over grey](docs/gaffer_alab_stoat_1030_shadow_catcher.png)
+
+`./gaffer.sh --render --shadow-catcher` on 18/12/2026: the same shot with a ground at the stoat's lowest point that is a shadow catcher (CyclesAttributes `cycles:is_shadow_catcher`), on a transparent film. The image holds the stoat and, in its alpha, the shadows that the skin, the props and all 3,936,441 fur strands cast on the ground under the key light, shown here over flat grey (the EXR itself is RGBA, transparent around the stoat). Before this change shadow catchers through GafferBicycles caught no shadow at all: every object Gaffer sent kept all its visibility bits, the ones Cycles 5.2 keeps for the shadow catcher's own rays among them. A sphere on a catcher under a point light now gives the same alpha as Gaffer 1.7.7.0's own Cycles to the last digit (0.14517). The key light shines down and away from the camera, so most of the shadow lies behind the stoat; what shows is under the feet and to the right of the tail. Alpha mean 0.163; deformation blur over a 0.5 frame shutter, 1280x853, 32 samples, 104 s for the whole command on the 2-core test box. The render without `--shadow-catcher`, made in the same run, has mean brightness 157.82 of 255 against 157.70 for the picture at the top, 0.15 % of pixels more than 10 of 255 apart (sampling noise). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The ALab stoat's fur through Blender 5.2.0
 
 ![The ALab stoat at frame 1030, its fur rendered by Bicycles through stock Blender 5.2.0](docs/blender_alab_stoat_1030.png)
