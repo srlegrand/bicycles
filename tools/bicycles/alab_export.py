@@ -82,6 +82,25 @@ def triangulate(counts, indices, orientation):
     return indices[c].astype(np.int32), c
 
 
+def cortex_triangle_order(counts):
+    """Index in Cortex's MeshAlgo::triangulate (which Gaffer uses before
+    rendering) of each triangle `triangulate` returns. Both fan the faces from
+    their first corner; Cortex keeps each face's triangles together, in face
+    order."""
+    counts = np.asarray(counts, dtype=np.int64)
+    per_face = np.maximum(counts - 2, 0)
+    offset = np.concatenate([[0], np.cumsum(per_face)[:-1]])
+    faces = np.arange(len(counts))
+    out = []
+    for k in np.unique(counts):
+        if k < 3:
+            continue
+        sel = faces[counts == k]
+        for j in range(1, k - 1):
+            out.append(offset[sel] + (j - 1))
+    return np.concatenate(out).astype(np.int32) if out else np.zeros(0, dtype=np.int32)
+
+
 def closest_on_triangles(p, a, b, c):
     """Closest point on triangles (a, b, c) to points p, all (n, 3). Returns
     squared distance and barycentrics (u, v) with q = a + u (b - a) + v (c - a).
@@ -277,6 +296,10 @@ def main():
     ap.add_argument("--strand-step", type=int, default=1, help="keep every Nth strand (test speed)")
     ap.add_argument("--uvs", help="stoat_body01 render_high modelling mesh, which holds the skin's st")
     ap.add_argument("--texture", help="fur colour UDIM set, e.g. .../stoat_body01_surfaceColor.<UDIM>.exr")
+    ap.add_argument("--groom-output",
+                    help="also write the groom alone (.bfur) for hosts that bring their own skin, such as "
+                         "Gaffer: in the skin's object space, bound to the triangles in the order Gaffer "
+                         "renders them")
     a = ap.parse_args()
     frame = a.frame
 
@@ -317,11 +340,14 @@ def main():
             skin_m = m
             skin_tris = tris
             skin_corners = corners
+            skin_counts = mesh.GetFaceVertexCountsAttr().Get(frame)
+            skin_orientation = mesh.GetOrientationAttr().Get()
         meshes.append((name, flags, colour, to_world(pts, m), tris))
     if skin_m is None:
         sys.exit("skin mesh %s not found" % SKIN_MESH)
 
     bind_frame = frame if a.bind_frame is None else a.bind_frame
+    bind_m = skin_m
     if bind_frame == frame:
         out_counts, world_pts, cr_w = read_fur(a.fur, frame, skin_m, a.strand_step)
         reference = None
@@ -419,6 +445,38 @@ def main():
             f.write(struct.pack("<Q", len(reference)))
             f.write(np.ascontiguousarray(reference, dtype="<f4").tobytes())
     print("meshes %d, strands %d, points %d -> %s" % (len(meshes), len(out_counts), len(world_pts), a.output))
+
+    if a.groom_output:
+        if skin_orientation == "leftHanded":
+            sys.exit("--groom-output: left-handed skins are not handled")
+        # Back from world space to the skin's object space at the bind frame.
+        inv = np.linalg.inv(bind_m)
+        local_pts = to_world(world_pts, inv)
+        local_rest = to_world(skin_P, inv)
+        cortex_tri = cortex_triangle_order(skin_counts)[root_tri]
+        write_bfur(a.groom_output, out_counts, local_pts, radii, root_colour, cortex_tri, root_bary, local_rest)
+        print("groom: strands %d, points %d -> %s" % (len(out_counts), len(local_pts), a.groom_output))
+
+
+def write_bfur(path, counts, pts, radii, colour, tri, bary, skin_rest):
+    """Groom file for FurProcedural, test only. Layout (little endian):
+    char[4] "BFUR", u32 version 1, u32 strand count, i32[strands] points per
+    strand, u64 point count, f32[3 * points] rest points, f32[points] radii,
+    f32[3 * strands] colour, i32[strands] skin triangle of the root,
+    f32[2 * strands] root barycentrics, u32 rest skin vertex count,
+    f32[3 * n] rest skin positions. Everything in the skin's object space."""
+    with open(path, "wb") as f:
+        f.write(b"BFUR")
+        f.write(struct.pack("<II", 1, len(counts)))
+        f.write(np.ascontiguousarray(counts, dtype="<i4").tobytes())
+        f.write(struct.pack("<Q", len(pts)))
+        f.write(np.ascontiguousarray(pts, dtype="<f4").tobytes())
+        f.write(np.ascontiguousarray(radii, dtype="<f4").tobytes())
+        f.write(np.ascontiguousarray(colour, dtype="<f4").tobytes())
+        f.write(np.ascontiguousarray(tri, dtype="<i4").tobytes())
+        f.write(np.ascontiguousarray(bary, dtype="<f4").tobytes())
+        f.write(struct.pack("<I", len(skin_rest)))
+        f.write(np.ascontiguousarray(skin_rest, dtype="<f4").tobytes())
 
 
 if __name__ == "__main__":
