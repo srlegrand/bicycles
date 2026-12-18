@@ -30,16 +30,18 @@ def enable_all(scene, on=True):
                 setattr(cycles, prop, on)
 
 
-def read_exr(path):
+def read_exr(path, extra_order=None):
     """{pass name: array (h, w, channels)} and the attributes of every header
     of a multilayer EXR written by Blender (one part per pass), or (None,
-    None)."""
+    None). `extra_order` gives the channel order of other passes (shader AOVs,
+    light groups), by name."""
     inp = oiio.ImageInput.open(path)
     if inp is None:
         return None, None
     # Channels in Blender's order (RGBA, XYZW, UVA, ...), whatever the file's.
     order = {"Combined": "RGBA"}
     order.update({p[2]: p[3] for p in passes.PASSES})
+    order.update(extra_order or {})
     out, attrs = {}, {}
     sub = 0
     while inp.seek_subimage(sub, 0):
@@ -79,7 +81,7 @@ def block_corr(a, b, n=8):
     return float(np.corrcoef(ma, mb)[0, 1])
 
 
-def exr_render(scene, path, render):
+def exr_render(scene, path, render, extra_order=None):
     scene.render.image_settings.media_type = 'MULTI_LAYER_IMAGE'  # OPEN_EXR_MULTILAYER
     scene.render.image_settings.color_depth = '32'
     scene.render.image_settings.exr_codec = 'ZIP'
@@ -91,7 +93,7 @@ def exr_render(scene, path, render):
         engine.LAST.setdefault("error", str(e))
     res = dict(engine.LAST)
     res.setdefault("error", "")
-    layers, attrs = read_exr(path) if os.path.isfile(path) else (None, None)
+    layers, attrs = read_exr(path, extra_order) if os.path.isfile(path) else (None, None)
     return res, layers, attrs
 
 
@@ -340,18 +342,23 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         ok = bool(res["error"]) and not ours
         return ok, res["error"].splitlines()[0] if res["error"] else "rendered", res
 
-    if case == "passes_unsupported":
-        # Passes Bicycles does not render yet: the render goes on, those passes
-        # are left out and a warning names them.
+    if case == "passes_shadow":
+        # The view layer's Shadow pass (an EEVEE pass): stock Cycles 5.2 has no
+        # Shadow pass and leaves it out without a word; so does Bicycles.
         scene = setup(samples=8)
         vl = scene.view_layers[0]
         vl.use_pass_shadow = True
         vl.use_pass_z = True
-        vl.aovs.add()
         res, ours, _ = exr_render(scene, exr, render)
-        ok = not res["error"] and ours is not None and "Depth" in ours and \
-            has_warning(res, "Shadow, Shader AOVs passes")
-        return ok, "renders, warns: %s" % [l for l in res.get("log", []) if "passes" in l], res
+        scene.render.engine = 'CYCLES'
+        scene.cycles.samples = 8
+        scene.cycles.use_denoising = False
+        ref, theirs, _ = exr_render(scene, os.path.join(out, case + "_cycles.exr"), render)
+        ok = not res["error"] and ours is not None and theirs is not None and \
+            sorted(ours) == sorted(theirs) == ["Combined", "Depth"] and \
+            not any("Shadow" in line for line in res.get("log", []))
+        return ok, "Bicycles passes %s, stock Cycles %s, warnings %s" % (
+            sorted(ours or []), sorted(theirs or []), [l for l in res.get("log", []) if "Warning" in l]), res
 
     if case == "passes_bad":
         # Malformed pass lists handed to the module: ValueError, never a crash.

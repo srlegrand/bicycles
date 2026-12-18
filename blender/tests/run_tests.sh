@@ -76,7 +76,7 @@ run passes_fur_vector
 run passes_tiles
 run passes_border
 run passes_cancel
-run passes_unsupported
+run passes_shadow
 run passes_bad
 run passes_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run crypto_cycles
@@ -87,6 +87,15 @@ run crypto_fur_border
 run crypto_cancel
 run crypto_bad
 run crypto_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run aov_cycles
+run lightgroups_cycles
+run aov_fur
+run aov_hair_info
+run aov_tiles
+run aov_border
+run aov_cancel
+run aov_bad
+run aov_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run ladder_motion_keys
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
