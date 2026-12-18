@@ -23,7 +23,11 @@ Frame 1030 of the ALab stoat rendered by Bicycles from stock Gaffer 1.7.7.0 with
 
 ![The ALab stoat at frame 1030, its fur rendered by Bicycles through stock Blender 5.2.0](docs/blender_alab_stoat_1030.png)
 
-The same frame rendered by Bicycles from stock Blender 5.2.0 with the Bicycles addon (`./blender.sh --render`, 18/12/2026). The skin, props and camera come from ALab's USD files through Blender's own USD importer, animated; the fur, all 3,936,441 strands, is a Bicycles Fur object that Bicycles reads once at render time, binds to the skin as Blender gives it at frame 1024 (test-only closest-point binding, not the production binding schema) and deforms with the skin at every motion step, with deformation blur over a 0.5 frame shutter. Same camera, lighting and mid-grey meshes as the Gaffer render above: mean brightness 0.624 here, 0.619 there. 1280x853, 32 samples. Rendered again on 18/12/2026 after the progressive display and tiling change: mean 0.6243 (0.6240 before), 0.16 % of pixels differ by more than 10 of 255 (sampling noise); 92 s for the whole command on a 2-core test box with 6 GB, where the BVH build ran out of budget once, moved 306 MB to disk and fitted. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+The same frame rendered by Bicycles from stock Blender 5.2.0 with the Bicycles addon (`./blender.sh --render`, 18/12/2026). The skin, props and camera come from ALab's USD files through Blender's own USD importer, animated; the fur, all 3,936,441 strands, is a Bicycles Fur object that Bicycles reads once at render time, binds to the skin as Blender gives it at frame 1024 (test-only closest-point binding, not the production binding schema) and deforms with the skin at every motion step, with deformation blur over a 0.5 frame shutter. Same camera, lighting and mid-grey meshes as the Gaffer render above: mean brightness 0.624 here, 0.619 there. 1280x853, 32 samples. Rendered again on 18/12/2026 after the progressive display and tiling change: mean 0.6243 (0.6240 before), 0.16 % of pixels differ by more than 10 of 255 (sampling noise); 92 s for the whole command on a 2-core test box with 6 GB, where the BVH build ran out of budget once, moved 306 MB to disk and fitted. Rendered again on 18/12/2026 with the fur shaded through a fur material, a node tree reading the groom's `strand_color` into a Principled BSDF, and the meshes and world through their node trees: the same pixels to the byte as before, 127 s for the whole command. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The ALab stoat at frame 1030, its fur shaded with a Principled Hair BSDF by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_hair.png)
+
+The same shot with the fur material's node tree changed to a Principled Hair BSDF (Chiang model, direct colouring from the groom's `strand_color`, roughness 0.4, radial roughness 0.6): `./blender.sh --render OUT.png --fur-shader hair`, 18/12/2026. The pale strand colours give near-white, glinting fur; at 32 samples the glints are still noisy. All 3,936,441 strands, motion blur, mean 0.629 (0.624 with the Principled BSDF), 151 s for the whole command on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ![The ALab stoat at frame 1030 through the shot camera, rendered by Bicycles in Blender 5.2.0](docs/blender_alab_stoat_1030_shot.png)
 
@@ -38,6 +42,10 @@ Through the shot camera itself (`./blender.sh --render OUT.png --zoom 0`), same 
 ![Stock Blender 5.2.0 with the finished Bicycles render of the ALab stoat](docs/blender_alab_ui.png)
 
 The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0 with the ALab stoat's fur material in the Shader Editor and the finished Bicycles render](docs/blender_alab_ui_fur_material.png)
+
+`./blender.sh --fur-shader hair --strand-step 2`, then F12, on 18/12/2026: the fur material's node tree in the Shader Editor (Attribute `strand_color` into a Principled Hair BSDF), the finished render beside it (32 samples, every second strand, 1,968,221 strands, 2 min 26 s in the UI on the 2-core test box) and the Fur object's Material in the Bicycles Fur panel. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ### A render region in tiles through Blender 5.2.0
 
