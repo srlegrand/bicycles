@@ -55,6 +55,18 @@ check_log() {
   fi
 }
 
+# The log of case NAME holds from MIN to MAX lines matching PATTERN (grep -E).
+check_count() {
+  local name="$1" pattern="$2" min="$3" max="$4" n
+  n=$(grep -Ec "$pattern" "$OUT/$name.log")
+  if [ "$n" -ge "$min" ] && [ "$n" -le "$max" ]; then
+    echo "ok    $name log has $n lines matching: $pattern"
+  else
+    echo "FAIL  $name: $n lines match \"$pattern\", expected $min to $max (log in $OUT/$name.log)"
+    FAILED=1
+  fi
+}
+
 # The peak RSS of case NAME (bicycles_furtest's "Peak RSS" line) stayed at or
 # under CAP_GB: the render never held more than its memory budget.
 check_peak() {
@@ -183,6 +195,20 @@ check_no_log ladder_no_motion "Stepping down"
 check_log ladder_no_motion "^Error: Fur fur: its strands need .* at 1 motion key\(s\)"
 check_peak ladder_no_motion 0.3
 check_log ladder_no_motion "^Degradation: none$"
+# The BVH at 33 motion steps does not fit and the keys do: the build is refused
+# once, the governor works out that building the same BVH again needs more room
+# than giving freed memory back made, and the ladder steps down at once. Before,
+# the same build was tried 3 more times, each refused at the same point. The
+# first attempt may be retried once when the process held freed memory as it
+# started (Embree reuses it without the RSS growing); never more.
+check ladder_bvh_no_retry 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" --strands 20000 --cvs 16 --motion-steps 33 --output "$OUT/ladder_bvh_no_retry.png" "${R[@]}"
+check_log ladder_bvh_no_retry "the failed BVH build grew this process by .* before it was refused; building it again needs .* more room"
+check_log ladder_bvh_no_retry "Stepping down the degradation ladder"
+check_no_log ladder_bvh_no_retry "chosen before its keys were made"
+check_count ladder_bvh_no_retry "refused Embree allocation" 1 2
+check_log ladder_bvh_no_retry "^Degradation: motion_keys$"
+check_log ladder_bvh_no_retry "^Fur: 20000 strands rendered"
 check ladder_cancelled 3 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" "${L[@]}" --samples 100000 --width 160 --height 120 --cancel-after 1.0 --output "$OUT/x.png"
 for c in 0.3 0.4 0.5 0.6 0.7; do
