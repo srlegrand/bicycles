@@ -25,6 +25,16 @@ Frame 1030 of the ALab stoat rendered by Bicycles from stock Gaffer 1.7.7.0 with
 
 `./gaffer.sh --start` on 18/12/2026: Gaffer 1.7.7.0 with the interactive Bicycles render of frame 1030 (960x640, 16 samples, motion blur, the skin subdivided, OSL shading system) in the Viewer and the ALab fur script in the Graph Editor. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Light groups and shader AOVs through Gaffer 1.7.7.0
+
+![The ALab stoat at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0: Combined, the key and sky light groups, the fur's strand colour and Hair Info Intercept as shader AOVs, and the two light groups added up](docs/gaffer_alab_stoat_1030_lightgroups_aovs.png)
+
+`./gaffer.sh --render --lightgroups --aovs` on 18/12/2026: the key light in light group `key` and the sky in `sky` (CustomAttributes `cycles:lightgroup`), and two AOV Output shaders assigned to the fur location writing the groom's `strand_color` and Hair Info Intercept, each output its own EXR. Top: Combined, `lg key` (times 4) and `lg sky`. Bottom: the `strand_color` AOV (the stoat's body texture at each root, on the fur alone), the `intercept` AOV (0 at each strand's root, 1 at its tip; mean 0.48 on the fur, 0.004 off it) and the two light groups added up, which match Combined to 3e-7 per pixel. The fur has no light group of its own, so it takes its skin's, as from Blender. AOVs need the SVM shading system (as in Cycles 5.2), which `--aovs` sets; Combined in SVM has the same linear mean (0.35397) as an OSL render without these options made in the same run. All 3,936,441 strands, deformation blur over a 0.5 frame shutter, 1280x853, 32 samples, 85 s for the whole command on the 2-core test box. The render without these options, made in the same run, has mean brightness 157.82 of 255 against 157.70 for the picture above, 0.15 % of pixels more than 10 of 255 apart (sampling noise). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Gaffer 1.7.7.0 with the ALab fur script's light group and AOV nodes and the interactive Bicycles render](docs/gaffer_alab_ui_lightgroups_aovs.png)
+
+`./gaffer.sh --start --lightgroups --aovs` on 18/12/2026: the interactive render (960x640, 16 samples, motion blur) in the Viewer, its light group and AOV passes as layers of the same Catalogue image, and the script's new nodes in the Graph Editor (the AOV Output shaders and their assignments on the left, the two light group CustomAttributes under the lights). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The ALab stoat's fur through Blender 5.2.0
 
 ![The ALab stoat at frame 1030, its fur rendered by Bicycles through stock Blender 5.2.0](docs/blender_alab_stoat_1030.png)
