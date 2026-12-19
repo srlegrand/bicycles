@@ -849,8 +849,10 @@ int main(const int argc, const char **argv)
   const size_t movable_after = spill_movable_bytes();
   const size_t spilled_after = MemoryGovernor::instance().spilled_bytes();
   size_t released = 0;
+  size_t released_before_bvh = 0;
   for (const FurProcedural *f : furs) {
     released += f->host_bytes_released();
+    released_before_bvh += f->keys_bytes_released_before_bvh();
   }
   if (!args.texture_file.empty()) {
     print_texture_stats(scene, "render");
@@ -965,6 +967,8 @@ int main(const int argc, const char **argv)
   printf("Fur host data released: %s, %.1f MiB\n",
          released_all ? "yes" : "no",
          double(released) / double(1 << 20));
+  printf("Fur keys freed before the BVH build: %.1f MiB\n",
+         double(released_before_bvh) / double(1 << 20));
   printf("Anonymous RSS after render %.1f MiB\n", double(rss_after) / double(1 << 20));
   printf("Movable RAM after render %.1f MiB, on disk %.1f MiB\n",
          double(movable_after) / double(1 << 20),

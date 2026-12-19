@@ -648,6 +648,8 @@ int main(const int argc, const char **argv)
     printf("Fur host data released: %s, %.1f MiB\n",
            fur->host_data_released() ? "yes" : "no",
            double(fur->host_bytes_released()) / double(1 << 20));
+    printf("Fur keys freed before the BVH build: %.1f MiB\n",
+           double(fur->keys_bytes_released_before_bvh()) / double(1 << 20));
   }
   printf("Anonymous RSS after render %.1f MiB\n", double(rss_after) / double(1 << 20));
   printf("Time %.2f s\n", t1 - t0);
