@@ -77,6 +77,20 @@ The same render, with the script's Cryptomatte node after the Catalogue selected
 
 `./gaffer.sh --start --instance` on 19/12/2026: the same two stoats with every strand in Gaffer's UI, rendered interactively into the Catalogue, the Duplicate and CopyTransform nodes in the Graph Editor, and the Catalogue image's metadata in the Image Inspector: 3,936,441 strands on each fur location, `/root/body_M_hrc1/fur` sharing `/root/body_M_hrc/fur`, `degradation` `none`. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### The stoat's skin textures through Cycles' texture cache, through Gaffer 1.7.7.0
+
+![The ALab stoat at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0, its skin shaded by ALab's surface colour textures read through the texture cache](docs/gaffer_alab_stoat_1030_skin_texture.png)
+
+`./gaffer.sh --render --skin-texture` on 19/12/2026: the same shot with the stoat's skin shaded by its ALab surface colour textures (`stoat_body01_surfaceColor.<UDIM>.exr`, 1024 x 1024 half float OpenEXR UDIMs in 64 pixel tiles with MIP levels), on the UVs of ALab's modelling mesh copied onto the animated skin by a CopyPrimitiveVariables node (the geocache has no UVs; the two meshes have the same 13,614 faces). Tiled, MIP-mapped files go through Cycles 5.2's texture cache, which reads only the tiles and MIP levels the render needs, into tile pools that are movable device buffers like any texture (plan item 1, slice 3). Most of the skin is under the fur and the props; the textures show inside the mouth, on the tongue, nose and ears. All 3,936,441 fur strands, deformation blur over a 0.5 frame shutter, 32 samples, memory peak 2939 MB against 2925 MB with the grey skin, `degradation` `spill` (428 MB on the scratch disk), 68 s of rendering on the 6 GB, 2-core test box; mean brightness 157.70 of 255 above the notice strip against 157.74 without textures, 5.5 % of pixels differ (the skin). The render without `--skin-texture`, made in the same run, gives every pixel above the notice strip the same as the picture at the top (`oiiotool --diff` passes), with 611 MB on the scratch disk against 306 MB before, since moving buffers now counts the RAM each holds rather than its size (BICYCLES.md). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The head of the ALab stoat through Gaffer, left with the grey skin, right with the skin's ALab textures through the texture cache](docs/gaffer_alab_stoat_1030_skin_texture_head.png)
+
+The head from the two renders above, twice the size: left the grey skin, right the skin's textures (the mouth, tongue, nose and ears). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Gaffer 1.7.7.0 with the interactive Bicycles render of the ALab stoat, its skin textured through the texture cache, in the Viewer, and the CopyUvs and SkinAssignment nodes in the Graph Editor](docs/gaffer_alab_ui_skin_texture.png)
+
+`./gaffer.sh --start --skin-texture` on 19/12/2026 under Xvfb, with `BICYCLES_MEMORY_HEADROOM_GB=0.5`: the interactive render in the Catalogue, the UvMesh, CopyUvs, SkinColour, SkinShader and SkinAssignment nodes beside the mesh chain in the Graph Editor. With the default 2 GB headroom the interactive render stops with a clean error on this 6 GB box, where Gaffer's UI and the X server share the memory (the build before this change does the same: checked). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The ALab stoat's fur through Blender 5.2.0
 
 ![The ALab stoat at frame 1030, its fur rendered by Bicycles through stock Blender 5.2.0](docs/blender_alab_stoat_1030.png)
