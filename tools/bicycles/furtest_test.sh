@@ -522,7 +522,9 @@ check share_ladder_spill_tiny 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.4 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_spill_tiny "^Error: "
 check_peak share_ladder_spill_tiny 0.4
-check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
+# 0.85 GB: since the keys are freed before the BVH build (plan item 4 slice 2)
+# the fur fits 0.9 GB with 7 of 20 chunks linear (3 of 3 runs, 19/12/2026).
+check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.85 \
   "$BIN" "${LIN20[@]}" --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_few_linear "^Linear curves: 7 of 20 chunks, 140000 strands$"
 check_log share_ladder_few_linear "Embree reads the keys of 20 curve geometries"
