@@ -105,6 +105,16 @@ The same render, with the script's Cryptomatte node after the Catalogue selected
 
 `./gaffer.sh --start --instance --tint` on 19/12/2026, under Xvfb: the interactive render of the two tinted stoats (every strand, motion blur) in the Viewer, and the FurTint, FurTinted, TintFirst and TintCopy nodes in the Graph Editor. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Each copy's fur tinted through an attribute of its own, still sharing one fur, through Gaffer 1.7.7.0
+
+![Two ALab stoats at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0 with every strand, the left one's fur golden and the right one's silver blue through a user:tint attribute on each fur location alone, both sharing one fur](docs/gaffer_alab_stoat_1030_instance_fur_tint.png)
+
+`./gaffer.sh --render --instance --fur-tint` on 19/12/2026, with `BICYCLES_MEMORY_HEADROOM_GB=0.5` on the 8 GB, 2-core test box: the same two stoats, a CustomAttributes node setting `user:tint` on each stoat's fur location alone (`/root/body_M_hrc/fur` golden, `/root/body_M_hrc1/fur` silver blue), the skins untouched; the fur's shader multiplies the groom's `strand_color` by an Attribute shader reading `user:tint`. The tint is the fur's own, unlike its skin's: before this change that gave each copy a fur of its own. Now GafferBicycles hands each copy's own custom attributes and object colour to FurProcedural for that placement alone (`instance_colors`, `set_instance_attributes`; plan item 6, slice 14), so the two fur locations share one fur (`bicycles:fur:/root/body_M_hrc1/fur:shares` `/root/body_M_hrc/fur`, 3,936,441 strands each) and each shows its own tint. Every strand, deformation blur over a 0.5 frame shutter, 32 samples: memory peak 2644 MB, `degradation` `none`, 40 s of rendering. Mean brightness 159.28 of 255 above the notice strip, against 158.26 for the stoats tinted through their bodies (`--tint`, the picture above) and 158.99 untinted. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Gaffer 1.7.7.0 with the interactive Bicycles render of the two ALab stoats, each fur tinted through its own user:tint, in the Viewer and the FurTintFirst and FurTintCopy nodes in the Graph Editor](docs/gaffer_alab_ui_instance_fur_tint.png)
+
+`./gaffer.sh --start --instance --fur-tint` on 19/12/2026, under Xvfb: the interactive render of the two stoats (every strand, motion blur) in the Viewer, each fur in its own tint, and the FurTintFirst and FurTintCopy nodes in the Graph Editor. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### A copy's fur hidden from the camera, still sharing one fur, through Gaffer 1.7.7.0
 
 ![Two ALab stoats at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0 on a transparent film over a shadow catcher ground, the right one a Duplicate whose fur alone is hidden from camera rays, so it shows bald, its skin darkened by the shadow of its unseen fur, both sharing one fur, shown over grey](docs/gaffer_alab_stoat_1030_instance_fur_unseen.png)
