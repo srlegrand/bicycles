@@ -95,6 +95,16 @@ The same render, with the script's Cryptomatte node after the Catalogue selected
 
 `./gaffer.sh --start --instance` on 19/12/2026: the same two stoats with every strand in Gaffer's UI, rendered interactively into the Catalogue, the Duplicate and CopyTransform nodes in the Graph Editor, and the Catalogue image's metadata in the Image Inspector: 3,936,441 strands on each fur location, `/root/body_M_hrc1/fur` sharing `/root/body_M_hrc/fur`, `degradation` `none`. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Copies tinted through a custom attribute, still sharing one fur, through Gaffer 1.7.7.0
+
+![Two ALab stoats at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0 with every strand, the left one's fur tinted warm and the right one's cool through a user:tint attribute on each stoat, both sharing one fur](docs/gaffer_alab_stoat_1030_instance_tint.png)
+
+`./gaffer.sh --render --instance --tint` on 19/12/2026, with `BICYCLES_MEMORY_HEADROOM_GB=0.5` on the 6 GB test box: the same two stoats, each body given a custom attribute `user:tint` by a CustomAttributes node (warm on the first, cool on the copy), inherited by its skin and its fur; the fur's shader multiplies the groom's `strand_color` by an Attribute shader reading `user:tint`. The fur takes each skin's object attributes at each placement, so the two fur locations still share one fur (`bicycles:fur:/root/body_M_hrc1/fur:shares` `/root/body_M_hrc/fur`) and each stoat's fur shows its own tint (plan item 6, slice 12). Before, fur objects had no custom attributes, and an Attribute shader reading one gave black on fur. Every strand of both (3,936,441 each), deformation blur over a 0.5 frame shutter, 32 samples, memory peak 2528 MB, 49 s of rendering, `degradation` `spill` (851 MB on the scratch disk). `./gaffer.sh --render --instance` without `--tint`, made in the same run, gives every pixel above the notice strip the same as the picture of the two stoats above (byte for byte after the same conversion to 8 bits), with `degradation` `spill` this time (memory budget 4175 MB, peak 2584 MB) where that picture's render took no rung: the picture is the same either way. Mean brightness 158.31 of 255 above the notice strip against 159.03 untinted. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Gaffer 1.7.7.0 with the interactive Bicycles render of the two tinted ALab stoats in the Viewer and the tint nodes in the Graph Editor](docs/gaffer_alab_ui_instance_tint.png)
+
+`./gaffer.sh --start --instance --tint` on 19/12/2026, under Xvfb: the interactive render of the two tinted stoats (every strand, motion blur) in the Viewer, and the FurTint, FurTinted, TintFirst and TintCopy nodes in the Graph Editor. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The stoat's skin textures through Cycles' texture cache, through Gaffer 1.7.7.0
 
 ![The ALab stoat at frame 1030 rendered by Bicycles through Gaffer 1.7.7.0, its skin shaded by ALab's surface colour textures read through the texture cache](docs/gaffer_alab_stoat_1030_skin_texture.png)
