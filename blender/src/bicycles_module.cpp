@@ -2123,6 +2123,45 @@ void render(PyObject *desc,
           objects.push_back_slow(object);
         }
         fur->set_instance_objects(objects);
+        /* The Fur object's own visibility, holdout and shadow catcher at each
+         * further placement, in the same order as "instances": a dict as the
+         * fur's own keys, or None where the fur takes that skin's. Instances
+         * whose instancers' Visibility differs share one fur this way. */
+        if (PyObject *masks = item(d, "instance_masks"); masks != nullptr && masks != Py_None) {
+          if (!PyList_Check(masks) || PyList_Size(masks) != PyList_Size(inst)) {
+            throw InputError{"fur " + name +
+                             ": 'instance_masks' must be a list as long as 'instances'"};
+          }
+          array<int> visibility, holdout, shadow_catcher;
+          for (Py_ssize_t k = 0; k < PyList_Size(masks); k++) {
+            PyObject *m = PyList_GetItem(masks, k);
+            int v = -1, h = -1, s = -1;
+            if (m != Py_None) {
+              if (!PyDict_Check(m)) {
+                throw InputError{"fur " + name +
+                                 ": 'instance_masks' must hold dicts or None"};
+              }
+              if (item(m, "visibility")) {
+                v = int(get_visibility(m, "visibility"));
+              }
+              if (item(m, "holdout")) {
+                h = get_bool(m, "holdout", false) ? 1 : 0;
+              }
+              if (item(m, "shadow_catcher")) {
+                s = get_bool(m, "shadow_catcher", false) ? 1 : 0;
+              }
+            }
+            visibility.push_back_slow(v);
+            holdout.push_back_slow(h);
+            shadow_catcher.push_back_slow(s);
+          }
+          fur->set_instance_visibility(visibility);
+          fur->set_instance_holdout(holdout);
+          fur->set_instance_shadow_catcher(shadow_catcher);
+        }
+      }
+      else if (PyObject *masks = item(d, "instance_masks"); masks != nullptr && masks != Py_None) {
+        throw InputError{"fur " + name + ": 'instance_masks' needs 'instances'"};
       }
 
       /* Test grooms written by alab_export.py are bound to the skin here, with

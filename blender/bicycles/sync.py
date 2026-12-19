@@ -861,25 +861,34 @@ def scene_description(engine, depsgraph, module, view=None):
                 d["skin_rest"] = rests[key]
             d["groom_key"] = (path, fur.skin.name, int(fur.strand_step))
         desc["furs"].append(d)
-    # Instances of one Fur object whose skins place one shared mesh, with the
-    # same settings, are one fur placed on each skin: FurProcedural makes its
-    # keys and BVH once. A fur that takes its skin's Visibility at each
-    # placement shares whatever its instancers' Visibility; one with settings
-    # of its own shares only with instances whose settings are the same.
+    # Instances of one Fur object whose skins place one shared mesh are one fur
+    # placed on each skin: FurProcedural makes its keys and BVH once. Where the
+    # fur takes its skin's Visibility, that placement's skin gives it; where
+    # the Fur object has settings of its own (with its instancer's), they go
+    # to FurProcedural for that placement ("instance_masks"), so instances
+    # share one fur whatever their instancers' Visibility.
     placed, kept = {}, []
     for d, f in zip(desc["furs"], furs):
         follows = d.pop("follows_skin", False)
         if d["skin"] >= 0:
             mesh = d["skin"]
             mesh = desc["meshes"][mesh].get("mesh_ref", mesh)
-            own = "skin" if follows else tuple(sorted((k, repr(v)) for k, v in f["masks"].items()))
             own_info = (d.get("object_color"), tuple(d.get("object_attributes", ())))
-            k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own, own_info)
+            k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own_info)
             if k in placed:
-                placed[k].setdefault("instances", []).append(d["skin"])
+                leader = placed[k]
+                leader.setdefault("instances", []).append(d["skin"])
+                leader.setdefault("instance_masks", []).append(None if follows else dict(f["masks"]))
                 continue
             placed[k] = d
         kept.append(d)
+    # A fur taking its skin's settings at every placement needs no masks per
+    # placement (an instance past the end of FurProcedural's arrays takes the
+    # fur's own, here its skin's).
+    for d in kept:
+        if "instance_masks" in d and all(m is None for m in d["instance_masks"]) \
+                and not any(key in d for key in ("visibility", "holdout", "shadow_catcher")):
+            del d["instance_masks"]
     desc["furs"] = kept
     if missing_rests:
         raise NeedRest(missing_rests)
