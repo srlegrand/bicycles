@@ -100,6 +100,10 @@ def main():
                     help="with --instance: tints each stoat's fur through an Instancer attribute 'tint' (a custom "
                          "property, warm on the first stoat's body, cool on the second stoat's instancer), which "
                          "the fur material multiplies the groom's colour by; the two stoats still share one fur")
+    ap.add_argument("--fur-tint", action="store_true",
+                    help="with --instance --tint: the Fur object carries a 'tint' of its own (pale green), which the "
+                         "first stoat's fur takes instead of its body's; the second stoat's fur still takes its "
+                         "instancer's, and the two still share one fur, the Fur object's own tint given per placement")
     ap.add_argument("--fur-no-shadow", action="store_true",
                     help="the Fur object's own Ray Visibility > Shadow off: the fur casts no shadow, the skin still "
                          "does. With --instance --instance-unseen the two stoats' instancers differ too, and they "
@@ -118,6 +122,8 @@ def main():
         fail("--instance-unseen needs --instance")
     if a.tint and not a.instance:
         fail("--tint needs --instance")
+    if a.fur_tint and not a.tint:
+        fail("--fur-tint needs --instance --tint")
     if a.viewport and a.render:
         fail("--viewport is for the UI; --render renders without it")
 
@@ -465,6 +471,11 @@ def setup(a):
         if a.tint:
             skin["tint"] = (1.0, 0.72, 0.5)
             copy["tint"] = (0.55, 0.75, 1.0)
+            if a.fur_tint:
+                # Where the stoat is not instanced, the Fur object's own tint
+                # is found before its skin's; on the instance, the instancer's
+                # is found first for both.
+                fur["tint"] = (0.7, 1.0, 0.55)
         if cam.name == "fur_closeup":
             centre = sum(corners, mathutils.Vector()) / 8.0 + right * width * 0.45
             cam.rotation_quaternion = (centre - cam.matrix_world.translation).to_track_quat('-Z', 'Y')
