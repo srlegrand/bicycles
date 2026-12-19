@@ -124,6 +124,72 @@ static void test_movable(const std::string &scratch)
   SPILL_CHECK(governor.spilled_bytes() == spilled_before);
 }
 
+/* A movable buffer only partly written, as a texture cache tile pool holding
+ * a few tiles: moving it frees the RAM its written pages hold, not its size,
+ * and only those pages are copied; a buffer never written does not move. */
+static void test_partly_written(const std::string &scratch)
+{
+  printf("partly written buffers\n");
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  governor.set_scratch_dir(scratch);
+  const size_t size = 200 * MiB;
+
+  void *empty = spill_alloc_movable(size);
+  SPILL_CHECK(empty != nullptr);
+  std::string reason;
+  {
+    SpillMigrationWindow window;
+    SPILL_CHECK(spill_migrate(size, &reason) == 0);
+  }
+  printf("  never written: %s\n", reason.c_str());
+  SPILL_CHECK(reason.find("hold no RAM yet") != std::string::npos);
+
+  void *ptr = spill_alloc_movable(size);
+  SPILL_CHECK(ptr != nullptr);
+  if (ptr == nullptr || empty == nullptr) {
+    return;
+  }
+  /* 4 MiB at the start and 2 MiB in the middle written, the rest untouched. */
+  char *bytes = static_cast<char *>(ptr);
+  fill(bytes, 4 * MiB, 7);
+  fill(bytes + 100 * MiB, 2 * MiB, 8);
+  const size_t rss_before = memory_read_process_rss();
+  size_t freed = 0;
+  {
+    SpillMigrationWindow window;
+    freed = spill_migrate(size, &reason);
+  }
+  const size_t rss_after = memory_read_process_rss();
+  printf("  freed %zu MiB of a %zu MiB buffer, anonymous RSS %zu -> %zu MiB\n",
+         freed / MiB,
+         size / MiB,
+         rss_before / MiB,
+         rss_after / MiB);
+  /* About the 6 MiB written, not the 200 MiB mapped. */
+  SPILL_CHECK(freed >= 6 * MiB && freed <= 8 * MiB);
+  SPILL_CHECK(rss_after + 5 * MiB < rss_before);
+  /* The written pages hold their data, the others read as zeros, and every
+   * page can still be written. */
+  SPILL_CHECK(intact(bytes, 4 * MiB, 7));
+  SPILL_CHECK(intact(bytes + 100 * MiB, 2 * MiB, 8));
+  bool zeros = true;
+  for (size_t i = 4 * MiB; i < 100 * MiB && zeros; i += 4096) {
+    zeros = bytes[i] == 0;
+  }
+  for (size_t i = 102 * MiB; i < size && zeros; i += 4096) {
+    zeros = bytes[i] == 0;
+  }
+  SPILL_CHECK(zeros);
+  fill(bytes + 50 * MiB, MiB, 9);
+  SPILL_CHECK(intact(bytes + 50 * MiB, MiB, 9));
+  /* The buffer never written stayed in RAM, still movable. */
+  SPILL_CHECK(spill_movable_bytes() >= size);
+
+  spill_free(ptr);
+  spill_free(empty);
+  SPILL_CHECK(spill_movable_bytes() == 0);
+}
+
 static void test_bad_scratch(const std::string &dir, const char *what)
 {
   printf("migration with %s\n", what);
@@ -342,6 +408,7 @@ int main(int argc, const char **argv)
   MemoryGovernor::instance().set_headroom(0);
 
   test_movable(scratch);
+  test_partly_written(scratch);
   test_bad_scratch(scratch + "/does-not-exist", "a missing scratch directory");
   test_bad_scratch("", "spill disabled");
 #ifndef _WIN32

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -250,21 +251,88 @@ void spill_free(void *ptr)
   }
 }
 
+/* Which pages of a movable buffer hold anything: for each page, whether it is
+ * in RAM (`r_resident`, the RAM moving it frees) and whether it was ever
+ * written (`r_written`: in RAM or swapped out; a page never written reads as
+ * zeros). Buffers are not always filled: Cycles' texture cache makes its tile
+ * pools 64 tiles at a time and writes each tile as the render first needs it,
+ * so a 260 MiB pool can hold a single 4 MiB tile. Read from the kernel's page
+ * map; returns false when it cannot be read, and the buffer then counts as
+ * written and in RAM throughout. */
+static bool page_map(const void *ptr,
+                     const size_t size,
+                     size_t &r_resident,
+                     std::vector<uint8_t> &r_written)
+{
+  const size_t page = size_t(sysconf(_SC_PAGESIZE));
+  const size_t pages = size / page;
+  const int fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  r_resident = 0;
+  r_written.assign(pages, 0);
+  const uint64_t first = uint64_t(reinterpret_cast<uintptr_t>(ptr)) / page;
+  constexpr size_t BATCH = 8192;
+  uint64_t entries[BATCH];
+  for (size_t done = 0; done < pages;) {
+    const size_t want = std::min(BATCH, pages - done);
+    const ssize_t n = pread(
+        fd, entries, want * sizeof(uint64_t), off_t((first + done) * sizeof(uint64_t)));
+    if (n <= 0 || size_t(n) % sizeof(uint64_t) != 0) {
+      close(fd);
+      return false;
+    }
+    const size_t got = size_t(n) / sizeof(uint64_t);
+    for (size_t i = 0; i < got; i++) {
+      const bool present = (entries[i] >> 63) & 1;
+      const bool swapped = (entries[i] >> 62) & 1;
+      if (present) {
+        r_resident += page;
+      }
+      r_written[done + i] = present || swapped;
+    }
+    done += got;
+  }
+  close(fd);
+  return true;
+}
+
 /* Copies one movable buffer to a scratch file and maps the file over it.
- * Called with the registry locked, so the buffer can not be freed meanwhile. */
-static bool migrate_one(void *ptr, const size_t size, const std::string &dir, std::string &r_reason)
+ * Called with the registry locked, so the buffer can not be freed meanwhile.
+ * `written`, when not empty, says which pages hold anything: the others are
+ * left as the file's reserved blocks, which read as zeros, as those pages do. */
+static bool migrate_one(void *ptr,
+                        const size_t size,
+                        const std::vector<uint8_t> &written_pages,
+                        const std::string &dir,
+                        std::string &r_reason)
 {
   const int fd = scratch_file(dir, size, r_reason);
   if (fd < 0) {
     return false;
   }
   const char *src = static_cast<const char *>(ptr);
-  size_t done = 0;
-  while (done < size) {
-    const size_t piece = std::min(MIGRATE_PIECE, size - done);
-    size_t written = 0;
-    while (written < piece) {
-      const ssize_t n = pwrite(fd, src + done + written, piece - written, off_t(done + written));
+  const size_t page = size_t(sysconf(_SC_PAGESIZE));
+  const size_t pages = size / page;
+  auto page_written = [&](const size_t i) {
+    return written_pages.empty() || written_pages[i] != 0;
+  };
+  size_t unsynced_from = 0, unsynced = 0;
+  for (size_t i = 0; i < pages;) {
+    if (!page_written(i)) {
+      i++;
+      continue;
+    }
+    /* A run of written pages, at most a piece long. */
+    size_t end = i + 1;
+    while (end < pages && page_written(end) && (end - i) * page < MIGRATE_PIECE) {
+      end++;
+    }
+    const size_t offset = i * page, length = (end - i) * page;
+    size_t done = 0;
+    while (done < length) {
+      const ssize_t n = pwrite(fd, src + offset + done, length - done, off_t(offset + done));
       if (n < 0) {
         if (errno == EINTR) {
           continue;
@@ -273,17 +341,35 @@ static bool migrate_one(void *ptr, const size_t size, const std::string &dir, st
         close(fd);
         return false;
       }
-      written += size_t(n);
+      done += size_t(n);
     }
-    /* Write the piece out and drop it from the page cache, so the copy itself
-     * does not use the RAM it is meant to free. */
+    if (unsynced == 0) {
+      unsynced_from = offset;
+    }
+    unsynced += length;
+    i = end;
+    /* Write what was copied out and drop it from the page cache every piece,
+     * so the copy itself does not use the RAM it is meant to free. */
+    if (unsynced >= MIGRATE_PIECE || i >= pages) {
+      if (fdatasync(fd) != 0) {
+        r_reason = string("syncing the scratch file failed: ") + strerror(errno);
+        close(fd);
+        return false;
+      }
+      posix_fadvise(fd,
+                    off_t(unsynced_from),
+                    off_t(offset + length - unsynced_from),
+                    POSIX_FADV_DONTNEED);
+      unsynced = 0;
+    }
+  }
+  if (unsynced > 0) {
     if (fdatasync(fd) != 0) {
       r_reason = string("syncing the scratch file failed: ") + strerror(errno);
       close(fd);
       return false;
     }
-    posix_fadvise(fd, off_t(done), off_t(piece), POSIX_FADV_DONTNEED);
-    done += piece;
+    posix_fadvise(fd, 0, off_t(size), POSIX_FADV_DONTNEED);
   }
 
   /* Replace the anonymous pages with the file at the same address. */
@@ -317,43 +403,72 @@ size_t spill_migrate(const size_t want, std::string *r_reason)
 
   const std::lock_guard lock(spill_mutex());
 
-  std::vector<std::pair<void *, size_t>> candidates;
+  /* What moving each buffer frees is the RAM it holds, not its size: a buffer
+   * whose pages were never all written (a texture cache tile pool with a few
+   * tiles in it) frees only those pages. Before 19/12/2026 every buffer
+   * counted as its whole size, so a 260 MiB tile pool holding one 4 MiB tile
+   * was taken to free 260 MiB: the build was tried again in vain, and 260 MiB
+   * were written to the scratch disk to free 4 MiB. Buffers holding no RAM
+   * are not moved; the others go largest in RAM first. */
+  struct Candidate {
+    void *ptr;
+    size_t size;
+    size_t resident;
+    std::vector<uint8_t> written;
+  };
+  std::vector<Candidate> candidates;
+  size_t empty_bytes = 0;
   for (const auto &item : spill_registry()) {
-    if (!item.second.on_disk) {
-      candidates.emplace_back(const_cast<void *>(item.first), item.second.size);
+    if (item.second.on_disk) {
+      continue;
     }
+    Candidate c{const_cast<void *>(item.first), item.second.size, item.second.size, {}};
+    if (!page_map(c.ptr, c.size, c.resident, c.written)) {
+      c.resident = c.size;
+      c.written.clear();
+    }
+    if (c.resident == 0) {
+      empty_bytes += c.size;
+      continue;
+    }
+    candidates.push_back(std::move(c));
   }
   if (candidates.empty()) {
+    if (empty_bytes > 0) {
+      return fail("the " + string_human_readable_size(empty_bytes) +
+                  " of buffers that could move hold no RAM yet");
+    }
     return fail("no buffer in RAM can be moved to disk");
   }
-  std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
-    return a.second > b.second;
+  std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+    return a.resident > b.resident;
   });
 
-  size_t moved = 0;
-  for (const auto &[ptr, size] : candidates) {
+  size_t moved = 0, moved_size = 0;
+  for (const Candidate &c : candidates) {
     if (moved >= want) {
       break;
     }
-    if (!migrate_one(ptr, size, dir, reason)) {
+    if (!migrate_one(c.ptr, c.size, c.written, dir, reason)) {
       /* A full disk stays full: stop at the first failure. */
-      LOG_WARNING << "Bicycles: could not move " << string_human_readable_size(size)
+      LOG_WARNING << "Bicycles: could not move " << string_human_readable_size(c.size)
                   << " to disk: " << reason << ".";
       break;
     }
-    SpillEntry &entry = spill_registry()[ptr];
+    SpillEntry &entry = spill_registry()[c.ptr];
     entry.on_disk = true;
-    spill_movable_ram -= int64_t(size);
-    governor.add_spilled(int64_t(size));
-    moved += size;
+    spill_movable_ram -= int64_t(c.size);
+    governor.add_spilled(int64_t(c.size));
+    moved += c.resident;
+    moved_size += c.size;
   }
   if (moved == 0) {
     return fail(reason);
   }
   /* The process RSS just dropped: make the next budget check see it. */
   governor.snapshot(true);
-  LOG_INFO << "Bicycles: moved " << string_human_readable_size(moved) << " of buffers to " << dir
-           << ".";
+  LOG_INFO << "Bicycles: moved " << string_human_readable_size(moved_size) << " of buffers to "
+           << dir << ", freeing " << string_human_readable_size(moved) << " of RAM.";
   return moved;
 }
 

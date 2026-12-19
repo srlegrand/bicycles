@@ -46,10 +46,13 @@ void spill_free(void *ptr);
 /* Bytes of movable allocations still in RAM. */
 size_t spill_movable_bytes();
 
-/* Moves movable allocations from RAM to scratch files, largest first, until at
- * least `want` bytes have moved or nothing more can move. Addresses do not
- * change. Returns the bytes moved, 0 outside a migration window or when nothing
- * could move; `r_reason` then says why.
+/* Moves movable allocations from RAM to scratch files, those holding the most
+ * RAM first, until at least `want` bytes of RAM are freed or nothing more can
+ * move. What a buffer frees is the RAM its pages hold, which can be less than
+ * its size (pages never written hold none); buffers holding no RAM do not move,
+ * and pages never written are not copied. Addresses do not change. Returns the
+ * RAM freed, 0 outside a migration window or when nothing could move;
+ * `r_reason` then says why.
  *
  * Moving copies a buffer to disk and then replaces its pages, so a write made
  * to the buffer by another thread during the copy would be lost. It is therefore
