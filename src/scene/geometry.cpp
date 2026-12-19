@@ -1176,7 +1176,6 @@ void GeometryManager::device_update(Device *device,
   /* Bicycles (plan item 3): fill the attribute tables now when Embree is to
    * read linear curves' keys from the curve key table. Done after displacement
    * and hair shadow transparency, which may free the tables again. */
-  bool attributes_before_bvh = false;
   {
     for (Geometry *geom : scene->geometry) {
       if (geom->is_hair()) {
@@ -1196,16 +1195,15 @@ void GeometryManager::device_update(Device *device,
       if (progress.get_cancel()) {
         return;
       }
-      attributes_before_bvh = true;
       if (shared_hairs > 0) {
         LOG_INFO_IMPORTANT << "Bicycles: Embree reads the keys of " << shared_hairs
-                 << " linear curve geometries from the curve key table instead of copying them ("
-                 << string_human_readable_size(shared_bytes) << ").";
+                           << " linear curve geometries from the curve key table instead of copying them ("
+                           << string_human_readable_size(shared_bytes) << ").";
       }
       const size_t num_moved = tag_moved_shared_curve_keys(scene);
       if (num_moved > 0) {
         LOG_INFO_IMPORTANT << "Bicycles: " << num_moved
-                 << " BVHs reading curve keys the table moved are built again.";
+                           << " BVHs reading curve keys the table moved are built again.";
       }
     }
   }
@@ -1306,16 +1304,10 @@ void GeometryManager::device_update(Device *device,
 
   /* Bicycles (plan item 3): filling the tables again keeps them where they
    * were (same sizes), so what Embree shares stays valid. Should a table have
-   * moved all the same, the BVHs reading it are built again rather than left
+   * moved all the same (or a scene BVH kept from an earlier update read a table
+   * filled only now), the BVHs reading it are built again rather than left
    * reading freed memory. */
   {
-    if (!attributes_before_bvh) {
-      for (Geometry *geom : scene->geometry) {
-        if (geom->is_hair()) {
-          static_cast<Hair *>(geom)->device_keys = nullptr;
-        }
-      }
-    }
     const size_t num_moved = tag_moved_shared_curve_keys(scene);
     if (num_moved > 0) {
       LOG_WARNING << "Bicycles: the curve key table moved after " << num_moved
