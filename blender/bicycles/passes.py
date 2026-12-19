@@ -194,8 +194,9 @@ def metadata(view_layer_name, res, module_version, fur_names=()):
     }
     # The rungs of the degradation ladder the render took to fit its memory
     # budget (plan item 2): "none", or "spill" (buffers on the scratch disk,
-    # same image), "motion_keys" (fur with 2 motion keys) and "linear_curves"
-    # (fur far from the camera as linear curves), comma separated.
+    # same image), "motion_keys" (fur with 2 motion keys), "linear_curves"
+    # (fur far from the camera as linear curves) and "strand_lod" (fewer,
+    # wider strands), comma separated.
     degradation = res.get("degradation")
     if not degradation:
         degradation = "spill" if res.get("spilled_peak", 0) > 0 else "none"
@@ -205,12 +206,15 @@ def metadata(view_layer_name, res, module_version, fur_names=()):
     totals = {}
     for i, f in enumerate(res.get("fur", [])):
         name = fur_names[i] if i < len(fur_names) else "fur%d" % i
-        t = totals.setdefault(name, [0, 0, 0])
+        t = totals.setdefault(name, [0, 0, 0, 0])
         t[0] += int(f.get("rendered", 0))
         t[1] += int(f.get("dropped", 0))
         t[2] += int(f.get("linear", 0))
-    for name, (rendered, dropped, linear) in totals.items():
+        t[3] += int(f.get("lod", 0))
+    for name, (rendered, dropped, linear, lod) in totals.items():
         fields[prefix + "fur.%s.strands" % name] = str(rendered)
         fields[prefix + "fur.%s.dropped" % name] = str(dropped)
         fields[prefix + "fur.%s.linear" % name] = str(linear)
+        # Strands the degradation ladder's strand LOD left out.
+        fields[prefix + "fur.%s.lod" % name] = str(lod)
     return fields

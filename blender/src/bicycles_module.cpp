@@ -1276,9 +1276,10 @@ struct RenderOutput {
   /* Rungs of the degradation ladder the render used (Scene::degradation). */
   string degradation = "none";
   int samples = 0;
-  /* Strands each Fur object rendered, dropped and rendered as linear curves. */
+  /* Strands each Fur object rendered, dropped, rendered as linear curves and
+   * left out by the degradation ladder's strand LOD. */
   struct FurCount {
-    size_t rendered = 0, dropped = 0, linear = 0;
+    size_t rendered = 0, dropped = 0, linear = 0, lod = 0;
     /* Objects the fur was placed on (its skin and the instances sharing it). */
     size_t placements = 0;
   };
@@ -2172,6 +2173,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
     out.fur_counts.push_back({f.node->num_strands_rendered() * places,
                               f.node->num_strands_dropped() * places,
                               f.node->num_strands_linear() * places,
+                              f.node->num_strands_lod() * places,
                               f.node->num_placements_rendered()});
   }
   /* A cancelled render keeps what it rendered, as in Blender's Cycles. Free the
@@ -2310,13 +2312,15 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   set("log", log);
   PyObject *fur = PyList_New(0);
   for (const auto &c : out.fur_counts) {
-    PyObject *t = Py_BuildValue("{s:n,s:n,s:n,s:n}",
+    PyObject *t = Py_BuildValue("{s:n,s:n,s:n,s:n,s:n}",
                                 "rendered",
                                 Py_ssize_t(c.rendered),
                                 "dropped",
                                 Py_ssize_t(c.dropped),
                                 "linear",
                                 Py_ssize_t(c.linear),
+                                "lod",
+                                Py_ssize_t(c.lod),
                                 "placements",
                                 Py_ssize_t(c.placements));
     PyList_Append(fur, t);
