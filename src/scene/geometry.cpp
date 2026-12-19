@@ -102,6 +102,14 @@ static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
     return still_shared;
   }
   if (r_shared_bytes == 0 || r_shared_bytes < other_bytes) {
+    if (r_shared_bytes > 0) {
+      LOG_INFO_IMPORTANT << "Bicycles: Embree copies the keys of " << r_shared_hairs
+                         << " linear curve geometries ("
+                         << string_human_readable_size(r_shared_bytes)
+                         << "): the rest of the attribute tables ("
+                         << string_human_readable_size(other_bytes)
+                         << ") would be in memory during the BVH build for less than it saves.";
+    }
     r_shared_bytes = 0;
     r_shared_hairs = 0;
     return still_shared;
