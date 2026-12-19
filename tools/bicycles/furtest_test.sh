@@ -552,8 +552,9 @@ check share_rerender_cancelled 3 "$BIN" "${SHL[@]}" --motion 1 --rerender 1 --re
 # keeps every second strand of those rendered, twice as wide. Off by default:
 # the linear curves case above that runs out of rungs stops with a clean error
 # and leaves every strand. Allowed down to a quarter, the same fur renders 1 in
-# 2 strands under 0.65 GB, the rung in the log and the PNG's metadata; with
-# ribbons it steps down after 2 motion keys and linear curves. A fraction
+# 2 strands under 0.75 GB, the rung in the log and the PNG's metadata (under
+# 0.65 GB it is chosen before the keys are made); with ribbons it steps down
+# after 2 motion keys and linear curves (under 0.65 GB). A fraction
 # that does not leave enough (a half, under 0.45 GB) stops with a clean error; a
 # quarter renders there, 1 in 4 strands. These caps were 0.9 and 0.55 GB until
 # the fur's keys were freed before the BVH build (plan item 4, slice 2,
@@ -563,14 +564,14 @@ check share_rerender_cancelled 3 "$BIN" "${SHL[@]}" --motion 1 --rerender 1 --re
 # warns and leaves the rung off; a cancel at any point ends the render.
 check_log ladder_linear_exhausted "^Strand LOD: level 0, 0 strands left out$"
 check_no_log ladder_linear_exhausted "strand LOD"
-check ladder_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.65 BICYCLES_STRAND_LOD_KEEP=0.25 \
+check ladder_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_STRAND_LOD_KEEP=0.25 \
   "$BIN" "${LIN20[@]}" --output "$OUT/ladder_lod.png" "${R[@]}"
 check_log ladder_lod "fur renders every second strand of those it rendered, each twice as wide"
 check_log ladder_lod "renders 200000 of 400000 strands \(strand LOD level 1: 1 in 2, 2 times as wide\)"
 check_log ladder_lod "^Strand LOD: level 1, 200000 strands left out$"
 check_log ladder_lod "^Fur: 200000 strands rendered"
 check_log ladder_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
-check_peak ladder_lod 0.65
+check_peak ladder_lod 0.75
 if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_lod.png" > "$OUT/ladder_lod_meta.log" 2>&1; then
   check_log ladder_lod_meta 'bicycles:degradation: "motion_keys,linear_curves,strand_lod"'
 fi
