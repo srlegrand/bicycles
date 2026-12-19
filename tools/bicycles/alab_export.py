@@ -17,6 +17,10 @@ With --bind-frame, the fur and the binding come from that frame (the rest
 pose) and the meshes and camera from --frame; the baked fur of --frame is
 stored as the reference bicycles_alabtest --compare measures against.
 
+With --motion-steps M (odd, 3 or more), the file (version 3) also holds the
+camera and every mesh at M times over a shutter of --shutter frames centred on
+--frame, for motion blur. Without it the file is version 2 as before.
+
 Layout (little endian), version 2 (version 1 ends after the root barycentrics):
   char[4] "BALB", u32 version, u32 frame
   camera: f64[16] camera-to-world (USD row vectors), f32 focal, f32 h aperture,
@@ -32,6 +36,11 @@ Layout (little endian), version 2 (version 1 ends after the root barycentrics):
           skin positions at the bind frame,
   u64 reference point count (0 or the point count), f32[3 * n] baked fur at
           the render frame
+  Version 3 adds: u32 motion step count M (0, or odd from 3 to 129), f32
+          shutter in frames, then when M > 0: f64[16 * M] camera-to-world per
+          step (shutter open to close), and per mesh, in the order above,
+          f32[3 * vertices * M] world positions per step (the middle step is
+          the render frame)
   The binding is test-only: each root bound to its closest point on the skin
   at the bind frame. It is not the production binding schema.
 
@@ -296,12 +305,22 @@ def main():
     ap.add_argument("--strand-step", type=int, default=1, help="keep every Nth strand (test speed)")
     ap.add_argument("--uvs", help="stoat_body01 render_high modelling mesh, which holds the skin's st")
     ap.add_argument("--texture", help="fur colour UDIM set, e.g. .../stoat_body01_surfaceColor.<UDIM>.exr")
+    ap.add_argument("--motion-steps", type=int, default=0,
+                    help="motion blur: the camera and meshes at this many times (odd, 3 to 129) over "
+                         "--shutter frames centred on --frame (version 3 file); 0, the default, none")
+    ap.add_argument("--shutter", type=float, default=0.5,
+                    help="shutter in frames for --motion-steps (default 0.5, Blender's and Gaffer's)")
     ap.add_argument("--groom-output",
                     help="also write the groom alone (.bfur) for hosts that bring their own skin, such as "
                          "Gaffer: in the skin's object space, bound to the triangles in the order Gaffer "
                          "renders them")
     a = ap.parse_args()
     frame = a.frame
+    if a.motion_steps != 0 and (a.motion_steps < 3 or a.motion_steps > 129 or a.motion_steps % 2 == 0):
+        ap.error("--motion-steps must be 0, or odd from 3 to 129")
+    if a.motion_steps and not (0.0 < a.shutter <= 10.0):
+        ap.error("--shutter must be more than 0 and at most 10 frames")
+    times = [frame + a.shutter * (k / (a.motion_steps - 1) - 0.5) for k in range(a.motion_steps)]
 
     cam_stage = Usd.Stage.Open(a.camera)
     cam_prim = cam_stage.GetPrimAtPath(CAMERA)
@@ -345,6 +364,28 @@ def main():
         meshes.append((name, flags, colour, to_world(pts, m), tris))
     if skin_m is None:
         sys.exit("skin mesh %s not found" % SKIN_MESH)
+
+    # Motion blur: the camera and every mesh at each motion step's time.
+    cam_motion, mesh_motion = [], []
+    for t in times:
+        cam_motion.append(matrix_np(UsdGeom.Xformable(cam_prim).ComputeLocalToWorldTransform(t)))
+    if times:
+        xfcs = [UsdGeom.XformCache(t) for t in times]
+        for name, _, _, P, _ in meshes:
+            prim = geo.GetPrimAtPath(name)
+            steps = []
+            for t, xc in zip(times, xfcs):
+                pts_t = UsdGeom.Mesh(prim).GetPointsAttr().Get(t)
+                if pts_t is None or len(pts_t) != len(P):
+                    sys.exit("%s has %d vertices at frame %g and %s at time %g" % (
+                        name, len(P), frame, "none" if pts_t is None else len(pts_t), t))
+                steps.append(to_world(pts_t, matrix_np(xc.GetLocalToWorldTransform(prim))))
+            mesh_motion.append(steps)
+        skin_i = next(i for i, (_, fl, _, _, _) in enumerate(meshes) if fl)
+        mid = mesh_motion[skin_i][len(times) // 2]
+        moved = [float(np.linalg.norm(st - mid, axis=1).max()) for st in mesh_motion[skin_i]]
+        print("motion blur: %d steps from frame %g to %g, the skin moves up to %.4f over the shutter" % (
+            len(times), times[0], times[-1], max(moved)))
 
     bind_frame = frame if a.bind_frame is None else a.bind_frame
     bind_m = skin_m
@@ -411,7 +452,7 @@ def main():
 
     with open(a.output, "wb") as f:
         f.write(b"BALB")
-        f.write(struct.pack("<II", 2, int(frame)))
+        f.write(struct.pack("<II", 3 if times else 2, int(frame)))
         f.write(struct.pack("<16d", *cam_m.flatten()))
         f.write(struct.pack("<5f", cam.focalLength, cam.horizontalAperture, cam.verticalAperture,
                             cam.clippingRange.min, cam.clippingRange.max))
@@ -444,6 +485,13 @@ def main():
         else:
             f.write(struct.pack("<Q", len(reference)))
             f.write(np.ascontiguousarray(reference, dtype="<f4").tobytes())
+        if times:
+            f.write(struct.pack("<If", len(times), a.shutter))
+            for cm in cam_motion:
+                f.write(struct.pack("<16d", *cm.flatten()))
+            for steps in mesh_motion:
+                for st in steps:
+                    f.write(np.ascontiguousarray(st, dtype="<f4").tobytes())
     print("meshes %d, strands %d, points %d -> %s" % (len(meshes), len(out_counts), len(world_pts), a.output))
 
     if a.groom_output:
