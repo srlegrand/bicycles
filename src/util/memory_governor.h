@@ -154,6 +154,31 @@ class DegradationLadder {
   static bool request_step_down(const void *key, const std::string &message, std::string &r_message);
 };
 
+/* Most anonymous RAM this process held (memory_read_process_rss: RssAnon plus
+ * RssShmem) while the sampler was alive, read every `interval_ms` from a
+ * thread of its own. This is the memory the governor keeps under the budget.
+ * The kernel's own peak (getrusage's ru_maxrss, VmHWM) also counts file-backed
+ * pages: the program's and its libraries' code (66 MB for bicycles_furtest
+ * built against Ubuntu 24.04's libraries, hundreds of MB in Gaffer or
+ * Blender) and spilled buffers. The kernel can drop those, so the governor
+ * leaves them out, and a peak that counts them can stand over a cap the render
+ * never broke. Being sampled, the peak can miss a rise shorter than the
+ * interval. For tests and render reports. */
+class MemoryPeakSampler {
+ public:
+  explicit MemoryPeakSampler(int interval_ms = 1);
+  ~MemoryPeakSampler();
+  MemoryPeakSampler(const MemoryPeakSampler &) = delete;
+  MemoryPeakSampler &operator=(const MemoryPeakSampler &) = delete;
+  /* Most anonymous RAM seen so far, a reading taken now included. */
+  size_t peak();
+
+ private:
+  void sample();
+  struct Impl;
+  Impl *impl_;
+};
+
 /* Low-level readers, exposed for tests. All return 0 / SIZE_MAX when unknown. */
 size_t memory_read_process_rss();
 size_t memory_read_mem_available();

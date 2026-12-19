@@ -5,6 +5,8 @@
 #include "util/memory_governor.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +16,7 @@
 #  include <malloc.h>
 #endif
 #include <sstream>
+#include <thread>
 
 #ifndef _WIN32
 #  include <unistd.h>
@@ -544,6 +547,53 @@ bool DegradationLadder::request_step_down(const void *key,
   }
   r_message = scope.message;
   return true;
+}
+
+struct MemoryPeakSampler::Impl {
+  std::mutex mutex;
+  std::condition_variable wake;
+  bool stop = false;
+  std::atomic<size_t> peak{0};
+  std::thread thread;
+};
+
+MemoryPeakSampler::MemoryPeakSampler(const int interval_ms) : impl_(new Impl)
+{
+  sample();
+  const auto interval = std::chrono::milliseconds(std::max(interval_ms, 1));
+  impl_->thread = std::thread([this, interval]() {
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    while (!impl_->wake.wait_for(lock, interval, [this]() { return impl_->stop; })) {
+      lock.unlock();
+      sample();
+      lock.lock();
+    }
+  });
+}
+
+MemoryPeakSampler::~MemoryPeakSampler()
+{
+  {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->stop = true;
+  }
+  impl_->wake.notify_all();
+  impl_->thread.join();
+  delete impl_;
+}
+
+void MemoryPeakSampler::sample()
+{
+  const size_t now = memory_read_process_rss();
+  size_t seen = impl_->peak.load();
+  while (now > seen && !impl_->peak.compare_exchange_weak(seen, now)) {
+  }
+}
+
+size_t MemoryPeakSampler::peak()
+{
+  sample();
+  return impl_->peak.load();
 }
 
 CCL_NAMESPACE_END

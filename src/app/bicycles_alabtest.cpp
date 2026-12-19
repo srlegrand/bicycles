@@ -237,6 +237,9 @@ int main(const int argc, const char **argv)
   if (!parse(argc, argv, args)) {
     return 1;
   }
+  /* The anonymous RAM the memory governor keeps under its budget, at its
+   * peak: "Peak anonymous RSS" below. */
+  MemoryPeakSampler peak_sampler;
 
   ExportFile e;
   string error;
@@ -574,6 +577,7 @@ int main(const int argc, const char **argv)
   struct rusage usage;
   getrusage(RUSAGE_SELF, &usage);
   printf("Peak RSS %.1f MiB\n", double(usage.ru_maxrss) / 1024.0);
+  printf("Peak anonymous RSS %.1f MiB\n", double(peak_sampler.peak()) / double(1 << 20));
 #endif
 
   /* Deformed fur against the reference, point for point. */
