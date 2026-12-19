@@ -704,6 +704,13 @@ bool Scene::update(Progress &progress)
       LOG_WARNING << "Bicycles: degradation ladder: fur far enough from the camera renders as "
                      "linear curves instead of Catmull-Rom curves, so the scene fits its memory "
                      "budget. Updating the scene again.";
+      /* The fur's chunks change shape, not size, so Cycles keeps the scene's
+       * BVH from the failed build until the new one replaces it: Embree's
+       * memory from that attempt would sit beside the new build (and beside
+       * the curve key table, when Embree is to read the linear curves' keys
+       * there, filled before the BVHs). It is built again anyway: drop it
+       * now, as for strand LOD below. */
+      bvh.reset();
     }
     else if (fur_use_strand_lod(this)) {
       LOG_WARNING << "Bicycles: degradation ladder: fur renders every second strand of those it "

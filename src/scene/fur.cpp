@@ -865,7 +865,14 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
                    (scene->params.hair_shape == CURVE_THICK ||
                     scene->params.hair_shape == CURVE_RIBBON) &&
                    chunk_far_enough_everywhere(chunk, scene->camera);
-    hair->curve_shape = chunk.linear ? CURVE_THICK_LINEAR : scene->params.hair_shape;
+    const CurveShapeType shape = chunk.linear ? CURVE_THICK_LINEAR : scene->params.hair_shape;
+    if (hair->curve_shape != shape) {
+      /* The chunk's own BVH (one per instanced Hair) is built again in the new
+       * shape: free it now, so the failed build's Embree memory is not held
+       * beside the new one (the degradation ladder's linear curves rung). */
+      hair->bvh.reset();
+    }
+    hair->curve_shape = shape;
     if (chunk.linear) {
       num_chunks_linear_++;
       num_strands_linear_ += chunk.count;
