@@ -9,7 +9,7 @@ Arnold parity items start only when every fur and hair item is done, or every op
 
 ### 1. Spill-and-retry of the Embree build
 Move buffers already in RAM to the scratch disk when an Embree build runs out of budget, then build again.
-Status: slice 2 done 19/12/2026 (see Done): large device buffers (image textures, the scene's tables) movable to disk when a BVH build or a fur's keys run out of budget; a GafferBicycles pause during a ladder step down no longer hangs. Slice 1 done 15/12/2026 (see Done).
+Status: slice 3 in progress 19/12/2026 06:27 UTC: tiled textures from Cycles' texture cache moving to disk, tried the right way and the wrong way. Slice 2 done 19/12/2026 (see Done): large device buffers (image textures, the scene's tables) movable to disk when a BVH build or a fur's keys run out of budget; a GafferBicycles pause during a ladder step down no longer hangs. Slice 1 done 15/12/2026 (see Done).
 Open:
 - Embree's own BVH memory cannot spill, so a BVH larger than the whole budget still stops with an error; the degradation ladder (item 2) takes over there.
 - A first render loads its image textures after its BVHs are built, so they are only there to move in later scene updates (interactive edits, renders made again, the update after a step down when textures were loaded for displacement). Render buffers and device-only memory stay in RAM.
