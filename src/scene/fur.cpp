@@ -95,6 +95,7 @@ NODE_DEFINE(FurProcedural)
   SOCKET_STRING(prim_path, "Prim Path", ustring());
   SOCKET_NODE(skin_object, "Skin Object", Object::get_node_type());
   SOCKET_NODE_ARRAY(instance_objects, "Instance Objects", Object::get_node_type());
+  SOCKET_STRING_ARRAY(instance_names, "Instance Names", array<ustring>());
   SOCKET_NODE(shader, "Shader", Shader::get_node_type());
   SOCKET_INT(strands_per_chunk, "Strands Per Chunk", 1000000);
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
@@ -301,6 +302,47 @@ static bool skin_surface(const Mesh *skin, SkinSurface &r, string &r_error)
   return true;
 }
 
+/* Whether `geom` is the skin mesh, or a mesh of its own with the skin's cage:
+ * the same faces, and the same vertices at every motion step. A host whose
+ * copies of a skin are meshes of their own (Gaffer gives each copy of a
+ * subdivision mesh its own, diced for that copy) can then place one fur on
+ * all of them, the fur being made from the cage. */
+static bool same_skin_cage(const Mesh *skin, const Geometry *geom)
+{
+  if (geom == skin) {
+    return true;
+  }
+  if (geom == nullptr || !geom->is_mesh()) {
+    return false;
+  }
+  const Mesh *other = static_cast<const Mesh *>(geom);
+  if (other->get_use_motion_blur() != skin->get_use_motion_blur() ||
+      other->get_motion_steps() != skin->get_motion_steps())
+  {
+    return false;
+  }
+  SkinSurface a, b;
+  string error;
+  if (!skin_surface(skin, a, error) || !skin_surface(other, b, error)) {
+    return false;
+  }
+  if (a.P == nullptr || b.P == nullptr || a.num_verts != b.num_verts || a.P->size != b.P->size ||
+      a.P->num_motion_steps() != b.P->num_motion_steps() ||
+      a.P->data_sizeof() != b.P->data_sizeof() || *a.triangles != *b.triangles)
+  {
+    return false;
+  }
+  const size_t bytes = a.P->data_sizeof() * size_t(a.P->size);
+  for (int step = 0; step < a.P->num_motion_steps(); step++) {
+    const void *da = a.P->data(step);
+    const void *db = b.P->data(step);
+    if (da != db && (da == nullptr || db == nullptr || memcmp(da, db, bytes) != 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
 {
   progress.set_status("Updating Fur", "Binding strands");
@@ -415,6 +457,7 @@ void FurProcedural::clear_chunks(Scene *scene)
   }
   chunks_.clear();
   placements_.clear();
+  placement_names_.clear();
   num_strands_rendered_ = 0;
   num_chunks_linear_ = 0;
   num_strands_linear_ = 0;
@@ -485,31 +528,41 @@ uint FurProcedural::fur_visibility_at(const Object *placement) const
          PATH_RAY_VISIBILITY_ALL;
 }
 
-vector<Object *> FurProcedural::find_placements() const
+vector<Object *> FurProcedural::find_placements(vector<ustring> *r_names) const
 {
   vector<Object *> placements;
   const Geometry *skin = skin_object ? skin_object->get_geometry() : nullptr;
-  auto add = [&](Object *object) {
+  auto add = [&](Object *object, const ustring &object_name) {
     if (std::find(placements.begin(), placements.end(), object) == placements.end() &&
         fur_visibility_at(object) != PATH_RAY_VISIBILITY_NONE)
     {
       placements.push_back(object);
+      if (r_names) {
+        r_names->push_back(object_name.empty() ? name : object_name);
+      }
     }
   };
-  if (skin_object) {
-    add(skin_object);
+  if (r_names) {
+    r_names->clear();
   }
-  for (Node *node : instance_objects) {
-    Object *object = static_cast<Object *>(node);
+  if (skin_object) {
+    add(skin_object, name);
+  }
+  for (size_t i = 0; i < instance_objects.size(); i++) {
+    Object *object = static_cast<Object *>(instance_objects[i]);
     if (object == nullptr) {
       continue;
     }
-    if (object->get_geometry() != skin) {
+    if (object->get_geometry() != skin &&
+        !(skin != nullptr && skin->is_mesh() &&
+          same_skin_cage(static_cast<const Mesh *>(skin), object->get_geometry())))
+    {
       LOG_WARNING << "Fur " << name << ": instance object " << object->name
-                  << " does not hold the skin object's mesh, no fur there.";
+                  << " does not hold the skin object's mesh or a mesh with the same cage, no "
+                     "fur there.";
       continue;
     }
-    add(object);
+    add(object, i < instance_names.size() ? instance_names[i] : ustring());
   }
   return placements;
 }
@@ -529,7 +582,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     clear_chunks(scene);
     return;
   }
-  const vector<Object *> placements = find_placements();
+  vector<ustring> placement_names;
+  const vector<Object *> placements = find_placements(&placement_names);
   if (placements.empty()) {
     /* As Blender's Cycles leaves out objects no ray sees: nothing to build. */
     LOG_INFO << "Fur " << name << " is visible to no ray, left out.";
@@ -583,6 +637,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
 
   build_chunks(scene, placements.size());
   placements_ = placements;
+  placement_names_ = placement_names;
 
   const array<int> &triangles = *surface.triangles;
   const size_t num_verts = surface.num_verts;
@@ -793,6 +848,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     for (size_t k = 0; k < placements_.size(); k++) {
       const Object *place = placements_[k];
       Object *object = chunk.objects[k];
+      object->name = placement_names_[k];
       object->set_tfm(place->get_tfm());
       /* Socket array setters take over the array: hand over a copy. */
       array<Transform> motion = place->get_motion();

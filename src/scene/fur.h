@@ -97,9 +97,18 @@ class FurProcedural : public Procedural {
    * however many instances there are, as Cycles shares instanced geometry. Each
    * takes its own transform and motion, and its own visibility, holdout,
    * shadow catcher, asset name, pass index, light group, AO distance and
-   * shadow caustics wherever the fur takes the skin's. An object whose
-   * geometry is not the skin object's mesh gets no fur, with a warning. */
+   * shadow caustics wherever the fur takes the skin's. An object may also
+   * hold a mesh of its own with the skin's cage (the same faces and the same
+   * vertices at every motion step), as a host gives copies of a subdivision
+   * skin, each diced on its own; the fur's Hair nodes are still shared. An
+   * object whose geometry is neither gets no fur, with a warning. */
   NODE_SOCKET_API_ARRAY(array<Node *>, instance_objects)
+  /* Names of the fur's objects on each instance object, in the same order
+   * (Cryptomatte Object and anything else keyed on object names). A missing
+   * or empty name takes the fur's own: the default, so every placement is one
+   * object under the fur's name. Hosts whose instances are distinct objects of
+   * their own (copies of a furred character in Gaffer) name each. */
+  NODE_SOCKET_API_ARRAY(array<ustring>, instance_names)
   /* Surface shader for the fur. */
   NODE_SOCKET_API(Shader *, shader)
   /* Strands per Hair node. Each chunk gets its own BVH, which bounds the memory
@@ -246,7 +255,7 @@ class FurProcedural : public Procedural {
   uint fur_visibility_at(const Object *placement) const;
   /* The objects that place the fur: the skin object and the instance objects
    * that hold its mesh, those some ray sees, without repeats. */
-  vector<Object *> find_placements() const;
+  vector<Object *> find_placements(vector<ustring> *r_names = nullptr) const;
   void build_chunks(Scene *scene, size_t num_placements);
   void clear_chunks(Scene *scene);
 
@@ -267,6 +276,8 @@ class FurProcedural : public Procedural {
   vector<Chunk> chunks_;
   /* Objects placing the fur at the last generate (see find_placements). */
   vector<Object *> placements_;
+  /* The name of the fur's objects at each placement. */
+  vector<ustring> placement_names_;
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
   bool motion_keys_reduced_ = false;
