@@ -29,7 +29,7 @@ Status: open.
 
 ### 4. Release host Hair attributes
 Free `Hair` host attributes after upload and BVH build in final renders.
-Status: open.
+Status: slice 1 in progress 19/12/2026 01:35 UTC: free the fur's Hair host data after the scene update in final renders.
 
 ### 5. USD groom and binding reader
 Read rest strands and the binding from the groom USD at render time.
