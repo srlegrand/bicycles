@@ -511,6 +511,19 @@ void ImageManager::device_load_image(Device *device,
     }
     img->vdb_memory = image_cache.load_image_full(
         *device, *img->loader, img->metadata, texture_resolution, tex);
+    /* Bicycles: an image whose header reads but whose pixels do not (a file
+     * cut short, a tiled file whose MIP levels are past its end, a damaged
+     * one) renders as a missing image, as in Cycles, but warns as a missing
+     * file does instead of saying nothing. */
+    if (tex.image_info_id == KERNEL_IMAGE_NONE && img->metadata.width > 0 &&
+        img->metadata.height > 0 && !progress.get_cancel() &&
+        !is_nanovdb_type(img->metadata.type))
+    {
+      LOG_WARNING << "Image " << img->loader->name()
+                  << ": its pixels could not be read (the file may be cut short or damaged), "
+                     "rendering it as a missing image.";
+      load_failure_num++;
+    }
   }
 
   /* Update image texture device data. */
@@ -792,7 +805,11 @@ void ImageManager::collect_statistics(RenderStats *stats, Scene *scene)
   DeviceScene &dscene = scene->dscene;
 
   for (auto [image_texture_id, image] : images.enumerate()) {
-    if (!image) {
+    /* Bicycles: an image the device does not hold yet (a scene update stopped
+     * before images were loaded, by an error or a cancel) has nothing to
+     * report. Before, its entry in the device's image table was read past
+     * the table's end: a crash collecting statistics after such a render. */
+    if (!image || image->need_load || image_texture_id >= dscene.image_textures.size()) {
       continue;
     }
 
