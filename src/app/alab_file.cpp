@@ -118,7 +118,7 @@ bool read_file(const string &path, ExportFile &e, string &r_error, const bool he
     return false;
   }
   r.value(version);
-  if (r.ok() && version != 1 && version != 2) {
+  if (r.ok() && version != 1 && version != 2 && version != 3) {
     r_error = string_printf("unsupported file version %u", version);
     return false;
   }
@@ -210,6 +210,30 @@ bool read_file(const string &path, ExportFile &e, string &r_error, const bool he
                                 num_rest,
                                 (unsigned long long)(skin ? skin->num_verts : 0));
         return false;
+      }
+    }
+  }
+  if (version >= 3 && r.ok()) {
+    r.value(e.motion_steps);
+    r.value(e.shutter);
+    if (r.ok() && e.motion_steps != 0 &&
+        (e.motion_steps < 3 || e.motion_steps > 129 || e.motion_steps % 2 == 0))
+    {
+      r_error = string_printf(
+          "%s: %u motion steps (0, or odd from 3 to 129)", path.c_str(), e.motion_steps);
+      return false;
+    }
+    if (r.ok() && e.motion_steps != 0 && !(e.shutter > 0.0f && e.shutter <= 10.0f)) {
+      r_error = string_printf("%s: shutter of %g frames (more than 0, at most 10)",
+                              path.c_str(),
+                              double(e.shutter));
+      return false;
+    }
+    if (r.ok() && e.motion_steps != 0) {
+      r.array(e.cam_motion, uint64_t(e.motion_steps) * 16);
+      e.motion_P.resize(e.meshes.size());
+      for (size_t i = 0; i < e.meshes.size() && r.ok(); i++) {
+        r.array(e.motion_P[i], uint64_t(e.meshes[i].num_verts) * 3 * e.motion_steps);
       }
     }
   }

@@ -83,6 +83,9 @@ struct Args {
   /* Keep the fur's host data after the scene update instead of releasing it
    * (plan item 4), to compare memory. --compare keeps it to read it back. */
   bool keep_host_data = false;
+  /* Motion blur from the file's motion steps (version 3 files with motion):
+   * the meshes deform, the skin's fur with them, and the camera moves. */
+  bool motion = true;
 };
 
 static void usage()
@@ -92,7 +95,7 @@ static void usage()
           "                  [--chunk N] [--strand-step N] [--no-skin 1] [--no-fur 1] [--subdiv 1]\n"
           "                  [--cancel-after SECONDS] [--aim-skin ZOOM]\n"
           "                  [--compare 1] [--max-error DISTANCE] [--render-reference 1]\n"
-          "                  [--keep-host-data 1]\n");
+          "                  [--keep-host-data 1] [--motion 0|1]\n");
 }
 
 static bool parse(const int argc, const char **argv, Args &a)
@@ -153,6 +156,9 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--keep-host-data") {
       a.keep_host_data = atoi(v) != 0;
+    }
+    else if (k == "--motion") {
+      a.motion = atoi(v) != 0;
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
@@ -304,18 +310,28 @@ int main(const int argc, const char **argv)
   });
   session->set_output_driver(std::move(output_driver));
 
+  /* Motion blur when the file has motion steps (version 3) and --motion is
+   * not 0. */
+  const bool use_motion = args.motion && e.motion_steps >= 3 &&
+                          e.cam_motion.size() == size_t(e.motion_steps) * 16 &&
+                          e.motion_P.size() == e.meshes.size();
+  if (use_motion) {
+    printf("Motion blur: %u motion steps over a shutter of %g frames (meshes, fur and camera)\n",
+           e.motion_steps,
+           double(e.shutter));
+  }
+  else {
+    printf("Motion blur: off%s\n",
+           e.motion_steps >= 3 ? " (--motion 0)" : " (no motion steps in the file)");
+  }
+
   /* USD camera: row vectors, looks down -Z. Cycles: column vectors, looks
    * down +Z, hence the flip of the third column. */
   {
-    const double *m = e.cam_m;
-    Transform tfm;
-    tfm.x = make_float4(float(m[0]), float(m[4]), -float(m[8]), float(m[12]));
-    tfm.y = make_float4(float(m[1]), float(m[5]), -float(m[9]), float(m[13]));
-    tfm.z = make_float4(float(m[2]), float(m[6]), -float(m[10]), float(m[14]));
     Camera *camera = scene->camera;
     float focal = e.focal;
+    BoundBox bounds = BoundBox::empty;
     if (args.aim_skin > 0.0f) {
-      BoundBox bounds = BoundBox::empty;
       for (const ExportMesh &m : e.meshes) {
         if (m.flags & 1) {
           for (size_t i = 0; i + 2 < m.P.size(); i += 3) {
@@ -327,17 +343,36 @@ int main(const int argc, const char **argv)
         fprintf(stderr, "Error: --aim-skin needs a skin mesh in the file\n");
         return 2;
       }
-      const float3 pos = make_float3(tfm.x.w, tfm.y.w, tfm.z.w);
-      const float3 up = make_float3(tfm.x.y, tfm.y.y, tfm.z.y);
-      const float3 f = normalize(bounds.center() - pos);
-      const float3 right = normalize(cross(f, up));
-      const float3 up2 = cross(right, f);
-      tfm.x = make_float4(right.x, up2.x, f.x, pos.x);
-      tfm.y = make_float4(right.y, up2.y, f.y, pos.y);
-      tfm.z = make_float4(right.z, up2.z, f.z, pos.z);
       focal *= args.aim_skin;
     }
-    camera->set_matrix(tfm);
+    /* With --aim-skin, the camera keeps its position (at every motion step)
+     * and is aimed at the centre of the skin at the render frame. */
+    auto camera_tfm = [&](const double *m) {
+      Transform tfm;
+      tfm.x = make_float4(float(m[0]), float(m[4]), -float(m[8]), float(m[12]));
+      tfm.y = make_float4(float(m[1]), float(m[5]), -float(m[9]), float(m[13]));
+      tfm.z = make_float4(float(m[2]), float(m[6]), -float(m[10]), float(m[14]));
+      if (args.aim_skin > 0.0f) {
+        const float3 pos = make_float3(tfm.x.w, tfm.y.w, tfm.z.w);
+        const float3 up = make_float3(tfm.x.y, tfm.y.y, tfm.z.y);
+        const float3 f = normalize(bounds.center() - pos);
+        const float3 right = normalize(cross(f, up));
+        const float3 up2 = cross(right, f);
+        tfm.x = make_float4(right.x, up2.x, f.x, pos.x);
+        tfm.y = make_float4(right.y, up2.y, f.y, pos.y);
+        tfm.z = make_float4(right.z, up2.z, f.z, pos.z);
+      }
+      return tfm;
+    };
+    camera->set_matrix(camera_tfm(e.cam_m));
+    if (use_motion) {
+      array<Transform> motion(e.motion_steps);
+      for (uint32_t t = 0; t < e.motion_steps; t++) {
+        motion[t] = camera_tfm(e.cam_motion.data() + size_t(t) * 16);
+      }
+      camera->set_motion(motion);
+      camera->set_shuttertime(e.shutter);
+    }
     camera->set_full_width(width);
     camera->set_full_height(height);
     /* The auto viewplane spans [-1, 1] along the shorter side. */
@@ -347,7 +382,7 @@ int main(const int argc, const char **argv)
     camera->set_farclip(e.far_clip);
     camera->compute_auto_viewplane();
   }
-  scene->integrator->set_motion_blur(false);
+  scene->integrator->set_motion_blur(use_motion);
   /* Indirect clamping keeps fireflies down at test sample counts. */
   scene->integrator->set_sample_clamp_indirect(10.0f);
 
@@ -397,7 +432,8 @@ int main(const int argc, const char **argv)
   /* Meshes. */
   Object *skin_object = nullptr;
   const Mesh *skin_mesh = nullptr;
-  for (const ExportMesh &m : e.meshes) {
+  for (size_t mi = 0; mi < e.meshes.size(); mi++) {
+    const ExportMesh &m = e.meshes[mi];
     Mesh *mesh = scene->create_node<Mesh>();
     mesh->name = ustring(m.name);
     array<Node *> shaders;
@@ -416,6 +452,28 @@ int main(const int argc, const char **argv)
     mesh->tag_smooth_modified();
     mesh->tag_shader_modified();
     mesh->tag_position_modified();
+    /* The mesh at every motion step: the middle one is the render frame (the
+     * mesh's own positions, attribute step 0), the others follow it in time
+     * order. */
+    if (use_motion) {
+      mesh->set_use_motion_blur(true);
+      mesh->set_motion_steps(e.motion_steps);
+      Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
+      attr_P->add_motion(mesh);
+      const vector<float> &steps = e.motion_P[mi];
+      for (int t = 0; t < int(e.motion_steps); t++) {
+        const int step = attr_P->time_step_to_attr_step(t, int(e.motion_steps));
+        if (step == 0) {
+          continue;
+        }
+        packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
+        const float *src = steps.data() + size_t(t) * nverts * 3;
+        for (size_t i = 0; i < nverts; i++) {
+          dst[i] = make_float3(src[i * 3 + 0], src[i * 3 + 1], src[i * 3 + 2]);
+        }
+      }
+      vector<float>().swap(e.motion_P[mi]);
+    }
     Object *object = scene->create_node<Object>();
     object->name = mesh->name;
     object->set_geometry(mesh);

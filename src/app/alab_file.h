@@ -50,6 +50,14 @@ struct ExportFile {
   /* Baked fur at the render frame, point for point. Empty when the bind frame
    * is the render frame. */
   vector<float> reference;
+  /* Version 3: motion blur. Motion steps from shutter open to close (0, or odd
+   * from 3 to 129), the shutter in frames, the camera-to-world matrix (USD row
+   * vectors) at each step, and each mesh's positions at each step in
+   * `motion_P`, step after step (the middle step is the mesh's own `P`). */
+  uint32_t motion_steps = 0;
+  float shutter = 0.0f;
+  vector<double> cam_motion;
+  vector<vector<float>> motion_P;
 };
 
 /* Reads a file written by alab_export.py. Every read is checked against the
