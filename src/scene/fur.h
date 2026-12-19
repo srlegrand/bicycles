@@ -229,8 +229,9 @@ class FurProcedural : public Procedural {
    * during the render instead of three times. The chunks stay, empty, without
    * being tagged modified. Should the scene update again afterwards, the fur
    * is made again first (Scene::update), as if it had never been released.
-   * Returns the bytes freed, 0 when there was nothing to free or
-   * `keep_host_data` is set. */
+   * Returns the bytes freed, 0 when there was nothing to free, or
+   * `keep_host_data` or the environment variable BICYCLES_KEEP_FUR_HOST_DATA
+   * (1) is set. */
   size_t release_host_data();
   bool host_data_released() const
   {

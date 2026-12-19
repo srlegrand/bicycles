@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <numeric>
 #ifdef __GLIBC__
 #  include <malloc.h>
@@ -1364,9 +1365,21 @@ bool FurProcedural::read_back_points(const int step,
   return true;
 }
 
+/* BICYCLES_KEEP_FUR_HOST_DATA=1 keeps the fur's host data in final renders,
+ * in every host: a way back to the behaviour before plan item 4 without a new
+ * build. */
+static bool keep_fur_host_data_env()
+{
+  static const bool keep = []() {
+    const char *v = getenv("BICYCLES_KEEP_FUR_HOST_DATA");
+    return v != nullptr && v[0] != '\0' && strcmp(v, "0") != 0;
+  }();
+  return keep;
+}
+
 size_t FurProcedural::release_host_data()
 {
-  if (keep_host_data_ || host_data_released_ || chunks_.empty()) {
+  if (keep_host_data_ || host_data_released_ || chunks_.empty() || keep_fur_host_data_env()) {
     return 0;
   }
   size_t freed = 0;

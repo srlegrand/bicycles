@@ -415,6 +415,10 @@ check release 0 "$BIN" "${REL[@]}" --output "$OUT/release.png"
 check_log release "^Fur host data released: yes, [1-9][0-9.]* MiB$"
 check keep_host_data 0 "$BIN" "${REL[@]}" --keep-host-data 1 --output "$OUT/keep_host_data.png"
 check_log keep_host_data "^Fur host data released: no, 0.0 MiB$"
+check keep_host_data_env 0 env BICYCLES_KEEP_FUR_HOST_DATA=1 "$BIN" --strands 5000 --output "$OUT/x.png" "${R[@]}"
+check_log keep_host_data_env "^Fur host data released: no, 0.0 MiB$"
+check keep_host_data_env_0 0 env BICYCLES_KEEP_FUR_HOST_DATA=0 "$BIN" --strands 5000 --output "$OUT/x.png" "${R[@]}"
+check_log keep_host_data_env_0 "^Fur host data released: yes"
 if command -v oiiotool >/dev/null; then
   check release_same_picture 0 "${RUN[@]}" oiiotool "$OUT/release.png" "$OUT/keep_host_data.png" --fail 0 --diff
 fi
