@@ -342,26 +342,46 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         return ok, "shared: fur %s placed %s; own copies: fur %s placed %s; mean abs difference %.5f" % (
             fur_counts(res), placements(res), fur_counts(direct), placements(direct), diff), res
 
-    if case in ("inst_visibility_shared", "inst_visibility_memory_cap"):
+    if case in ("inst_visibility_shared", "inst_visibility_memory_cap", "inst_visibility_own",
+                "inst_visibility_own_memory_cap"):
         # Instancers whose Visibility differs (one plain, one hidden from the
-        # camera, one a holdout, one no ray sees) share one fur when the Fur
-        # object and its skin have the same Visibility settings: the fur takes
-        # its skin's at each placement. The same image as real copies whose
-        # skin and Fur object carry those settings themselves, each its own
-        # fur. Under a 0.05 GB memory cap (inst_visibility_memory_cap): a
-        # clean error.
-        capped = case == "inst_visibility_memory_cap"
+        # camera, one a holdout, one no ray sees) share one fur. When the Fur
+        # object and its skin have the same Visibility settings
+        # (inst_visibility_shared), the fur takes its skin's at each placement.
+        # When the Fur object has its own (hidden from glossy rays,
+        # inst_visibility_own), they go with its instancer's to FurProcedural
+        # for each placement ("instance_masks"); a fifth instancer hidden from
+        # glossy rays makes fur and skin alike there, so that placement takes
+        # its skin's. The same image as real copies whose skin and Fur object
+        # carry those settings themselves, each its own fur. Under a 0.05 GB
+        # memory cap (the _memory_cap cases): a clean error.
+        capped = case.endswith("_memory_cap")
+        own_settings = case.startswith("inst_visibility_own")
         scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom, strands=300)
         scene.render.film_transparent = True
         scene.render.use_motion_blur = True
         scene.render.motion_blur_shutter = 1.0
         spots = [(-2.6, 0.0, 0.0), (0.0, 0.0, 0.9), (2.6, 0.0, 0.0), (0.0, 0.0, -1.2)]
+        if own_settings:
+            fur.visible_glossy = False
+            spots.append((-1.3, 0.0, 1.9))
+        no_ray = ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission",
+                  "visible_volume_scatter", "visible_shadow")
+
+        def settings(k, ob):
+            if k == 1:
+                ob.visible_camera = False
+            if k == 2:
+                ob.is_holdout = True
+            if k == 3:
+                for attr in no_ray:
+                    setattr(ob, attr, False)
+            if k == 4:
+                ob.visible_glossy = False
+
         inst = [instancer(scene, char, "i%d" % k, p) for k, p in enumerate(spots)]
-        inst[1].visible_camera = False
-        inst[2].is_holdout = True
-        for attr in ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission",
-                     "visible_volume_scatter", "visible_shadow"):
-            setattr(inst[3], attr, False)
+        for k, e in enumerate(inst):
+            settings(k, e)
         # The held one moves during the shutter, so each placement keeps its
         # own motion as well as its own settings.
         inst[2].keyframe_insert("location", frame=1)
@@ -369,10 +389,17 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
         inst[2].keyframe_insert("location", frame=3)
         scene.frame_set(2)
         desc, _ = sync.scene_description(_Frames(scene), bpy.context.evaluated_depsgraph_get(), module)
-        follows = [not any(k in d for k in ("visibility", "holdout", "shadow_catcher")) for d in desc["furs"]]
+        # Per placement, in the module's order: whether the fur takes its
+        # skin's settings there.
+        follows = []
+        for d in desc["furs"]:
+            follows.append(not any(k in d for k in ("visibility", "holdout", "shadow_catcher")))
+            follows += [m is None for m in d.get("instance_masks", [])]
+        expect_follows = [True] if not own_settings else sorted([False] * 3 + [True] * 2)
+        follows_ok = sorted(follows) == expect_follows
         res = render(scene, img)
         if capped:
-            ok = bool(res["error"]) and len(desc["furs"]) == 1 and follows == [True]
+            ok = bool(res["error"]) and len(desc["furs"]) == 1 and follows_ok
             return ok, "error: %s; furs in the description %d, taking their skin's settings %s" % (
                 res["error"][:120], len(desc["furs"]), follows), res
         # Before instancers could differ: real copies, each its own mesh and
@@ -392,14 +419,7 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
             own.objects.link(s2)
             own.objects.link(f2)
             for ob in (s2, f2):
-                if k == 1:
-                    ob.visible_camera = False
-                if k == 2:
-                    ob.is_holdout = True
-                if k == 3:
-                    for attr in ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission",
-                                 "visible_volume_scatter", "visible_shadow"):
-                        setattr(ob, attr, False)
+                settings(k, ob)
             if k == 2:
                 s2.keyframe_insert("location", frame=1)
                 s2.location.z += 0.5
@@ -418,46 +438,17 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
             a = px.reshape(h, w, 4)[:, :, 3]
             alpha = (float(a[:, :w // 3].max()), float(a[:, 2 * w // 3:].max()))
         res["diff"] = diff
-        # The fur placed on the 3 placements some ray sees; the one no ray
-        # sees gets no objects, as before.
-        ok = not res["error"] and not direct["error"] and len(desc["furs"]) == 1 and follows == [True] \
-            and fur_counts(res) == [3 * n] and placements(res) == [3] \
-            and sorted(fur_counts(direct)) == [0, n, n, n] and diff < 0.002 \
+        # The fur placed on the placements some ray sees; the one no ray sees
+        # gets no objects, as before.
+        seen = len(spots) - 1
+        ok = not res["error"] and not direct["error"] and len(desc["furs"]) == 1 and follows_ok \
+            and fur_counts(res) == [seen * n] and placements(res) == [seen] \
+            and sorted(fur_counts(direct)) == [0] + [n] * seen and diff < 0.002 \
             and alpha is not None and alpha[0] > 0.5 and alpha[1] < 0.01
         return ok, ("shared: furs %d taking their skin's settings %s, fur %s placed %s; own copies: fur %s placed %s; "
                     "mean abs difference %.5f, alpha max left %s, right %s") % (
             len(desc["furs"]), follows, fur_counts(res), placements(res), fur_counts(direct), placements(direct),
             diff, alpha and "%.3f" % alpha[0], alpha and "%.3f" % alpha[1]), res
-
-    if case == "inst_visibility_split":
-        # The Fur object's own Visibility differs from its skin's (hidden from
-        # glossy rays): the fur keeps its own settings, so instancers whose
-        # Visibility differs get a fur each, as before; the skin mesh is still
-        # shared. One instancer a holdout, the other two not.
-        scene, skin, fur, char, n = char_scene(setup, write_groom, skin_sphere, add_fur, groom)
-        fur.visible_glossy = False
-        instancer(scene, char, "plain", (-2.0, 0.0, 0.0))
-        instancer(scene, char, "plain2", (-1.0, 0.0, 1.8))
-        instancer(scene, char, "held", (2.0, 0.0, 0.0)).is_holdout = True
-        scene.render.film_transparent = True
-        res = render(scene, img)
-        desc, _ = sync.scene_description(_Frames(scene), bpy.context.evaluated_depsgraph_get(), module)
-        refs = sum(1 for m in desc["meshes"] if "mesh_ref" in m)
-        glossy = sorted(bool(d["visibility"][2]) for d in desc["furs"] if "visibility" in d)
-        alpha = None
-        if res.get("image"):
-            im = bpy.data.images.load(img)
-            px = np.empty(len(im.pixels), dtype=np.float32)
-            im.pixels.foreach_get(px)
-            w, h = im.size
-            bpy.data.images.remove(im)
-            a = px.reshape(h, w, 4)[:, :, 3]
-            alpha = (float(a[:, :w // 3].max()), float(a[:, 2 * w // 3:].max()))
-        ok = not res["error"] and sorted(fur_counts(res)) == [n, 2 * n] and sorted(placements(res)) == [1, 2] \
-            and refs == 2 and glossy == [False, False] and alpha is not None and alpha[0] > 0.5 and alpha[1] < 0.01
-        return ok, "fur %s placed %s, glossy %s, skin meshes placed again %d time(s), alpha max left %s, right %s" % (
-            fur_counts(res), placements(res), glossy, refs, alpha and "%.3f" % alpha[0],
-            alpha and "%.3f" % alpha[1]), res
 
     if case == "inst_bad_desc":
         # The wrong way: malformed "mesh_ref" and fur "instances" handed to the
@@ -492,7 +483,14 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
                with_mesh(0, mesh_ref=0),
                with_fur(instances=ref_index), with_fur(instances=["x"]), with_fur(instances=[-1]),
                with_fur(instances=[len(desc["meshes"])]), with_fur(instances=[2 ** 70]),
-               with_fur(skin=-1, instances=[ref_index])]
+               with_fur(skin=-1, instances=[ref_index]),
+               with_fur(instances=None, instance_masks=[None]), with_fur(instances=[ref_index], instance_masks={}),
+               with_fur(instances=[ref_index], instance_masks=[]),
+               with_fur(instances=[ref_index], instance_masks=[None, None]),
+               with_fur(instances=[ref_index], instance_masks=["x"]),
+               with_fur(instances=[ref_index], instance_masks=[{"visibility": [True] * 5}]),
+               with_fur(instances=[ref_index], instance_masks=[{"visibility": "camera"}]),
+               with_fur(instances=[ref_index], instance_masks=[{"holdout": _NoBool()}])]
         bad.append(with_fur(instances=[other[0]]))
         outcomes = []
         for d in bad:
@@ -507,6 +505,13 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
                                                        ", ".join(outcomes)), dict(good, error="")
 
     return False, "unknown case", res
+
+
+class _NoBool:
+    """A value whose truth cannot be taken."""
+
+    def __bool__(self):
+        raise RuntimeError("no truth value")
 
 
 class _Frames:
