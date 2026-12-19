@@ -153,10 +153,16 @@ def main():
                     help="with --instance: the copy's parts hidden from camera rays by a CyclesAttributes "
                          "node, so only the copy's light and shadows show; the copy's fur inherits that as its "
                          "skin does and still shares the first stoat's fur")
+    ap.add_argument("--strands-per-chunk", type=int, default=0,
+                    help="the fur's strandsPerChunk parameter (0 leaves it out: Bicycles' default, 1,000,000); "
+                         "smaller chunks let more of the fur take the degradation ladder's linear curves rung "
+                         "when part of it is close to the camera")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
     a = ap.parse_args()
+    if a.strands_per_chunk < 0:
+        fail("--strands-per-chunk must be 0 or more")
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
 
@@ -258,6 +264,10 @@ def main():
     # /root/body_M_hrc binds its fur to its own skin.
     p.addChild(Gaffer.NameValuePlug("skin", "../GEO/body_M_geo" if a.instance else SKIN, "skin",
                                     flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+
+    if a.strands_per_chunk > 0:
+        p.addChild(Gaffer.NameValuePlug("strandsPerChunk", IECore.IntData(a.strands_per_chunk), "strandsPerChunk",
+                                        flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
 
     s["FurColour"] = GafferCycles.CyclesShader()
     s["FurColour"].loadShader("attribute")

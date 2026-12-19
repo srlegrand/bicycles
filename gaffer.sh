@@ -27,7 +27,8 @@
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
-# SHADING_SYSTEM=OSL or SVM (Gaffer's default, OSL, when unset), STRAND_STEP=N (every Nth strand of the fur).
+# SHADING_SYSTEM=OSL or SVM (Gaffer's default, OSL, when unset), STRAND_STEP=N (every Nth strand of the fur),
+# STRANDS_PER_CHUNK=N (the fur's strandsPerChunk, 1000 or more; Bicycles' default is 1,000,000).
 set -euo pipefail
 cd "$(dirname "$0")"
 . tools/bicycles/gaffer.env
@@ -99,12 +100,21 @@ if [ "$STEP" -gt 1 ]; then
   GROOM=$THIN
 fi
 
+CHUNK=${STRANDS_PER_CHUNK:-}
+case "$CHUNK" in
+  '') ;;
+  *[!0-9]*) echo "STRANDS_PER_CHUNK must be a whole number from 1000 to 100000000, not $CHUNK."; exit 1 ;;
+  *) if [ "${#CHUNK}" -gt 9 ] || [ "$CHUNK" -lt 1000 ] || [ "$CHUNK" -gt 100000000 ]; then
+       echo "STRANDS_PER_CHUNK must be a whole number from 1000 to 100000000, not $CHUNK."; exit 1
+     fi ;;
+esac
+
 OUT=$PWD/build/gaffer-out
 mkdir -p "$OUT"
 SCRIPT="$OUT/alab_fur.gfr"
 "$GAFFER_ROOT/bin/gaffer" env python "$PWD/tools/bicycles/gaffer_alab.py" --alab "$ALAB_DIR" --groom "$GROOM" \
   --output "$SCRIPT" --image "$OUT/alab_fur.exr" --frame "${FRAME:-1030}" --width "${WIDTH:-1280}" \
-  --samples "${SAMPLES:-32}" ${SKIN_POLYGONS:+--skin-polygons} ${SHADING_SYSTEM:+--shading-system "$SHADING_SYSTEM"} \
+  --samples "${SAMPLES:-32}" ${SKIN_POLYGONS:+--skin-polygons} ${SHADING_SYSTEM:+--shading-system "$SHADING_SYSTEM"} ${CHUNK:+--strands-per-chunk "$CHUNK"} \
   ${EXTRA[@]+"${EXTRA[@]}"}
 
 if [ "$MODE" = render ]; then
