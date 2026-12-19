@@ -543,7 +543,7 @@ void *Device::get_guiding_device() const
   return nullptr;
 }
 
-void *Device::host_alloc(const MemoryType /*type*/, const size_t size)
+void *Device::host_alloc(const MemoryType type, const size_t size)
 {
   /* Bicycles: large buffers that do not fit the RAM budget go to file-backed
    * memory, so the kernel can page them out instead of killing the process. */
@@ -551,6 +551,18 @@ void *Device::host_alloc(const MemoryType /*type*/, const size_t size)
   const bool large = size >= governor.spill_min_size();
   if (large && !governor.fits_in_ram(size)) {
     if (void *ptr = spill_alloc(size)) {
+      return ptr;
+    }
+  }
+  /* Large buffers that fit stay in RAM, movable: image textures and the scene's
+   * tables, which sit idle while BVHs build (an interactive edit, the scene
+   * update after a step down of the degradation ladder), can then move to the
+   * scratch disk at the same address when a build or a fur's keys run out of
+   * budget. Buffers the render writes (render buffers, MEM_READ_WRITE) and
+   * device-only memory stay where they are. Pages are page aligned, more than
+   * MIN_ALIGNMENT_DEVICE_MEMORY. */
+  if (large && (type == MEM_READ_ONLY || type == MEM_GLOBAL || type == MEM_IMAGE_TEXTURE)) {
+    if (void *ptr = spill_alloc_movable(size)) {
       return ptr;
     }
   }
