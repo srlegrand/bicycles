@@ -1033,6 +1033,10 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       object->set_color(fur_has_color() ? color : place->get_color());
       object->set_alpha(place->get_alpha());
       object->set_random_id(place->get_random_id());
+      /* Texture Coordinate From Instancer: the placement's, as the fur is part
+       * of the instanced furred object. */
+      object->set_dupli_generated(place->get_dupli_generated());
+      object->set_dupli_uv(place->get_dupli_uv());
       /* Object attributes: the skin's at this placement, then the fur's own. */
       vector<ParamValue> object_attributes = placement_attributes(place);
       if (!same_attributes(object->attributes, object_attributes)) {
