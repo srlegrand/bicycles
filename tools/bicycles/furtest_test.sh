@@ -72,7 +72,7 @@ check_count() {
 # budget. Anonymous memory is what the memory governor keeps under the budget
 # (BICYCLES.md, "Memory settings"); the kernel's own peak ("Peak RSS") also
 # counts file-backed pages, the program's and its libraries' code among them
-# (66 MB for bicycles_furtest against Ubuntu 24.04's libraries, more against
+# (about 65 MB for bicycles_furtest, against Ubuntu 24.04's libraries or
 # Gaffer's), which the kernel can drop. Checked against that peak, cases whose
 # budget runs out stood a few MB over their cap in about half the runs, and up
 # to 7 % in the Gaffer build, while their anonymous memory stayed under it

@@ -158,9 +158,9 @@ class DegradationLadder {
  * RssShmem) while the sampler was alive, read every `interval_ms` from a
  * thread of its own. This is the memory the governor keeps under the budget.
  * The kernel's own peak (getrusage's ru_maxrss, VmHWM) also counts file-backed
- * pages: the program's and its libraries' code (66 MB for bicycles_furtest
- * built against Ubuntu 24.04's libraries, hundreds of MB in Gaffer or
- * Blender) and spilled buffers. The kernel can drop those, so the governor
+ * pages: the program's and its libraries' code (about 65 MB for
+ * bicycles_furtest, built against Ubuntu 24.04's libraries or Gaffer's) and
+ * spilled buffers. The kernel can drop those, so the governor
  * leaves them out, and a peak that counts them can stand over a cap the render
  * never broke. Being sampled, the peak can miss a rise shorter than the
  * interval. For tests and render reports. */
