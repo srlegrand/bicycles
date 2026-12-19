@@ -170,8 +170,11 @@ class FurProcedural : public Procedural {
    * the camera that linear curves through their control points sit within
    * `fur_linear_curve_pixels()` pixels of the Catmull-Rom curves render as
    * linear curves (Embree's round linear curves, Cycles' CURVE_THICK_LINEAR),
-   * whose BVH and vertex buffers are smaller. Only fur rendered as thick
-   * Catmull-Rom curves takes it; ribbons keep their shape. Which chunks are
+   * whose BVH and vertex buffers are smaller. Fur rendered as thick
+   * Catmull-Rom curves or as ribbons takes it: Cycles has no linear ribbons,
+   * and ribbons are shaded with normals rounded to approximate thick curves,
+   * so far ribbon chunks become round linear curves of the same radius,
+   * covering the same width of the image. Which chunks are
    * linear is decided again at every generate from the camera, so an
    * interactive render follows it. `can_use_linear_curves` is true when the
    * rung is not taken yet and at least one chunk is far enough;

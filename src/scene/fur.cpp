@@ -861,7 +861,9 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
 
     /* Degradation ladder: linear curves for the chunks far enough from the
      * camera, decided from the keys just made. */
-    chunk.linear = linear_curves_ && scene->params.hair_shape == CURVE_THICK &&
+    chunk.linear = linear_curves_ &&
+                   (scene->params.hair_shape == CURVE_THICK ||
+                    scene->params.hair_shape == CURVE_RIBBON) &&
                    chunk_far_enough_everywhere(chunk, scene->camera);
     hair->curve_shape = chunk.linear ? CURVE_THICK_LINEAR : scene->params.hair_shape;
     if (chunk.linear) {
@@ -912,7 +914,10 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
                 << num_strands_linear_ << " of " << num_strands_rendered_
                 << " strands) as linear curves: those far enough from the camera that linear "
                    "curves stay within "
-                << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves.";
+                << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves"
+                << (scene->params.hair_shape == CURVE_RIBBON ?
+                        " (ribbons become round linear curves, shaded as ribbons are)." :
+                        ".");
   }
   if (lod_level_ > 0) {
     LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
@@ -1341,7 +1346,8 @@ bool FurProcedural::can_use_linear_curves(const Camera *camera) const
     return false;
   }
   for (const Chunk &chunk : chunks_) {
-    if (chunk.hair != nullptr && chunk.hair->curve_shape == CURVE_THICK &&
+    if (chunk.hair != nullptr &&
+        (chunk.hair->curve_shape == CURVE_THICK || chunk.hair->curve_shape == CURVE_RIBBON) &&
         chunk_far_enough_everywhere(chunk, camera))
     {
       return true;
