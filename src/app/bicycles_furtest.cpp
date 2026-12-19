@@ -79,6 +79,10 @@ struct Args {
   bool share_fur = true;
   /* Also hand the fur an instance object holding another mesh. */
   bool instance_mismatch = false;
+  /* Each instance after the first holds a mesh of its own, built as the skin
+   * is (the same cage), as hosts give copies of a subdivision skin; 2 moves
+   * one vertex of the last copy (wrong way: no fur there). */
+  int instance_meshes = 0;
   string output = "furtest.png";
 };
 
@@ -104,6 +108,7 @@ static void usage()
           "                        [--subdiv 0|1|2] [--cancel-after SECONDS]\n"
           "                        [--hair-shape thick|linear|ribbon] [--camera-distance D]\n"
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
+          "                        [--instance-meshes 0|1|2]\n"
           "                        [--output FILE]\n");
 }
 
@@ -186,6 +191,9 @@ static bool parse(const int argc, const char **argv, Args &a)
       int b = 0;
       ok &= parse_int(v, b) && (b == 0 || b == 1);
       a.instance_mismatch = b != 0;
+    }
+    else if (k == "--instance-meshes") {
+      ok &= parse_int(v, a.instance_meshes) && a.instance_meshes >= 0 && a.instance_meshes <= 2;
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
@@ -419,36 +427,41 @@ int main(const int argc, const char **argv)
     return 2;
   }
 
-  if (args.motion) {
-    skin->set_use_motion_blur(true);
-    skin->set_motion_steps(args.motion_steps);
-    Attribute *attr_P = skin->attributes.find(ATTR_STD_POSITION);
-    attr_P->add_motion(skin);
-    const packed_float3 *rest = skin->get_position();
-    const size_t nverts = skin->num_verts();
-    /* Time steps run from shutter open (-1) to close (1); the centre one is
-     * the rest pose in attribute step 0, the others follow it in time order. */
-    for (int t = 0; t < args.motion_steps; t++) {
-      const int step = attr_P->time_step_to_attr_step(t, args.motion_steps);
-      if (step == 0) {
-        continue;
-      }
-      const float time = skin->motion_time(t);
-      packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
-      for (size_t i = 0; i < nverts; i++) {
-        dst[i] = deform(rest[i], time);
+  /* The skin's motion and subdivision, also given to the instances' own
+   * meshes (--instance-meshes). */
+  auto finish_skin = [&](Mesh *mesh) {
+    if (args.motion) {
+      mesh->set_use_motion_blur(true);
+      mesh->set_motion_steps(args.motion_steps);
+      Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
+      attr_P->add_motion(mesh);
+      const packed_float3 *rest = mesh->get_position();
+      const size_t nverts = mesh->num_verts();
+      /* Time steps run from shutter open (-1) to close (1); the centre one is
+       * the rest pose in attribute step 0, the others follow it in time order. */
+      for (int t = 0; t < args.motion_steps; t++) {
+        const int step = attr_P->time_step_to_attr_step(t, args.motion_steps);
+        if (step == 0) {
+          continue;
+        }
+        const float time = mesh->motion_time(t);
+        packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
+        for (size_t i = 0; i < nverts; i++) {
+          dst[i] = deform(rest[i], time);
+        }
       }
     }
-  }
 
-  if (args.subdiv) {
-    match_dicing_camera(scene);
-    make_subdivision_skin(skin, Mesh::SUBDIVISION_CATMULL_CLARK);
-    if (args.subdiv == 2) {
-      /* A host bug: a cage corner past the last vertex. */
-      skin->get_subd_face_corners()[5] = int(skin->num_verts()) + 7;
+    if (args.subdiv) {
+      match_dicing_camera(scene);
+      make_subdivision_skin(mesh, Mesh::SUBDIVISION_CATMULL_CLARK);
+      if (args.subdiv == 2) {
+        /* A host bug: a cage corner past the last vertex. */
+        mesh->get_subd_face_corners()[5] = int(mesh->num_verts()) + 7;
+      }
     }
-  }
+  };
+  finish_skin(skin);
 
   /* One object per instance, all placing the same skin mesh, side by side
    * along X. With more than one instance and motion blur, each also moves
@@ -457,7 +470,20 @@ int main(const int argc, const char **argv)
   for (int k = 0; k < args.instances; k++) {
     Object *object = scene->create_node<Object>();
     object->name = ustring(k == 0 ? string("skin") : string_printf("skin%d", k));
-    object->set_geometry(skin);
+    Mesh *mesh = skin;
+    if (k > 0 && args.instance_meshes) {
+      mesh = scene->create_node<Mesh>();
+      mesh->name = ustring(string_printf("skin%d", k));
+      mesh->set_used_shaders(skin_shaders);
+      build_sphere(mesh, 48, 96);
+      if (args.instance_meshes == 2 && k + 1 == args.instances) {
+        /* Wrong way: one vertex moved, so the cage is not the skin's. */
+        packed_float3 *P = mesh->get_position_for_write();
+        P[100] = make_float3(P[100].x, P[100].y, P[100].z + 0.01f);
+      }
+      finish_skin(mesh);
+    }
+    object->set_geometry(mesh);
     const float x = (float(k) - 0.5f * float(args.instances - 1)) * 2.6f;
     object->set_tfm(transform_translate(x, 0.0f, 0.0f));
     if (args.instances > 1 && args.motion) {

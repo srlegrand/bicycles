@@ -350,10 +350,34 @@ check instances_no_motion 0 "$BIN" "${I[@]}" --motion 0 --output "$OUT/x.png"
 check_log instances_no_motion "^Fur: 60000 strands rendered"
 check instances_subdiv 0 "$BIN" "${I[@]}" --subdiv 1 --output "$OUT/x.png"
 check_log instances_subdiv "^Fur: 60000 strands rendered"
+# Instances whose meshes are their own, each with the skin's cage (the same
+# faces, the same vertices at every motion step), as Gaffer gives copies of a
+# subdivision skin: one fur placed on all of them, the same picture as one
+# fur each on the same meshes.
+check instances_cage 0 "$BIN" "${I[@]}" --instance-meshes 1 --output "$OUT/instances_cage.png"
+check_log instances_cage "^Fur: 60000 strands rendered, 0 dropped$"
+check_log instances_cage "^Fur placements: 3, fur Hair nodes: 1$"
+check instances_cage_own 0 "$BIN" "${I[@]}" --instance-meshes 1 --share-fur 0 --output "$OUT/instances_cage_own.png"
+check_log instances_cage_own "^Fur placements: 3, fur Hair nodes: 3$"
+if command -v oiiotool >/dev/null; then
+  check instances_cage_same_picture 0 "${RUN[@]}" oiiotool "$OUT/instances_cage.png" "$OUT/instances_cage_own.png" \
+    --fail 0.02 --failpercent 0.5 --diff
+fi
+check instances_cage_subdiv 0 "$BIN" "${I[@]}" --instance-meshes 1 --subdiv 1 --output "$OUT/x.png"
+check_log instances_cage_subdiv "^Fur placements: 3, fur Hair nodes: 1$"
+check instances_cage_no_motion 0 "$BIN" "${I[@]}" --instance-meshes 1 --motion 0 --output "$OUT/x.png"
+check_log instances_cage_no_motion "^Fur placements: 3, fur Hair nodes: 1$"
+# Wrong way: one copy with a vertex moved gets no fur, with a warning.
+check instances_cage_moved 0 "$BIN" "${I[@]}" --instance-meshes 2 --output "$OUT/x.png"
+check_log instances_cage_moved "WARNING.*instance object skin2 does not hold the skin object's mesh or a mesh with the same cage, no fur there"
+check_log instances_cage_moved "^Fur: 40000 strands rendered"
+check_log instances_cage_moved "^Fur placements: 2, fur Hair nodes: 1$"
+check instances_cage_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.02 BICYCLES_SCRATCH= "$BIN" "${I[@]}" --instance-meshes 1 --output "$OUT/x.png"
+check instance_meshes_bad 1 "$BIN" --instance-meshes 3
 # Wrong way: an instance object holding another mesh gets no fur, with a
 # warning; no skin, an empty groom, bad options, a cancel, a tiny cap.
 check instances_mismatch 0 "$BIN" "${I[@]}" --instance-mismatch 1 --output "$OUT/x.png"
-check_log instances_mismatch "WARNING.*instance object other does not hold the skin object's mesh, no fur there"
+check_log instances_mismatch "WARNING.*instance object other does not hold the skin object's mesh or a mesh with the same cage, no fur there"
 check_log instances_mismatch "^Fur placements: 3, fur Hair nodes: 1$"
 check instances_no_skin 0 "$BIN" "${I[@]}" --no-skin 1 --output "$OUT/x.png"
 check_log instances_no_skin "no skin mesh to bind the groom to, rendering without fur"
