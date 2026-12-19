@@ -266,6 +266,7 @@ void Hair::clear(bool preserve_shaders)
 
   attributes.clear();
   add_builtin_attributes();
+  host_keys_released = false;
 }
 
 void Hair::copy_center_to_motion_step(const int motion_step)
@@ -309,6 +310,11 @@ void Hair::get_uv_tiles(ustring map, unordered_set<int> &tiles)
 
 void Hair::compute_bounds()
 {
+  /* Bicycles: keys freed before the BVH build (`host_keys_released`); the
+   * bounds computed from them before still hold. */
+  if (host_keys_released) {
+    return;
+  }
   BoundBox bnds = BoundBox::empty;
   const size_t curve_keys_size = num_keys();
   const packed_float3 *curve_keys_data = get_position();

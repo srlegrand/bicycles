@@ -8,6 +8,7 @@
 
 #include "scene/attribute.h"
 #include "scene/camera.h"
+#include "scene/fur.h"
 #include "scene/geometry.h"
 #include "scene/hair.h"
 #include "scene/light.h"
@@ -1227,6 +1228,16 @@ void GeometryManager::device_update(Device *device,
       if (num_moved > 0) {
         LOG_INFO_IMPORTANT << "Bicycles: " << num_moved
                            << " BVHs reading curve keys the table moved are built again.";
+      }
+      /* Plan item 4: in final renders the fur's own copy of the keys Embree
+       * reads from the table is freed now, before the BVH build, the memory
+       * peak of a render with fur. */
+      if (shared_hairs > 0) {
+        const size_t freed = fur_release_keys_before_bvh(scene);
+        if (freed > 0) {
+          LOG_INFO_IMPORTANT << "Bicycles: freed " << string_human_readable_size(freed)
+                             << " of fur keys before the BVH build.";
+        }
       }
     }
   }

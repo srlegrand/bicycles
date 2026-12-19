@@ -98,6 +98,13 @@ class Hair : public Geometry {
    * geometry manager when the BVH is Embree's and sharing is on. */
   bool pad_device_keys = false;
 
+  /* Bicycles (plan item 4): the host copy of this hair's keys (position and
+   * radius at every motion step) was freed after the scene update packed them
+   * into the curve key table and before the BVH build, which reads them there
+   * (`FurProcedural::release_keys_before_bvh`). The attributes keep their size
+   * and motion steps but hold no data; the bounds computed before stay. */
+  bool host_keys_released = false;
+
   /* Keys of one motion step in the device tables: with the extra keys when
    * padded. */
   size_t num_device_keys() const

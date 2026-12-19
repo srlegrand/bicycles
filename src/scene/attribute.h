@@ -182,6 +182,13 @@ class Attribute {
   void set_data_from(Attribute &&other);
 
   void free_data();
+  /* Bicycles (plan item 4): frees the data of every step and keeps the
+   * attribute's size and number of motion steps, so code that only asks how
+   * many elements or steps it has still gets the answer. Its data is null
+   * afterwards: the owner must not read it, and must clear the geometry (or
+   * free the attribute) before filling it again, since resizing to the same
+   * size keeps the null data. */
+  void release_buffers();
 
   static bool same_storage(const TypeDesc a, const TypeDesc b);
   static const char *standard_name(AttributeStandard std);

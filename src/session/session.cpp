@@ -725,6 +725,10 @@ bool Session::update_scene(const bool reset_samples)
 
   const bool reset = scene->need_reset(false);
 
+  /* Bicycles: final renders free the fur's keys before the BVH build and its
+   * host data after the scene update (plan item 4). */
+  fur_set_final_render(scene.get(), params.background);
+
   if (scene->update(progress)) {
     profiler.reset(scene->shaders.size(), scene->objects.size());
   }

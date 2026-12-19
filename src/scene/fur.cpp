@@ -596,6 +596,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
 {
   /* Every path below makes the chunks again or clears them. */
   host_data_released_ = false;
+  keys_released_before_bvh_ = false;
+  keys_bytes_released_before_bvh_ = 0;
   if (skin_object == nullptr || skin_object->get_geometry() == nullptr ||
       !skin_object->get_geometry()->is_mesh())
   {
@@ -679,6 +681,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     clear_chunks(scene);
     return;
   }
+  curve_key_table_dropped_ = false;
   /* The strands each chunk renders at the strand LOD level the ladder has
    * reached (all of them unless the rung was taken). */
   num_strands_lod_ = 0;
@@ -717,6 +720,12 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   num_strands_linear_ = 0;
   for (Chunk &chunk : chunks_) {
     Hair *hair = chunk.hair;
+    chunk.measured = false;
+    if (hair->host_keys_released) {
+      /* Keys freed before the last BVH build: their attributes hold no data
+       * at their old size, which resizing to the same size would keep. */
+      hair->clear(true);
+    }
     /* Socket array setters take over the array, so build one per chunk. */
     array<Node *> used_shaders;
     if (shader) {
@@ -964,9 +973,14 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
     const Hair *hair = built.hair;
     const bool same_size = hair->num_keys() == chunk.num_cvs &&
                            hair->num_curves() == chunk.count;
+    /* Keys freed before the last BVH build are made again from nothing. */
+    const bool keys_held = !hair->host_keys_released;
     const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
     /* Position steps already allocated at this size are reused. */
-    const int held_steps = (same_size && attr_P != nullptr) ? attr_P->num_motion_steps() : 0;
+    const int table_steps = (same_size && attr_P != nullptr && !curve_key_table_dropped_) ?
+                                attr_P->num_motion_steps() :
+                                0;
+    const int held_steps = keys_held ? table_steps : 0;
     const size_t step_bytes = in_ram(chunk.num_cvs * sizeof(packed_float3) + 4);
     total += size_t(std::max(attr_steps - held_steps, 0)) * step_bytes;
     /* Catmull-Rom curves and ribbons take 2 more keys per strand in the table
@@ -974,9 +988,12 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
     const bool padded = embree_share_curve_keys_enabled() &&
                         hair->curve_shape != CURVE_THICK_LINEAR;
     const size_t table_keys = chunk.num_cvs + (padded ? 2 * chunk.count : 0);
-    table_bytes += size_t(std::max(attr_steps - held_steps, 0)) * table_keys * sizeof(float4);
+    /* The table still holds keys freed from the chunk before the BVH build. */
+    table_bytes += size_t(std::max(attr_steps - table_steps, 0)) * table_keys * sizeof(float4);
+    if (!same_size || !keys_held) {
+      total += in_ram(chunk.num_cvs * sizeof(float)); /* radius */
+    }
     if (!same_size) {
-      total += in_ram(chunk.num_cvs * sizeof(float));       /* radius */
       total += 2 * in_ram(chunk.count * sizeof(int));       /* first key, shader */
       if (has_color) {
         total += in_ram(chunk.count * sizeof(packed_float3) + 4);
@@ -997,7 +1014,9 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
   /* Strand LOD shrinks chunks: the scene's curve key table frees what it held
    * for them before it is packed again (device_vector::alloc), so that is room
    * for the new keys (see fit_keys_in_budget). */
-  table_bytes = table_bytes > table_bytes_freed_ ? table_bytes - table_bytes_freed_ : 0;
+  if (!curve_key_table_dropped_) {
+    table_bytes = table_bytes > table_bytes_freed_ ? table_bytes - table_bytes_freed_ : 0;
+  }
   return total + in_ram(table_bytes);
 }
 
@@ -1157,8 +1176,22 @@ bool FurProcedural::reduce_motion_keys()
     return false;
   }
   motion_keys_reduced_ = true;
+  drop_chunk_bvhs();
   tag_modified();
   return true;
+}
+
+void FurProcedural::drop_chunk_bvhs()
+{
+  /* Every rung makes the fur's keys again, so each chunk's own BVH (one per
+   * instanced Hair) is built again anyway. Until then it holds the failed
+   * build's Embree memory, which the fur's estimate of the room its new keys
+   * need would count, and which cannot move to disk: free it now. */
+  for (Chunk &chunk : chunks_) {
+    if (chunk.hair != nullptr) {
+      chunk.hair->bvh.reset();
+    }
+  }
 }
 
 float fur_linear_curve_pixels()
@@ -1246,17 +1279,10 @@ static float4 catmull_rom(
                  (3.0f * p1 - p0 - 3.0f * p2 + p3) * t3);
 }
 
-bool FurProcedural::chunk_far_enough(const Chunk &chunk,
-                                     const Transform &tfm,
-                                     const Camera *camera) const
+bool FurProcedural::measure_chunk(const Chunk &chunk, BoundBox &r_bounds, float &r_deviation)
 {
-  const float tolerance = fur_linear_curve_pixels();
-  CameraPixels pixels;
-  if (!(tolerance > 0.0f) || !camera_pixels(camera, pixels)) {
-    return false;
-  }
   const Hair *hair = chunk.hair;
-  if (hair == nullptr || hair->num_curves() == 0) {
+  if (hair == nullptr || hair->num_curves() == 0 || hair->host_keys_released) {
     return false;
   }
   const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
@@ -1325,6 +1351,38 @@ bool FurProcedural::chunk_far_enough(const Chunk &chunk,
   if (!bb.valid() || !std::isfinite(dev)) {
     return false;
   }
+  r_bounds = bb;
+  r_deviation = dev;
+  return true;
+}
+
+bool FurProcedural::chunk_far_enough(const Chunk &chunk,
+                                     const Transform &tfm,
+                                     const Camera *camera) const
+{
+  const float tolerance = fur_linear_curve_pixels();
+  CameraPixels pixels;
+  if (!(tolerance > 0.0f) || !camera_pixels(camera, pixels)) {
+    return false;
+  }
+  const Hair *hair = chunk.hair;
+  if (hair == nullptr || hair->num_curves() == 0) {
+    return false;
+  }
+  /* Keys freed before the BVH build (release_keys_before_bvh): what was
+   * measured of them then. */
+  BoundBox bb = BoundBox::empty;
+  float dev = 0.0f;
+  if (hair->host_keys_released) {
+    if (!chunk.measured) {
+      return false;
+    }
+    bb = chunk.measured_bounds;
+    dev = chunk.measured_deviation;
+  }
+  else if (!measure_chunk(chunk, bb, dev)) {
+    return false;
+  }
 
   /* Into world space: the largest scale of the transform for the deviation. */
   const float scale = std::max({len(transform_get_column(&tfm, 0)),
@@ -1387,6 +1445,7 @@ bool FurProcedural::use_linear_curves(const Camera *camera)
     return false;
   }
   linear_curves_ = true;
+  drop_chunk_bvhs();
   tag_modified();
   return true;
 }
@@ -1466,6 +1525,7 @@ bool FurProcedural::use_strand_lod()
     return false;
   }
   lod_level_++;
+  drop_chunk_bvhs();
   tag_modified();
   return true;
 }
@@ -1602,6 +1662,12 @@ size_t FurProcedural::release_host_data()
     freed += hair->get_curve_first_key().size() * sizeof(int) +
              hair->get_curve_shader().size() * sizeof(int);
     for (const Attribute &attr : hair->attributes.attributes) {
+      if (hair->host_keys_released &&
+          (attr.std == ATTR_STD_POSITION || attr.std == ATTR_STD_RADIUS))
+      {
+        /* Freed before the BVH build, counted then. */
+        continue;
+      }
       freed += attr.data_sizeof() * size_t(attr.size) * size_t(attr.num_motion_steps());
     }
     /* Empties the arrays and the attributes, keeping the shaders, the curve
@@ -1614,9 +1680,111 @@ size_t FurProcedural::release_host_data()
     hair->attributes.clear_modified();
   }
   host_data_released_ = true;
-  host_bytes_released_ = freed;
+  host_bytes_released_ = freed + keys_bytes_released_before_bvh_;
   LOG_INFO << "Fur " << name << ": released " << freed / (1024 * 1024)
            << " MiB of host data, the render keeps the device scene's and the BVH's copies.";
+  return freed;
+}
+
+size_t FurProcedural::release_keys_before_bvh()
+{
+  if (!final_render_ || keep_host_data_ || host_data_released_ || chunks_.empty() ||
+      keep_fur_host_data_env() || !embree_share_curve_keys_enabled())
+  {
+    return 0;
+  }
+  const bool can_go_linear = !linear_curves_ && fur_linear_curve_pixels() > 0.0f;
+  size_t freed = 0;
+  size_t num_released = 0;
+  for (Chunk &chunk : chunks_) {
+    Hair *hair = chunk.hair;
+    /* Only keys the BVH build reads from the curve key table: the table was
+     * filled before the build (`device_keys`), and the hair's layout is the
+     * one Embree shares (see BVHEmbree::set_curve_vertex_buffer). */
+    if (hair == nullptr || hair->host_keys_released || hair->num_curves() == 0 ||
+        hair->device_keys == nullptr || !hair->is_traceable() ||
+        !(hair->curve_shape == CURVE_THICK_LINEAR || hair->pad_device_keys))
+    {
+      continue;
+    }
+    Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
+    Attribute *attr_R = hair->attributes.find(ATTR_STD_RADIUS);
+    if (attr_P == nullptr || attr_R == nullptr) {
+      continue;
+    }
+    /* The bounds hold from here on (Hair::compute_bounds keeps them), and the
+     * linear curves rung, which the BVH build may ask for, reads what is
+     * measured here. */
+    hair->compute_bounds();
+    if (can_go_linear && hair->curve_shape != CURVE_THICK_LINEAR) {
+      chunk.measured = measure_chunk(
+          chunk, chunk.measured_bounds, chunk.measured_deviation);
+    }
+    freed += attr_P->data_sizeof() * size_t(attr_P->size) * size_t(attr_P->num_motion_steps());
+    freed += attr_R->data_sizeof() * size_t(attr_R->size) * size_t(attr_R->num_motion_steps());
+    attr_P->release_buffers();
+    attr_R->release_buffers();
+    /* The table holds them: filling it again after the BVH build must not
+     * read them. */
+    attr_P->modified = false;
+    attr_R->modified = false;
+    hair->host_keys_released = true;
+    num_released++;
+  }
+  if (num_released == 0) {
+    return 0;
+  }
+  keys_released_before_bvh_ = true;
+  keys_bytes_released_before_bvh_ += freed;
+  LOG_INFO << "Fur " << name << ": freed " << string_human_readable_size(freed)
+           << " of keys in " << num_released
+           << " chunks before the BVH build, which reads them from the curve key table.";
+  return freed;
+}
+
+bool fur_keys_released_before_bvh(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->keys_released_before_bvh())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+void fur_note_curve_key_table_dropped(Scene *scene)
+{
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      static_cast<FurProcedural *>(procedural)->note_curve_key_table_dropped();
+    }
+  }
+}
+
+void fur_set_final_render(Scene *scene, const bool final_render)
+{
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      static_cast<FurProcedural *>(procedural)->set_final_render(final_render);
+    }
+  }
+}
+
+size_t fur_release_keys_before_bvh(Scene *scene)
+{
+  size_t freed = 0;
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      freed += static_cast<FurProcedural *>(procedural)->release_keys_before_bvh();
+    }
+  }
+  if (freed > 0) {
+    /* Keys under the spill size sit in the allocator's heap: give that back
+     * to the system, so the BVH build has the room. */
+    MemoryGovernor::instance().release_free_heap();
+  }
   return freed;
 }
 

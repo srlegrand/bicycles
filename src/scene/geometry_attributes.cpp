@@ -354,6 +354,10 @@ static const Hair *padded_curve_key_hair(const Geometry *geom, const AttributeEl
 
 class AttributeTableBuilder {
  public:
+  /* Bicycles: hairs whose keys, freed before the BVH build, the table no
+   * longer holds where they were packed (see add_position_radius). */
+  size_t num_keys_lost = 0;
+
   AttributeTableBuilder(DeviceScene *dscene)
       : attr_float{dscene->attributes_float, 0, 0},
         attr_float2{dscene->attributes_float2, 0, 0},
@@ -549,8 +553,19 @@ class AttributeTableBuilder {
     type = TypeFloat4;
 
     int &offset = desc.offset;
-    const bool modified = attr_P->modified || attr_R->modified;
+    bool modified = attr_P->modified || attr_R->modified;
     AttributeTableEntry<float4> &table = geom->is_hair() ? curve_keys : points;
+    /* Bicycles (plan item 4): a fur's keys freed before the BVH build are in
+     * the table already, where they were packed (filling the tables again
+     * keeps them in place): there is nothing to pack them from. Should the
+     * table have moved after all, they are lost, and the update stops with an
+     * error rather than render garbage. */
+    if (geom->is_hair() && static_cast<Hair *>(geom)->host_keys_released) {
+      modified = false;
+      if (static_cast<Hair *>(geom)->device_keys != table.data.data() + table.offset) {
+        num_keys_lost++;
+      }
+    }
 
     /* Bicycles: pack position and radius straight into the device table. The
      * previous code built a temporary copy of every key at every motion step
@@ -810,6 +825,15 @@ void GeometryManager::device_update_attributes(Device *device,
         return;
       }
     }
+  }
+
+  if (builder.num_keys_lost > 0) {
+    progress.set_error(string_printf(
+        "Bicycles: the curve key table moved after the keys of %zu fur chunks were freed before "
+        "the BVH build; they cannot be packed again (render again with "
+        "BICYCLES_KEEP_FUR_HOST_DATA=1)",
+        builder.num_keys_lost));
+    return;
   }
 
   /* create attribute lookup maps */

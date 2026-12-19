@@ -699,6 +699,10 @@ bool Scene::update(Progress &progress)
       LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
                      "close) instead of one per motion step of its skin, so the scene fits its "
                      "memory budget. Updating the scene again.";
+      /* The fur's keys are made again at 2 steps, so its curves are
+       * reallocated and Cycles drops the scene's BVH before building it again
+       * anyway. Drop it now, as for the rungs below. */
+      bvh.reset();
     }
     else if (fur_use_linear_curves(this)) {
       LOG_WARNING << "Bicycles: degradation ladder: fur far enough from the camera renders as "
@@ -729,6 +733,23 @@ bool Scene::update(Progress &progress)
       DegradationLadder::forget(&progress);
       progress.set_error(message);
       break;
+    }
+    /* Plan item 4: a fur whose keys were freed before the failed build makes
+     * them again from nothing, where one that kept them makes them in its old
+     * buffers. Every rung changes the layout of the fur's keys in the curve
+     * key table (fewer motion steps, linear curves without Embree's extra
+     * control points, fewer strands), so the table is filled again anyway:
+     * drop it now, so the fur's estimate of the room its keys need (and the
+     * keys themselves) can have what it held. Every curve geometry's keys are
+     * packed again into the new table, and BVHs that read the old one are
+     * built again (see GeometryManager::device_update). */
+    if (fur_keys_released_before_bvh(this)) {
+      dscene.curve_keys.free();
+      dscene.attributes_float3.tag_realloc();
+      fur_note_curve_key_table_dropped(this);
+      /* What the failed build and the table held, given back to the system
+       * so the budget sees it. */
+      MemoryGovernor::instance().release_free_heap();
     }
     procedural_manager->tag_update();
     object_manager->tag_update(this, ObjectManager::GEOMETRY_MANAGER);

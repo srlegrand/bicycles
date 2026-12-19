@@ -113,6 +113,15 @@ void Attribute::free_data()
   motion.clear();
 }
 
+void Attribute::release_buffers()
+{
+  const size_t element_size = data_sizeof();
+  free_step_buffer(center, element, element_size, size);
+  for (Buffer &buf : motion) {
+    free_step_buffer(buf, element, element_size, size);
+  }
+}
+
 Attribute::~Attribute()
 {
   free_data();

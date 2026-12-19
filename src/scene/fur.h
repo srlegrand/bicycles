@@ -25,6 +25,7 @@
 #include "scene/procedural.h"
 #include "scene/shader.h"
 
+#include "util/boundbox.h"
 #include "util/string.h"
 #include "util/types.h"
 #include "util/vector.h"
@@ -267,15 +268,58 @@ class FurProcedural : public Procedural {
    * `keep_host_data` or the environment variable BICYCLES_KEEP_FUR_HOST_DATA
    * (1) is set. */
   size_t release_host_data();
+  /* Whether the fur freed its keys before the BVH build or its host data after
+   * the scene update since it was last made. */
   bool host_data_released() const
   {
-    return host_data_released_;
+    return host_data_released_ || keys_released_before_bvh_;
   }
-  /* Bytes the last release freed (0 before any). */
+  /* Bytes the last release freed (0 before any), the keys freed before the
+   * BVH build included. */
   size_t host_bytes_released() const
   {
     return host_bytes_released_;
   }
+  /* Bytes of keys freed before the BVH build since the fur was last made. */
+  size_t keys_bytes_released_before_bvh() const
+  {
+    return keys_bytes_released_before_bvh_;
+  }
+
+  /* Whether the fur renders in a final render (SessionParams::background),
+   * where it frees its keys before the BVH build and its host data after the
+   * scene update. Set by the session before every scene update
+   * (fur_set_final_render). */
+  void set_final_render(const bool final_render)
+  {
+    final_render_ = final_render;
+  }
+  bool keys_released_before_bvh() const
+  {
+    return keys_released_before_bvh_;
+  }
+  /* The scene's curve key table was freed: it holds none of this fur's keys
+   * until they are made and packed again (see fur_note_curve_key_table_dropped). */
+  void note_curve_key_table_dropped()
+  {
+    curve_key_table_dropped_ = true;
+  }
+
+  /* Plan item 4, slice 2: frees the host copy of the keys (position and radius
+   * at every motion step) of the fur's chunks whose keys the scene update has
+   * packed into the curve key table before the BVH build, and which Embree is
+   * to read there rather than copy (`Hair::device_keys`, linear curves as
+   * they are, Catmull-Rom curves and ribbons padded). Nothing else reads them
+   * before the render: the bounds are computed, the kernel reads the table,
+   * and the degradation ladder's linear curves rung reads a summary of each
+   * chunk kept here. So the keys are in memory once, in the table, while the
+   * BVHs build, the memory peak of a render with fur; before, the fur's own
+   * copy was there too until the end of the scene update. Only in final
+   * renders, and not when `keep_host_data` or BICYCLES_KEEP_FUR_HOST_DATA is
+   * set. Should the scene update again (the degradation ladder stepping down,
+   * a host editing the scene), the fur is made again first. Returns the bytes
+   * freed. */
+  size_t release_keys_before_bvh();
   /* Keeps the host data in final renders, for tests reading the fur back. */
   void set_keep_host_data(const bool keep)
   {
@@ -299,6 +343,11 @@ class FurProcedural : public Procedural {
     size_t num_cvs = 0;
     /* Rendered as linear curves (degradation ladder). */
     bool linear = false;
+    /* What the linear curves rung measures of the chunk's keys (see
+     * measure_chunk), kept when the keys are freed before the BVH build. */
+    bool measured = false;
+    BoundBox measured_bounds = BoundBox::empty;
+    float measured_deviation = 0.0f;
   };
 
   bool load_groom(Progress &progress);
@@ -320,6 +369,11 @@ class FurProcedural : public Procedural {
   /* Whether `chunk`, as its keys are now and placed by `tfm`, is far enough from
    * `camera` for linear curves (see can_use_linear_curves). */
   bool chunk_far_enough(const Chunk &chunk, const Transform &tfm, const Camera *camera) const;
+  /* The bounds (radius included) of `chunk`'s keys at every motion step, in
+   * the fur's object space, and the largest distance between its Catmull-Rom
+   * curves and the lines through the same control points. False when the
+   * chunk has no keys to measure. */
+  static bool measure_chunk(const Chunk &chunk, BoundBox &r_bounds, float &r_deviation);
   /* The same at every placement of the chunk. */
   bool chunk_far_enough_everywhere(const Chunk &chunk, const Camera *camera) const;
   /* The ray visibility the fur's objects get at a placement: the fur's own, or
@@ -329,6 +383,8 @@ class FurProcedural : public Procedural {
    * that hold its mesh, those some ray sees, without repeats. */
   vector<Object *> find_placements(vector<ustring> *r_names = nullptr) const;
   void build_chunks(Scene *scene, size_t num_placements);
+  /* Frees each chunk's own BVH (a degradation ladder rung is taken). */
+  void drop_chunk_bvhs();
   void clear_chunks(Scene *scene);
 
   FurGroom groom_;
@@ -370,6 +426,10 @@ class FurProcedural : public Procedural {
   bool host_data_released_ = false;
   size_t host_bytes_released_ = 0;
   bool keep_host_data_ = false;
+  bool final_render_ = false;
+  bool keys_released_before_bvh_ = false;
+  size_t keys_bytes_released_before_bvh_ = 0;
+  bool curve_key_table_dropped_ = false;
 };
 
 /* Releases the host data of every FurProcedural of a scene (see
@@ -377,6 +437,20 @@ class FurProcedural : public Procedural {
 size_t fur_release_host_data(Scene *scene);
 /* Whether any FurProcedural of the scene released its host data. */
 bool fur_host_data_released(const Scene *scene);
+/* Whether any FurProcedural of the scene freed its keys before the BVH build
+ * since it was last made. */
+bool fur_keys_released_before_bvh(const Scene *scene);
+/* Tells every FurProcedural of a scene that the curve key table was freed
+ * (the degradation ladder after keys were freed before the BVH build), so its
+ * estimate of the room its keys need counts the table from nothing. */
+void fur_note_curve_key_table_dropped(Scene *scene);
+/* Tells every FurProcedural of a scene whether it renders in a final render
+ * (see FurProcedural::set_final_render). */
+void fur_set_final_render(Scene *scene, bool final_render);
+/* Frees the keys of every FurProcedural of a scene that Embree reads from the
+ * curve key table, before the BVH build (see
+ * FurProcedural::release_keys_before_bvh), and returns the bytes freed. */
+size_t fur_release_keys_before_bvh(Scene *scene);
 
 /* Degradation ladder over every FurProcedural of a scene: whether any can still
  * drop to 2 motion keys, and dropping them all. */
