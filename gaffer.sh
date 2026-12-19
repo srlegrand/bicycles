@@ -21,6 +21,9 @@
 #   --instance-unseen      with --instance: the copy hidden from camera rays (CyclesAttributes on the copy's
 #                          parts), so only its light and shadows show; its fur, inheriting that from the copy
 #                          as its skin does, still shares the first stoat's fur
+#   --skin-texture         shade the skin with its ALab surface colour textures (tiled, MIP-mapped OpenEXR
+#                          UDIMs, which Cycles reads tile by tile through its texture cache) on the
+#                          modelling mesh's UVs, instead of mid grey
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
@@ -42,6 +45,7 @@ for a in "$@"; do
     --shadow-catcher) EXTRA+=(--shadow-catcher) ;;
     --instance) EXTRA+=(--instance) ;;
     --instance-unseen) EXTRA+=(--instance-unseen) ;;
+    --skin-texture) EXTRA+=(--skin-texture) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac

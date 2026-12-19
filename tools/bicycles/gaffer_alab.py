@@ -50,6 +50,14 @@ GEO = "techvar_assets/fragment/geocache/animbase/stoat/render_high/cache/" \
       "mk020_0281_geocache_animbase_stoat_render_high_cache/cache.usda"
 CAMERA_FILE = "techvar_assets/fragment/cameracache/animbase/camera01/base/cache/" \
               "mk020_0281_cameracache_animbase_camera01_base_cache.usd"
+# --skin-texture: the skin's UVs (the geocache has none) from the modelling
+# mesh, which has the same faces, and its surface colour textures, tiled and
+# MIP-mapped OpenEXR UDIMs, which Cycles reads through its texture cache.
+UV_MESH = "techvar_assets/fragment/geo/modelling/stoat_body01/render_high/mesh/" \
+          "geo_modelling_stoat_body01_render_high_mesh.usd"
+UV_MESH_SKIN = "/GEO/body_M_geo"
+SKIN_TEXTURE = "texture_pack/fragment/look/surfacing/stoat_body01/render_high/texture/" \
+               "look_surfacing_stoat_body01_render_high_texture/stoat_body01_surfaceColor.<UDIM>.exr"
 
 
 def fail(message):
@@ -81,6 +89,9 @@ POSITIONS = {
     # --instance
     "StoatFilter": (24, 19), "Duplicate": (8, 19), "CopyFilter": (24, 14), "CopyTransform": (8, 14),
     "CopyVisibility": (24, 10),
+    # --skin-texture
+    "UvMesh": (26, 35), "CopyUvs": (8, 35), "SkinColour": (42, 31), "SkinShader": (26, 31),
+    "SkinAssignment": (8, 31.5),
 }
 
 
@@ -111,6 +122,10 @@ def main():
     ap.add_argument("--no-fur", action="store_true", help="leave the fur out (for comparisons)")
     ap.add_argument("--shading-system", choices=["OSL", "SVM"],
                     help="Cycles shading system; left unset, Gaffer's default (OSL) applies")
+    ap.add_argument("--skin-texture", action="store_true",
+                    help="shade the skin with its ALab surface colour textures (tiled, MIP-mapped OpenEXR "
+                         "UDIMs, read through Cycles' texture cache) on the modelling mesh's UVs, instead of "
+                         "mid grey")
     ap.add_argument("--skin-polygons", action="store_true",
                     help="render the skin as its polygon cage instead of subdivided")
     ap.add_argument("--lightgroups", action="store_true",
@@ -150,6 +165,17 @@ def main():
     for path, what in ((geo, "ALab stoat geocache"), (cam, "ALab camera cache"), (a.groom, "groom file")):
         if not os.path.exists(path):
             fail("%s not found: %s" % (what, path))
+    uv_mesh = os.path.join(a.alab, UV_MESH)
+    skin_texture = os.path.join(a.alab, SKIN_TEXTURE)
+    if a.skin_texture:
+        if not os.path.exists(uv_mesh):
+            fail("ALab stoat modelling mesh (the skin's UVs) not found: %s; tools/bicycles/alab_prepare.sh "
+                 "downloads it" % uv_mesh)
+        texture_dir = os.path.dirname(skin_texture)
+        if not os.path.isdir(texture_dir) or not any(f.startswith("stoat_body01_surfaceColor.") and
+                                                     f.endswith(".exr") for f in os.listdir(texture_dir)):
+            fail("ALab stoat surface colour textures not found in %s; tools/bicycles/alab_prepare.sh "
+                 "downloads them" % texture_dir)
     if a.width < 16 or a.samples < 1:
         fail("--width must be 16 or more and --samples 1 or more")
 
@@ -193,6 +219,31 @@ def main():
     s["MeshAssignment"]["in"].setInput(s["SkinType"]["out"])
     s["MeshAssignment"]["filter"].setInput(s["AllMeshes"]["out"])
     s["MeshAssignment"]["shader"].setInput(s["MeshShader"]["out"]["BSDF"])
+    meshes_out = s["MeshAssignment"]["out"]
+    if a.skin_texture:
+        # The modelling mesh's st (Gaffer's uv) copied onto the animated skin,
+        # face for face, and the skin's colour from its UDIM textures.
+        s["UvMesh"] = GafferScene.SceneReader()
+        s["UvMesh"]["fileName"].setValue(uv_mesh)
+        s["CopyUvs"] = GafferScene.CopyPrimitiveVariables()
+        s["CopyUvs"]["in"].setInput(meshes_out)
+        s["CopyUvs"]["source"].setInput(s["UvMesh"]["out"])
+        s["CopyUvs"]["filter"].setInput(s["SkinFilter"]["out"])
+        s["CopyUvs"]["sourceLocation"].setValue(UV_MESH_SKIN)
+        s["CopyUvs"]["primitiveVariables"].setValue("uv")
+        s["SkinColour"] = GafferCycles.CyclesShader()
+        s["SkinColour"].loadShader("image_texture")
+        s["SkinColour"]["parameters"]["filename"].setValue(skin_texture)
+        s["SkinColour"]["parameters"]["colorspace"].setValue("scene_linear")
+        s["SkinShader"] = GafferCycles.CyclesShader()
+        s["SkinShader"].loadShader("principled_bsdf")
+        s["SkinShader"]["parameters"]["roughness"].setValue(0.6)
+        s["SkinShader"]["parameters"]["base_color"].setInput(s["SkinColour"]["out"]["color"])
+        s["SkinAssignment"] = GafferScene.ShaderAssignment()
+        s["SkinAssignment"]["in"].setInput(s["CopyUvs"]["out"])
+        s["SkinAssignment"]["filter"].setInput(s["SkinFilter"]["out"])
+        s["SkinAssignment"]["shader"].setInput(s["SkinShader"]["out"]["BSDF"])
+        meshes_out = s["SkinAssignment"]["out"]
 
     # Fur: read and deformed by Bicycles at render time.
     s["Fur"] = GafferScene.ExternalProcedural()
@@ -246,10 +297,10 @@ def main():
         fur_out = s["FurAssignment"]["out"]
     s["FurSwitch"] = Gaffer.Switch()
     s["FurSwitch"].setup(GafferScene.ScenePlug())
-    s["FurSwitch"]["in"][0].setInput(s["MeshAssignment"]["out"])
+    s["FurSwitch"]["in"][0].setInput(meshes_out)
 
     s["Parent"] = GafferScene.Parent()
-    s["Parent"]["in"].setInput(s["MeshAssignment"]["out"])
+    s["Parent"]["in"].setInput(meshes_out)
     s["Parent"]["parent"].setValue(FUR_PARENT if a.instance else "/")
     s["Parent"]["children"][0].setInput(fur_out)
     s["FurSwitch"]["in"][1].setInput(s["Parent"]["out"])
