@@ -225,10 +225,19 @@ void BVHEmbree::build(Progress &progress,
       const size_t moved = spill_migrate(target, &not_moved);
       if (moved > 0) {
         moved_total += moved;
-        LOG_WARNING << "Bicycles: BVH build ran out of memory budget, moved "
-                    << string_human_readable_size(moved) << " to disk, retrying. "
-                    << governor.describe();
-        continue;
+        /* spill_migrate counts the RAM it freed, which for a buffer only partly
+         * written (a texture cache tile pool) is less than its size. When all it
+         * could free is still short of the room the build needs, building again
+         * would fail at the same point: the ladder steps down at once. */
+        if (moved >= shortfall) {
+          LOG_WARNING << "Bicycles: BVH build ran out of memory budget, moved "
+                      << string_human_readable_size(moved) << " to disk, retrying. "
+                      << governor.describe();
+          continue;
+        }
+        not_moved = "moving buffers to disk freed " + string_human_readable_size(moved) +
+                    " of RAM, less than the " + string_human_readable_size(shortfall) +
+                    " more the build needs";
       }
     }
 
