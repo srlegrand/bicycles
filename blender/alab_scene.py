@@ -92,8 +92,14 @@ def main():
                     help="put the stoat's meshes and its Fur object in a collection and render a second stoat beside "
                          "the first as a collection instance of it, its fur instanced with it (the closeup camera "
                          "widens to hold both)")
+    ap.add_argument("--instance-unseen", action="store_true",
+                    help="with --instance: the second stoat's instancer is hidden from camera rays (Object > "
+                         "Visibility > Ray Visibility > Camera off), so only its light and shadows show; its fur "
+                         "still shares the first stoat's fur, taking the instancer's Visibility at that placement")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
+    if a.instance_unseen and not a.instance:
+        fail("--instance-unseen needs --instance")
 
     for rel in (GEOCACHE, CAMERA):
         if not os.path.isfile(os.path.join(a.alab, rel)):
@@ -410,6 +416,7 @@ def setup(a):
         copy.instance_type = 'COLLECTION'
         copy.instance_collection = char
         copy.location = right * width * 0.9
+        copy.visible_camera = not a.instance_unseen
         scene.collection.objects.link(copy)
         if cam.name == "fur_closeup":
             centre = sum(corners, mathutils.Vector()) / 8.0 + right * width * 0.45
