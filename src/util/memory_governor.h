@@ -152,6 +152,15 @@ class DegradationLadder {
    * the same text for every later one, so Scene::update can tell the step down
    * from any other error. */
   static bool request_step_down(const void *key, const std::string &message, std::string &r_message);
+  /* Whether `message`, an error a host reads from the Progress `key` while the
+   * scene updates, is the one a step down stops the update with: Scene::update
+   * clears it and goes on to the next rung, so the host should not report it
+   * as an error (GafferBicycles reads the error while the update runs). True
+   * from the step down's request until the next one, or until `forget`. */
+  static bool is_step_down_message(const void *key, const std::string &message);
+  /* The last step down of `key` was not taken after all (no rung applied): its
+   * message is the render's error. */
+  static void forget(const void *key);
 };
 
 /* Most anonymous RAM this process held (memory_read_process_rss: RssAnon plus

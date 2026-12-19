@@ -504,6 +504,10 @@ struct LadderScope {
 };
 std::mutex ladder_mutex;
 std::map<const void *, LadderScope> ladder_scopes;
+/* The message of each key's last step down, kept after its scope closes: a
+ * host may read the error after the scope ends and before Scene::update
+ * clears it. */
+std::map<const void *, std::string> ladder_step_messages;
 }  // namespace
 
 void DegradationLadder::begin(const void *key, std::function<bool()> can_step_down)
@@ -528,6 +532,22 @@ bool DegradationLadder::end(const void *key, std::string &r_message)
   return requested;
 }
 
+bool DegradationLadder::is_step_down_message(const void *key, const std::string &message)
+{
+  if (message.empty()) {
+    return false;
+  }
+  const std::lock_guard<std::mutex> lock(ladder_mutex);
+  auto it = ladder_step_messages.find(key);
+  return it != ladder_step_messages.end() && it->second == message;
+}
+
+void DegradationLadder::forget(const void *key)
+{
+  const std::lock_guard<std::mutex> lock(ladder_mutex);
+  ladder_step_messages.erase(key);
+}
+
 bool DegradationLadder::request_step_down(const void *key,
                                           const std::string &message,
                                           std::string &r_message)
@@ -544,6 +564,7 @@ bool DegradationLadder::request_step_down(const void *key,
     }
     scope.requested = true;
     scope.message = message;
+    ladder_step_messages[key] = message;
   }
   r_message = scope.message;
   return true;
