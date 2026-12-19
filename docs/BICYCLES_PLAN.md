@@ -9,7 +9,7 @@ Arnold parity items start only when every fur and hair item is done, or every op
 
 ### 1. Spill-and-retry of the Embree build
 Move buffers already in RAM to the scratch disk when an Embree build runs out of budget, then build again.
-Status: slice 1 done 15/12/2026 (see Done).
+Status: slice 2 in progress 19/12/2026 04:27 UTC: device buffers (image textures, scene tables) movable to disk when a BVH build is refused. Slice 1 done 15/12/2026 (see Done).
 Open: Embree's own BVH memory cannot spill, so a BVH larger than the whole budget still stops with an error. Device buffers (image textures) are not moved. That part needs the degradation ladder (item 2).
 
 ### 2. Degradation ladder
