@@ -17,7 +17,7 @@
 #                          holds the stoat and the shadows its fur and skin cast, in colour and alpha
 #   --instance             also render a second stoat beside the first: the stoat's meshes and its fur
 #                          copied by a Duplicate node, the fur's skin given relative to the fur ("../GEO/
-#                          body_M_geo"), so the copy's fur binds to the copy's skin
+#                          body_M_geo"), so the copy's fur binds to the copy's skin; the two share one fur
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
@@ -74,7 +74,7 @@ if [ ! -f "$GROOM" ] || [ ! -d "$ALAB_DIR/techvar_assets" ]; then
 fi
 
 # STRAND_STEP=N renders every Nth strand, from a thinned copy of the groom kept next to it in ALAB_DIR
-# (tools/bicycles/bfur_thin.py): for --instance on a machine without room for two whole stoats.
+# (tools/bicycles/bfur_thin.py): for quick looks on a small machine.
 STEP=${STRAND_STEP:-1}
 case "$STEP" in
   ''|*[!0-9]*) echo "STRAND_STEP must be a whole number from 1 to 1000, not $STEP."; exit 1 ;;
