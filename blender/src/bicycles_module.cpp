@@ -46,6 +46,7 @@
 #include "session/output_driver.h"
 #include "session/session.h"
 
+#include "util/hash.h"
 #include "util/log.h"
 #include "util/memory_governor.h"
 #include "util/path.h"
@@ -389,6 +390,78 @@ float3 get_float3(PyObject *dict, const char *key, const float3 def)
     throw InputError{string("'") + key + "' must hold 3 numbers"};
   }
   return make_float3(r[0], r[1], r[2]);
+}
+
+/* Up to 4 numbers as a float4: the rest from `def`, as Blender's Cycles reads
+ * an object's colour (RGBA). */
+float4 get_float4(PyObject *dict, const char *key, const float4 def)
+{
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return def;
+  }
+  PyObject *seq = PySequence_Fast(v, "");
+  if (seq == nullptr || PySequence_Fast_GET_SIZE(seq) < 1 || PySequence_Fast_GET_SIZE(seq) > 4) {
+    PyErr_Clear();
+    Py_XDECREF(seq);
+    throw InputError{string("'") + key + "' must hold 1 to 4 numbers"};
+  }
+  float r[4] = {def.x, def.y, def.z, def.w};
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    r[i] = float(PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq, i)));
+  }
+  Py_DECREF(seq);
+  if (PyErr_Occurred()) {
+    PyErr_Clear();
+    throw InputError{string("'") + key + "' must hold 1 to 4 numbers"};
+  }
+  return make_float4(r[0], r[1], r[2], r[3]);
+}
+
+/* Object attributes (Attribute nodes of type Object or Instancer), as
+ * Blender's Cycles gives them to an object: a list of (name, RGBA) pairs, the
+ * name carrying Blender's type prefix ("\x01object:", "\x01instancer:"),
+ * each value a float4. */
+vector<ParamValue> get_object_attributes(PyObject *dict, const char *key)
+{
+  vector<ParamValue> result;
+  PyObject *v = item(dict, key);
+  if (v == nullptr || v == Py_None) {
+    return result;
+  }
+  if (!PyList_Check(v)) {
+    throw InputError{string("'") + key + "' must be a list of (name, RGBA) pairs"};
+  }
+  for (Py_ssize_t i = 0; i < PyList_Size(v); i++) {
+    PyObject *pair = PyList_GetItem(v, i);
+    if (!PyTuple_Check(pair) || PyTuple_Size(pair) != 2 || !PyUnicode_Check(PyTuple_GetItem(pair, 0))) {
+      throw InputError{string("'") + key + "' must be a list of (name, RGBA) pairs"};
+    }
+    const char *name = PyUnicode_AsUTF8(PyTuple_GetItem(pair, 0));
+    if (name == nullptr) {
+      PyErr_Clear();
+      throw InputError{string("'") + key + "' holds a name that is not UTF-8"};
+    }
+    if (name[0] == '\0') {
+      continue; /* As Bicycles leaves out attributes without a name. */
+    }
+    if (PyTuple_GetItem(pair, 1) == Py_None) {
+      throw InputError{string("'") + key + "': the value of " + name + " must hold 1 to 4 numbers"};
+    }
+    PyObject *holder = PyDict_New();
+    PyDict_SetItemString(holder, "v", PyTuple_GetItem(pair, 1));
+    float4 value;
+    try {
+      value = get_float4(holder, "v", zero_float4());
+    }
+    catch (const InputError &) {
+      Py_DECREF(holder);
+      throw InputError{string("'") + key + "': the value of " + name + " must hold 1 to 4 numbers"};
+    }
+    Py_DECREF(holder);
+    result.emplace_back(ustring(name), TypeFloat4, 1, &value);
+  }
+  return result;
 }
 
 /* Blender matrices: 16 floats, row major. */
@@ -1920,6 +1993,29 @@ void render(PyObject *desc,
       object->set_is_caustics_receiver(get_bool(d, "is_caustics_receiver", false));
       /* Emission of the object goes to its light group's pass. */
       object->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
+      /* Object Info Color, Alpha and Random, and Texture Coordinate's From
+       * Instancer, as Blender's Cycles sets them: the object's colour; an
+       * instance's random number from Blender, else one hashed from the
+       * object's name. */
+      const float4 object_color = get_float4(d, "object_color", one_float4());
+      object->set_color(make_float3(object_color.x, object_color.y, object_color.z));
+      object->set_alpha(object_color.w);
+      if (item(d, "random_id")) {
+        object->set_random_id(uint(get_int(d, "random_id", 0, 0, long(UINT_MAX))));
+      }
+      else {
+        object->set_random_id(hash_uint2(hash_string(object->name.c_str()), 0));
+      }
+      if (item(d, "dupli_generated")) {
+        object->set_dupli_generated(0.5f * get_float3(d, "dupli_generated", zero_float3()) -
+                                    make_float3(0.5f, 0.5f, 0.5f));
+      }
+      if (PyObject *uv = item(d, "dupli_uv"); uv != nullptr && uv != Py_None) {
+        const float4 duv = get_float4(d, "dupli_uv", zero_float4());
+        object->set_dupli_uv(make_float2(duv.x, duv.y));
+      }
+      /* Attribute nodes of type Object and Instancer read these. */
+      object->attributes = get_object_attributes(d, "object_attributes");
       object->set_tfm(m[m.size() / 2]);
       if (num_steps > 1 && m.size() > 1) {
         array<Transform> motion;
@@ -1985,6 +2081,15 @@ void render(PyObject *desc,
       }
       if (item(d, "is_caustics_receiver")) {
         fur->set_caustics_receiver(get_bool(d, "is_caustics_receiver", false) ? 1 : 0);
+      }
+      /* The Fur object's own Object Info Color and object attributes, when
+       * they differ from its skin's; without them the fur takes its skin's at
+       * each placement (Alpha and Random always). */
+      if (item(d, "object_color")) {
+        fur->set_color(get_float3(d, "object_color", make_float3(-1.0f, -1.0f, -1.0f)));
+      }
+      if (item(d, "object_attributes")) {
+        fur->set_attributes(get_object_attributes(d, "object_attributes"));
       }
       fur->set_filepath(ustring(filepath));
       Object *skin_object = skin >= 0 ? mesh_objects[size_t(skin)] : nullptr;

@@ -70,7 +70,7 @@ def instance_group(inst):
     return (inst.parent.original.name, tuple(inst.persistent_id)[1:])
 
 
-def fur_instances(depsgraph, view_layer):
+def fur_instances(depsgraph, view_layer, requested=()):
     """Fur objects of the render (Empties with Bicycles fur on), each as the
     depsgraph gives it: a Fur object in the scene once, a Fur object in an
     instanced collection once per instance. Objects left out of the render
@@ -91,7 +91,8 @@ def fur_instances(depsgraph, view_layer):
         parent = inst.parent if group is not None else ob
         furs.append({"object": ob.original, "group": group,
                      "instancer": inst.parent.original.name if group is not None else "",
-                     "masks": masks(ob, parent, view_layer)})
+                     "masks": masks(ob, parent, view_layer),
+                     "info": fur_object_info(inst, requested)})
     return furs
 
 
@@ -395,6 +396,78 @@ def instance_masks(inst, view_layer):
     return masks(inst.object, parent, view_layer)
 
 
+def requested_object_attributes():
+    """Names of the Object and Instancer attributes Attribute nodes in the
+    file's shader node trees read, prefixed as Blender's Cycles names them.
+    Every object is given all of them (an object whose shaders read none
+    renders the same with them)."""
+    names = set()
+    trees = [m.node_tree for m in bpy.data.materials if m.node_tree is not None]
+    trees += [g for g in bpy.data.node_groups if g.bl_idname == "ShaderNodeTree"]
+    for tree in trees:
+        for node in tree.nodes:
+            if node.bl_idname == "ShaderNodeAttribute" and node.attribute_type in shading.ATTRIBUTE_PREFIXES:
+                names.add((node.attribute_type, node.attribute_name))
+    return sorted(names)
+
+
+def attribute_lookup(inst, ob, kind, name):
+    """An Object or Instancer attribute of an object instance, as Blender's
+    BKE_object_dupli_find_rgba_attribute: for an Instancer attribute of an
+    instance, the instancing particle system's settings, then the instancer;
+    then the object, then its data. None when none has it (Blender's Cycles
+    then gives (0, 0, 0, 0)). Geometry Nodes instance attributes are not
+    reachable from Python and are not looked at. `ob` is the object to look
+    at (a Fur object for its own), or None to skip it."""
+    chain = []
+    if kind == 'INSTANCER' and inst.is_instance:
+        psys = inst.particle_system
+        if psys is not None:
+            chain.append(psys.settings)
+        if inst.parent is not None:
+            chain.append(inst.parent)
+    if ob is not None:
+        chain += [ob, ob.data]
+    for id_data in chain:
+        v = shading.property_rgba(id_data, name)
+        if v is not None:
+            return v
+    return None
+
+
+def object_info(inst, requested):
+    """Object Info Color, Alpha and Random, Texture Coordinate's From
+    Instancer and the Object and Instancer attributes of an object instance,
+    as Blender's Cycles sets them on its object. Random: an instance's own
+    random number; the module hashes the object's name for an object that is
+    not an instance, as Blender's Cycles does."""
+    ob = inst.object
+    d = {"object_color": tuple(float(c) for c in ob.color)}
+    if inst.is_instance:
+        d["random_id"] = int(inst.random_id) & 0xFFFFFFFF
+        d["dupli_generated"] = tuple(float(c) for c in inst.orco)
+        d["dupli_uv"] = tuple(float(c) for c in inst.uv)
+    attrs = []
+    for kind, name in requested:
+        v = attribute_lookup(inst, ob, kind, name)
+        attrs.append((shading.ATTRIBUTE_PREFIXES[kind] + name, v if v is not None else (0.0, 0.0, 0.0, 0.0)))
+    d["object_attributes"] = attrs
+    return d
+
+
+def fur_object_info(inst, requested):
+    """A Fur object's own Object Info Color and the Object and Instancer
+    attributes found on it (or its instancer), for comparing with its skin's
+    at each placement: what equals the skin's is taken from the skin."""
+    ob = inst.object
+    own = {}
+    for kind, name in requested:
+        v = attribute_lookup(inst, ob, kind, name)
+        if v is not None:
+            own[shading.ATTRIBUTE_PREFIXES[kind] + name] = v
+    return {"color": tuple(float(c) for c in ob.color[:3]), "attributes": own}
+
+
 def light_colour(light):
     """Colour times power of a light, as Blender's Cycles: Temperature's
     colour when it is on, the power times 2 to the Exposure."""
@@ -588,7 +661,11 @@ def scene_description(engine, depsgraph, module, view=None):
     # Meshes by object name and instance group (instance_group()).
     mesh_index = {}
     warnings = []
-    furs = fur_instances(depsgraph, view_layer)
+    # Object and Instancer attributes the shaders read, and the scene and view
+    # layer View Layer attributes are read from.
+    requested = requested_object_attributes()
+    shading.begin_layer(scene, view_layer)
+    furs = fur_instances(depsgraph, view_layer, requested)
     # Skins of Fur objects stay in the scene when no ray sees them, so their
     # fur can still bind to them; an instanced Fur object's skin is the skin
     # instanced with it.
@@ -679,6 +756,7 @@ def scene_description(engine, depsgraph, module, view=None):
                 entry["motion_verts"] = motion
             shared_meshes.setdefault(share, len(desc["meshes"]))
         entry.update(names)
+        entry.update(object_info(inst, requested))
         entry.update(object_masks)
         entry.update(object_shading(ob, inst))
         mesh_index[(ob.original.name, group)] = len(desc["meshes"])
@@ -717,6 +795,22 @@ def scene_description(engine, depsgraph, module, view=None):
             d["follows_skin"] = True
         else:
             d.update(f["masks"])
+        # Object Info Color and Object and Instancer attributes: the Fur
+        # object's own where they differ from its skin's at this placement,
+        # else the skin's at each placement (Alpha and Random always), so
+        # instances of a furred character vary their fur as their skin.
+        info = f["info"]
+        skin_entry = desc["meshes"][skin] if skin >= 0 else {}
+        skin_color = tuple(skin_entry.get("object_color", (1.0, 1.0, 1.0, 1.0))[:3])
+        # Blender's default object colour (white) counts as not set, so a Fur
+        # object left at it takes its skin's. An instanced Fur object has its
+        # instancer's colour, as every object of an instance has in Blender.
+        if info["color"] != skin_color and info["color"] != (1.0, 1.0, 1.0):
+            d["object_color"] = info["color"]
+        skin_attrs = dict(skin_entry.get("object_attributes", []))
+        own_attrs = [(k, v) for k, v in sorted(info["attributes"].items()) if skin_attrs.get(k) != v]
+        if own_attrs:
+            d["object_attributes"] = own_attrs
         own = getattr(ob, "bicycles", None)
         if own is not None:
             d.update({"ao_distance": float(own.ao_distance), "is_caustics_caster": bool(own.is_caustics_caster),
@@ -779,7 +873,8 @@ def scene_description(engine, depsgraph, module, view=None):
             mesh = d["skin"]
             mesh = desc["meshes"][mesh].get("mesh_ref", mesh)
             own = "skin" if follows else tuple(sorted((k, repr(v)) for k, v in f["masks"].items()))
-            k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own)
+            own_info = (d.get("object_color"), tuple(d.get("object_attributes", ())))
+            k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own, own_info)
             if k in placed:
                 placed[k].setdefault("instances", []).append(d["skin"])
                 continue

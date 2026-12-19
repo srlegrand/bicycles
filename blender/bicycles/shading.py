@@ -29,6 +29,12 @@ import bpy
 import numpy as np
 
 RAMP_TABLE_SIZE = 256
+
+# Attribute node types other than Geometry, as Blender's Cycles prefixes their
+# attribute names. View Layer attributes are looked up while the graph is read
+# and their links replaced by values (layer_attribute_value), as Blender's
+# Cycles folds them.
+ATTRIBUTE_PREFIXES = {'OBJECT': "\x01object:", 'INSTANCER': "\x01instancer:"}
 FLT_MAX = 3.4028234663852886e38
 
 # File name extensions of Blender's image file formats, for packed images
@@ -84,6 +90,85 @@ def end_images(keep=False):
     if files is not None and not keep:
         files.cleanup()
     _local.files = None
+
+
+def begin_layer(scene, view_layer):
+    """The scene and view layer View Layer attributes are looked up in while
+    graphs are read in this thread."""
+    _local.layer = (scene, view_layer)
+
+
+def property_rgba(id_data, name):
+    """An ID's custom property or RNA property `name` as RGBA, as Blender's
+    find_property_rgba: a custom property of that name first, else the RNA
+    path; a number or boolean as (v, v, v, 1), 1 to 4 numbers filling
+    (0, 0, 0, 1). None when there is none or it is of another kind (text, a
+    pointer, a boolean array, more than 4 numbers)."""
+    if id_data is None or not name:
+        return None
+    try:
+        keys = id_data.keys()
+    except (TypeError, AttributeError, RuntimeError):
+        keys = ()
+    try:
+        if name in keys:
+            v = id_data[name]
+        else:
+            v = id_data.path_resolve(name)
+    except (ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return None
+    if isinstance(v, bool):
+        f = 1.0 if v else 0.0
+        return (f, f, f, 1.0)
+    if isinstance(v, (int, float)):
+        f = float(v)
+        return (f, f, f, 1.0)
+    if isinstance(v, (str, bytes)):
+        return None
+    try:
+        items = list(v)
+    except TypeError:
+        return None
+    if not 0 < len(items) <= 4 or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in items):
+        return None
+    r = [0.0, 0.0, 0.0, 1.0]
+    r[:len(items)] = [float(x) for x in items]
+    return tuple(r)
+
+
+def layer_attribute_value(name, out, sink):
+    """What a View Layer attribute's output gives the input `sink`, as Blender's
+    Cycles folds it: the attribute looked up in the view layer, the scene,
+    then the world ((0, 0, 0, 0) when none has it); its Fac a float output
+    of the average of the colour, Alpha the alpha; a float input reads the
+    float, a colour or vector input the colour (the Fac's float three times).
+    None for any other input."""
+    scene, view_layer = getattr(_local, "layer", (None, None))
+    if scene is None:
+        scene = bpy.context.scene
+        view_layer = bpy.context.view_layer
+    value = None
+    if view_layer is not None:
+        value = property_rgba(view_layer, name)
+    if value is None and scene is not None:
+        value = property_rgba(scene, name)
+    if value is None and scene is not None and scene.world is not None:
+        value = property_rgba(scene.world, name)
+    if value is None:
+        value = (0.0, 0.0, 0.0, 0.0)
+    avg = (value[0] + value[1] + value[2]) / 3.0
+    if out.type == 'VALUE':
+        f = value[3] if out.name == "Alpha" else avg
+        f3 = (f, f, f)
+    else:
+        f, f3 = avg, tuple(value[:3])
+    if sink.type == 'VALUE':
+        return f
+    if sink.type == 'RGBA':
+        return f3 + (1.0,)
+    if sink.type == 'VECTOR':
+        return f3
+    return None
 
 
 def _current_files():
@@ -472,9 +557,10 @@ def _cycles_type(node, warnings, owner):
         return None
     ctype, props = entry
     params = {member: getattr(node, prop) for member, prop in props.items()}
-    if idname == "ShaderNodeAttribute" and node.attribute_type != 'GEOMETRY':
-        warnings.append("%s: Attribute node %s reads a %s attribute; Bicycles reads geometry attributes only"
-                        % (owner, node.name, node.attribute_type.lower().replace("_", " ")))
+    if idname == "ShaderNodeAttribute" and node.attribute_type in ATTRIBUTE_PREFIXES:
+        # Object and Instancer attributes, as Blender's Cycles names them: the
+        # sync gives each object their values (sync.object_attributes).
+        params["attribute"] = ATTRIBUTE_PREFIXES[node.attribute_type] + node.attribute_name
     elif idname in {"ShaderNodeRGB", "ShaderNodeValue"}:
         v = node.outputs[0].default_value
         params["value"] = tuple(v[:3]) if idname == "ShaderNodeRGB" else float(v)
@@ -545,7 +631,9 @@ class _Flattener:
 
     def source(self, ctx, sock):
         """What feeds an input socket: ("link", node index, output identifier),
-        ("value", value) for a group socket left unlinked, or None."""
+        ("value", value) for a group socket left unlinked or a View Layer
+        attribute, or None."""
+        sink = sock
         for _ in range(1024):
             links = [l for l in sock.links if l.is_valid and not l.is_muted] if sock.is_linked else []
             if not links:
@@ -592,6 +680,9 @@ class _Flattener:
                     v = _socket_value(sock)
                     return ("value", v) if v is not None else None
                 continue
+            if node.bl_idname == "ShaderNodeAttribute" and node.attribute_type == 'VIEW_LAYER':
+                v = layer_attribute_value(node.attribute_name, out, sink)
+                return ("value", v) if v is not None else None
             idx = self.node_index(ctx, node)
             return ("link", idx, out.identifier) if idx is not None else None
         self.warnings.append("%s: links too long to follow: left out" % self.owner)
