@@ -780,11 +780,11 @@ check_log instances_fur_own_unshared "^Fur placements: 3, fur Hair nodes: 3$"
 FC=(--fur-colors 0.8,0.1,0.1,-1,-1,-1,0.1,0.2,0.9)
 FT=(--fur-tints -1,0,0,0.1,0.7,0.2,0.9,0.6,0.1)
 for src in 1 2; do
-  if [ "$src" = 1 ]; then L=("${FC[@]}"); else L=("${FT[@]}"); fi
-  check "instances_fur_colors_$src" 0 "$BIN" "${I[@]}" --fur-color-source "$src" "${L[@]}" \
+  if [ "$src" = 1 ]; then FL=("${FC[@]}"); else FL=("${FT[@]}"); fi
+  check "instances_fur_colors_$src" 0 "$BIN" "${I[@]}" --fur-color-source "$src" "${FL[@]}" \
     --output "$OUT/instances_fur_colors_$src.png"
   check_log "instances_fur_colors_$src" "^Fur placements: 3, fur Hair nodes: 1$"
-  check "instances_fur_colors_${src}_own" 0 "$BIN" "${I[@]}" --share-fur 0 --fur-color-source "$src" "${L[@]}" \
+  check "instances_fur_colors_${src}_own" 0 "$BIN" "${I[@]}" --share-fur 0 --fur-color-source "$src" "${FL[@]}" \
     --output "$OUT/instances_fur_colors_${src}_own.png"
   check_log "instances_fur_colors_${src}_own" "^Fur placements: 3, fur Hair nodes: 3$"
 done
