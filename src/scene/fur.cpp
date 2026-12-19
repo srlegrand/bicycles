@@ -1037,14 +1037,12 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
     hair->bvh.reset();
     freed_chunks = true;
   }
-#ifdef __GLIBC__
   if (freed_chunks) {
-    malloc_trim(0);
-  }
-#endif
-  if (freed_chunks) {
-    /* The governor's reading of the process's memory can be a few
-     * milliseconds old: read it again, after the frees. */
+    /* Give the freed keys back to the system (glibc's malloc_trim, jemalloc's
+     * purge or the cleaning of TBB's caches, whichever allocator the process
+     * runs on), then read the process's memory again, after the frees: the
+     * governor's reading can be a few milliseconds old. */
+    governor.release_free_heap();
     governor.snapshot(true);
   }
 
@@ -1630,14 +1628,17 @@ size_t fur_release_host_data(Scene *scene)
       freed += static_cast<FurProcedural *>(procedural)->release_host_data();
     }
   }
-#ifdef __GLIBC__
   if (freed > 0) {
-    /* glibc keeps freed blocks in its heap for later allocations, mapped
-     * blocks too once its mapping threshold has grown past their size: give
-     * them back, so the memory budget and the farm see the release. */
-    malloc_trim(0);
+    /* Allocators keep freed blocks for later allocations (glibc in its heap,
+     * mapped blocks too once its mapping threshold has grown past their size;
+     * jemalloc in its arenas; TBB's scalable allocator, Blender's, in caches
+     * that hold large blocks too): give them back, so the memory budget and
+     * the farm see the release. */
+    const size_t released = MemoryGovernor::instance().release_free_heap();
+    LOG_INFO << "Bicycles: released fur host data, " << string_human_readable_size(released)
+             << " given back to the system by "
+             << memory_heap_allocator_name(memory_heap_allocator()) << ".";
   }
-#endif
   return freed;
 }
 
