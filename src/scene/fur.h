@@ -110,6 +110,18 @@ class FurProcedural : public Procedural {
    * object under the fur's name. Hosts whose instances are distinct objects of
    * their own (copies of a furred character in Gaffer) name each. */
   NODE_SOCKET_API_ARRAY(array<ustring>, instance_names)
+  /* The fur's own light group, ray visibility, holdout and shadow catcher on
+   * each instance object, in the same order: each replaces `lightgroup`,
+   * `visibility`, `holdout` or `shadow_catcher` at that placement, with the
+   * same meaning (an empty light group or -1 takes that object's). An array
+   * shorter than `instance_objects`, the default empty one included, leaves
+   * the instances past its end with the fur's own. Hosts sharing one fur
+   * between copies whose fur locations set these differently (Gaffer) give
+   * each copy's, so the copies still share the fur's keys and BVH. */
+  NODE_SOCKET_API_ARRAY(array<ustring>, instance_lightgroups)
+  NODE_SOCKET_API_ARRAY(array<int>, instance_visibility)
+  NODE_SOCKET_API_ARRAY(array<int>, instance_holdout)
+  NODE_SOCKET_API_ARRAY(array<int>, instance_shadow_catcher)
   /* Surface shader for the fur. */
   NODE_SOCKET_API(Shader *, shader)
   /* Strands per Hair node. Each chunk gets its own BVH, which bounds the memory
@@ -164,6 +176,19 @@ class FurProcedural : public Procedural {
 
   /* The ray visibility the fur's objects get: its own, or its skin's. */
   uint fur_visibility() const;
+
+  /* The fur's own settings at one placement: the sockets, or an instance
+   * object's values from the `instance_*` arrays. An empty light group or -1
+   * takes the placement's. */
+  struct OwnSettings {
+    ustring lightgroup;
+    int visibility = -1;
+    int holdout = -1;
+    int shadow_catcher = -1;
+  };
+  /* The fur's own settings on the skin object (instance -1) or on instance
+   * object `instance`. */
+  OwnSettings own_settings(int instance) const;
 
   void generate(Scene *scene, Progress &progress) override;
 
@@ -399,7 +424,7 @@ class FurProcedural : public Procedural {
   bool chunk_far_enough_everywhere(const Chunk &chunk, const Camera *camera) const;
   /* The ray visibility the fur's objects get at a placement: the fur's own, or
    * that object's. */
-  uint fur_visibility_at(const Object *placement) const;
+  uint fur_visibility_at(const Object *placement, const OwnSettings &own) const;
   /* Whether the fur has an object colour of its own (`color`). */
   bool fur_has_color() const
   {
@@ -411,7 +436,8 @@ class FurProcedural : public Procedural {
   vector<ParamValue> placement_attributes(const Object *placement) const;
   /* The objects that place the fur: the skin object and the instance objects
    * that hold its mesh, those some ray sees, without repeats. */
-  vector<Object *> find_placements(vector<ustring> *r_names = nullptr) const;
+  vector<Object *> find_placements(vector<ustring> *r_names = nullptr,
+                                   vector<OwnSettings> *r_own = nullptr) const;
   void build_chunks(Scene *scene, size_t num_placements);
   /* Frees each chunk's own BVH (a degradation ladder rung is taken). */
   void drop_chunk_bvhs();
@@ -438,6 +464,8 @@ class FurProcedural : public Procedural {
   vector<ParamValue> attributes_;
   /* The name of the fur's objects at each placement. */
   vector<ustring> placement_names_;
+  /* The fur's own settings at each placement. */
+  vector<OwnSettings> placement_own_;
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
   bool motion_keys_reduced_ = false;

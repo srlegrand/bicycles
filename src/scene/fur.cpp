@@ -102,6 +102,10 @@ NODE_DEFINE(FurProcedural)
   SOCKET_NODE(skin_object, "Skin Object", Object::get_node_type());
   SOCKET_NODE_ARRAY(instance_objects, "Instance Objects", Object::get_node_type());
   SOCKET_STRING_ARRAY(instance_names, "Instance Names", array<ustring>());
+  SOCKET_STRING_ARRAY(instance_lightgroups, "Instance Light Groups", array<ustring>());
+  SOCKET_INT_ARRAY(instance_visibility, "Instance Visibility", array<int>());
+  SOCKET_INT_ARRAY(instance_holdout, "Instance Holdout", array<int>());
+  SOCKET_INT_ARRAY(instance_shadow_catcher, "Instance Shadow Catcher", array<int>());
   SOCKET_NODE(shader, "Shader", Shader::get_node_type());
   SOCKET_INT(strands_per_chunk, "Strands Per Chunk", 1000000);
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
@@ -465,6 +469,7 @@ void FurProcedural::clear_chunks(Scene *scene)
   chunks_.clear();
   placements_.clear();
   placement_names_.clear();
+  placement_own_.clear();
   num_strands_rendered_ = 0;
   num_chunks_linear_ = 0;
   num_strands_linear_ = 0;
@@ -603,10 +608,36 @@ vector<ParamValue> FurProcedural::placement_attributes(const Object *placement) 
   return result;
 }
 
-uint FurProcedural::fur_visibility_at(const Object *placement) const
+FurProcedural::OwnSettings FurProcedural::own_settings(const int instance) const
 {
-  if (visibility >= 0) {
-    return uint(visibility) & PATH_RAY_VISIBILITY_ALL;
+  OwnSettings own;
+  own.lightgroup = lightgroup;
+  own.visibility = visibility;
+  own.holdout = holdout;
+  own.shadow_catcher = shadow_catcher;
+  if (instance < 0) {
+    return own;
+  }
+  const size_t i = size_t(instance);
+  if (i < instance_lightgroups.size()) {
+    own.lightgroup = instance_lightgroups[i];
+  }
+  if (i < instance_visibility.size()) {
+    own.visibility = instance_visibility[i];
+  }
+  if (i < instance_holdout.size()) {
+    own.holdout = instance_holdout[i];
+  }
+  if (i < instance_shadow_catcher.size()) {
+    own.shadow_catcher = instance_shadow_catcher[i];
+  }
+  return own;
+}
+
+uint FurProcedural::fur_visibility_at(const Object *placement, const OwnSettings &own) const
+{
+  if (own.visibility >= 0) {
+    return uint(own.visibility) & PATH_RAY_VISIBILITY_ALL;
   }
   /* Only the ray visibility bits: a host that sets more on the skin (all bits
    * set, say) would make the fur seen by the shadow catcher's rays as well,
@@ -615,25 +646,32 @@ uint FurProcedural::fur_visibility_at(const Object *placement) const
          PATH_RAY_VISIBILITY_ALL;
 }
 
-vector<Object *> FurProcedural::find_placements(vector<ustring> *r_names) const
+vector<Object *> FurProcedural::find_placements(vector<ustring> *r_names,
+                                                vector<OwnSettings> *r_own) const
 {
   vector<Object *> placements;
   const Geometry *skin = skin_object ? skin_object->get_geometry() : nullptr;
-  auto add = [&](Object *object, const ustring &object_name) {
+  auto add = [&](Object *object, const ustring &object_name, const OwnSettings &own) {
     if (std::find(placements.begin(), placements.end(), object) == placements.end() &&
-        fur_visibility_at(object) != PATH_RAY_VISIBILITY_NONE)
+        fur_visibility_at(object, own) != PATH_RAY_VISIBILITY_NONE)
     {
       placements.push_back(object);
       if (r_names) {
         r_names->push_back(object_name.empty() ? name : object_name);
+      }
+      if (r_own) {
+        r_own->push_back(own);
       }
     }
   };
   if (r_names) {
     r_names->clear();
   }
+  if (r_own) {
+    r_own->clear();
+  }
   if (skin_object) {
-    add(skin_object, name);
+    add(skin_object, name, own_settings(-1));
   }
   for (size_t i = 0; i < instance_objects.size(); i++) {
     Object *object = static_cast<Object *>(instance_objects[i]);
@@ -649,14 +687,14 @@ vector<Object *> FurProcedural::find_placements(vector<ustring> *r_names) const
                      "fur there.";
       continue;
     }
-    add(object, i < instance_names.size() ? instance_names[i] : ustring());
+    add(object, i < instance_names.size() ? instance_names[i] : ustring(), own_settings(int(i)));
   }
   return placements;
 }
 
 uint FurProcedural::fur_visibility() const
 {
-  return fur_visibility_at(skin_object);
+  return fur_visibility_at(skin_object, own_settings(-1));
 }
 
 void FurProcedural::generate(Scene *scene, Progress &progress)
@@ -674,7 +712,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     return;
   }
   vector<ustring> placement_names;
-  const vector<Object *> placements = find_placements(&placement_names);
+  vector<OwnSettings> placement_own;
+  const vector<Object *> placements = find_placements(&placement_names, &placement_own);
   if (placements.empty()) {
     /* As Blender's Cycles leaves out objects no ray sees: nothing to build. */
     LOG_INFO << "Fur " << name << " is visible to no ray, left out.";
@@ -729,6 +768,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   build_chunks(scene, placements.size());
   placements_ = placements;
   placement_names_ = placement_names;
+  placement_own_ = placement_own;
 
   const array<int> &triangles = *surface.triangles;
   const size_t num_verts = surface.num_verts;
@@ -964,22 +1004,23 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
      * and its settings wherever the fur takes the skin's. */
     for (size_t k = 0; k < placements_.size(); k++) {
       const Object *place = placements_[k];
+      const OwnSettings &own = placement_own_[k];
       Object *object = chunk.objects[k];
       object->name = placement_names_[k];
       object->set_tfm(place->get_tfm());
       /* Socket array setters take over the array: hand over a copy. */
       array<Transform> motion = place->get_motion();
       object->set_motion(motion);
-      object->set_visibility(fur_visibility_at(place));
-      object->set_use_holdout(holdout >= 0 ? holdout != 0 : place->get_use_holdout());
-      object->set_is_shadow_catcher(shadow_catcher >= 0 ? shadow_catcher != 0 :
-                                                          place->get_is_shadow_catcher());
+      object->set_visibility(fur_visibility_at(place, own));
+      object->set_use_holdout(own.holdout >= 0 ? own.holdout != 0 : place->get_use_holdout());
+      object->set_is_shadow_catcher(own.shadow_catcher >= 0 ? own.shadow_catcher != 0 :
+                                                              place->get_is_shadow_catcher());
       if (object->is_shadow_catcher_is_modified()) {
         scene->tag_shadow_catcher_modified();
       }
       object->set_asset_name(place->get_asset_name());
       object->set_pass_id(pass_id >= 0 ? pass_id : place->get_pass_id());
-      object->set_lightgroup(lightgroup.empty() ? place->get_lightgroup() : lightgroup);
+      object->set_lightgroup(own.lightgroup.empty() ? place->get_lightgroup() : own.lightgroup);
       object->set_ao_distance(ao_distance >= 0.0f ? ao_distance : place->get_ao_distance());
       object->set_is_caustics_caster(caustics_caster >= 0 ? caustics_caster != 0 :
                                                             place->get_is_caustics_caster());
