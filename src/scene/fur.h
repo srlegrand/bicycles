@@ -195,6 +195,37 @@ class FurProcedural : public Procedural {
     return num_strands_linear_;
   }
 
+  /* Degradation ladder, last rung, after linear curves: strand LOD, off unless
+   * allowed by BICYCLES_STRAND_LOD_KEEP (see fur_strand_lod_max_level). Each
+   * step keeps every second strand of the ones rendered before, in the fur's
+   * spatial (Morton) order, so the strands kept stay spread over the skin and
+   * each level's strands are among the previous level's; the strands kept are
+   * widened by as much (twice as wide at every second strand), so the fur
+   * covers about the same area of the image. Which strands a level keeps does
+   * not depend on the chunks. `can_use_strand_lod` is true when the fur is
+   * made and a further level is allowed; `use_strand_lod` takes one level and
+   * returns whether it changed anything. The level stays for the procedural's
+   * life, as the other rungs. The rung is also taken before the keys are made
+   * when even 2 motion keys do not fit the budget (see fit_keys_in_budget). */
+  bool can_use_strand_lod() const;
+  bool use_strand_lod();
+  int strand_lod_level() const
+  {
+    return lod_level_;
+  }
+  /* Starts the fur at a strand LOD level (0 to 8) whatever the budget and
+   * BICYCLES_STRAND_LOD_KEEP say, for tests that look at the thinned fur. */
+  void set_strand_lod_level_for_test(const int level)
+  {
+    lod_level_ = level < 0 ? 0 : (level > 8 ? 8 : level);
+    tag_modified();
+  }
+  /* Strands the last generate left out for strand LOD. */
+  size_t num_strands_lod() const
+  {
+    return num_strands_lod_;
+  }
+
   /* Statistics of the last generate. Strands are counted once for the fur,
    * however many objects place it: `num_placements_rendered` is how many do
    * (the skin object and the instance objects some ray sees). */
@@ -253,9 +284,15 @@ class FurProcedural : public Procedural {
     Hair *hair = nullptr;
     /* One object per placement (`placements_`), all sharing `hair`. */
     vector<Object *> objects;
-    /* Range in `order_`. */
+    /* Range of the chunk's strands in `order_`, before strand LOD. */
+    size_t range_first = 0;
+    size_t range_count = 0;
+    /* The strands rendered: `order_[first + i * stride]` for i below `count`
+     * (strand LOD keeps the positions in `order_` that are multiples of
+     * `stride`), with `num_cvs` control points in all. */
     size_t first = 0;
     size_t count = 0;
+    size_t stride = 1;
     size_t num_cvs = 0;
     /* Rendered as linear curves (degradation ladder). */
     bool linear = false;
@@ -268,11 +305,14 @@ class FurProcedural : public Procedural {
    * `attr_steps` position steps, counting only the buffers the memory
    * governor cannot place on disk: those below the spill size, or every buffer
    * when `spill_usable` is false. These land in RAM whatever the budget says. */
-  size_t ram_bytes_for_keys(int attr_steps, bool spill_usable) const;
+  size_t ram_bytes_for_keys(int attr_steps, bool spill_usable, int lod_level) const;
+  /* Sets the strands `chunk` renders at strand LOD level `lod_level`. */
+  void select_strands(Chunk &chunk, int lod_level) const;
   /* Degradation ladder before the keys are made: when the fur's keys at every
    * motion step would not fit the memory budget, moves idle buffers to disk,
-   * then drops to 2 motion keys. Returns false, with the render stopped by an
-   * error, when even that does not fit. */
+   * then drops to 2 motion keys, then, when allowed, to fewer strands (strand
+   * LOD). Returns false, with the render stopped by an error, when even that
+   * does not fit. */
   bool fit_keys_in_budget(int skin_time_steps, int skin_attr_steps, Progress &progress);
   /* Whether `chunk`, as its keys are now and placed by `tfm`, is far enough from
    * `camera` for linear curves (see can_use_linear_curves). */
@@ -318,6 +358,12 @@ class FurProcedural : public Procedural {
   bool linear_curves_ = false;
   size_t num_chunks_linear_ = 0;
   size_t num_strands_linear_ = 0;
+  /* Strand LOD level: every (1 << lod_level_)th strand is rendered. */
+  int lod_level_ = 0;
+  size_t num_strands_lod_ = 0;
+  /* Bytes of the curve key table that chunks emptied for a strand LOD step
+   * held, set by fit_keys_in_budget (see ram_bytes_for_keys). */
+  size_t table_bytes_freed_ = 0;
   bool host_data_released_ = false;
   size_t host_bytes_released_ = 0;
   bool keep_host_data_ = false;
@@ -341,5 +387,16 @@ bool fur_linear_curves_used(const Scene *scene);
 /* Most pixels linear curves may sit from the Catmull-Rom curves they replace:
  * BICYCLES_LINEAR_CURVE_PIXELS, 0.5 by default; 0 turns the rung off. */
 float fur_linear_curve_pixels();
+/* The same for strand LOD. */
+bool fur_can_use_strand_lod(const Scene *scene);
+bool fur_use_strand_lod(Scene *scene);
+bool fur_strand_lod_used(const Scene *scene);
+/* Strand LOD levels the degradation ladder may take, from
+ * BICYCLES_STRAND_LOD_KEEP, the smallest fraction of a fur's strands it may
+ * keep: 1 (the default) takes none, so the rung is off; 0.5 one level (every
+ * second strand), 0.25 two (every fourth), and so on to 8 levels (every 256th
+ * strand). A value that is not a number above 0 and at most 1 warns and turns
+ * the rung off. */
+int fur_strand_lod_max_level();
 
 CCL_NAMESPACE_END

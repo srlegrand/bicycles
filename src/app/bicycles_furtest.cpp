@@ -93,6 +93,8 @@ struct Args {
    * OUTPUT_rerender.EXT: the fur, released after the first update, must be
    * made again, the same image. */
   bool rerender = false;
+  /* Start the fur at this strand LOD level (0 to 8), whatever the budget. */
+  int strand_lod = 0;
   string output = "furtest.png";
 };
 
@@ -119,7 +121,7 @@ static void usage()
           "                        [--hair-shape thick|linear|ribbon] [--camera-distance D]\n"
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
           "                        [--instance-meshes 0|1|2] [--skin-offset X]\n"
-          "                        [--keep-host-data 0|1] [--rerender 0|1]\n"
+          "                        [--keep-host-data 0|1] [--rerender 0|1] [--strand-lod N]\n"
           "                        [--output FILE]\n");
 }
 
@@ -217,6 +219,9 @@ static bool parse(const int argc, const char **argv, Args &a)
       int b = 0;
       ok &= parse_int(v, b) && (b == 0 || b == 1);
       a.rerender = b != 0;
+    }
+    else if (k == "--strand-lod") {
+      ok &= parse_int(v, a.strand_lod) && a.strand_lod >= 0 && a.strand_lod <= 8;
     }
     else if (k == "--instance-meshes") {
       ok &= parse_int(v, a.instance_meshes) && a.instance_meshes >= 0 && a.instance_meshes <= 2;
@@ -560,6 +565,9 @@ int main(const int argc, const char **argv)
     f->set_shader(fur_shader);
     f->set_strands_per_chunk(args.chunk);
     f->set_keep_host_data(args.keep_host_data);
+    if (args.strand_lod > 0) {
+      f->set_strand_lod_level_for_test(args.strand_lod);
+    }
     if (k + 1 < num_furs) {
       FurGroom copy = groom;
       f->set_groom(std::move(copy));
@@ -686,6 +694,9 @@ int main(const int argc, const char **argv)
          fur->num_chunks_linear(),
          fur->num_chunks(),
          fur->num_strands_linear());
+  printf("Strand LOD: level %d, %zu strands left out\n",
+         fur->strand_lod_level(),
+         fur->num_strands_lod());
   printf("Degradation: %s\n", scene->degradation().c_str());
   printf("Fur host data released: %s, %.1f MiB\n",
          released_all ? "yes" : "no",

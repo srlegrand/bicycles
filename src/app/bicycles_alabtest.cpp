@@ -580,6 +580,9 @@ int main(const int argc, const char **argv)
            fur->num_chunks_linear(),
            fur->num_chunks(),
            fur->num_strands_linear());
+    printf("Strand LOD: level %d, %zu strands left out\n",
+           fur->strand_lod_level(),
+           fur->num_strands_lod());
   }
   printf("Degradation: %s\n", scene->degradation().c_str());
   if (fur) {

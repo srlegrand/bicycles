@@ -14,6 +14,8 @@
 #  include <malloc.h>
 #endif
 
+#include "bvh/bvh.h"
+
 #include "scene/camera.h"
 #include "scene/hair.h"
 #include "scene/mesh.h"
@@ -465,6 +467,23 @@ void FurProcedural::clear_chunks(Scene *scene)
   num_strands_rendered_ = 0;
   num_chunks_linear_ = 0;
   num_strands_linear_ = 0;
+  num_strands_lod_ = 0;
+}
+
+void FurProcedural::select_strands(Chunk &chunk, const int lod_level) const
+{
+  const size_t stride = size_t(1) << lod_level;
+  const size_t end = chunk.range_first + chunk.range_count;
+  /* Positions in `order_` that are multiples of the stride, so a level's
+   * strands do not depend on the chunks and are among the previous level's. */
+  const size_t first = (chunk.range_first + stride - 1) / stride * stride;
+  chunk.stride = stride;
+  chunk.first = first;
+  chunk.count = first < end ? (end - first + stride - 1) / stride : 0;
+  chunk.num_cvs = 0;
+  for (size_t i = 0; i < chunk.count; i++) {
+    chunk.num_cvs += size_t(groom_.strand_num_cvs[order_[first + i * stride]]);
+  }
 }
 
 void FurProcedural::build_chunks(Scene *scene, const size_t num_placements)
@@ -487,12 +506,9 @@ void FurProcedural::build_chunks(Scene *scene, const size_t num_placements)
     chunks_.resize(num_chunks);
     for (size_t c = 0; c < num_chunks; c++) {
       Chunk &chunk = chunks_[c];
-      chunk.first = c * per_chunk;
-      chunk.count = std::min(per_chunk, num - chunk.first);
-      chunk.num_cvs = 0;
-      for (size_t i = chunk.first; i < chunk.first + chunk.count; i++) {
-        chunk.num_cvs += size_t(groom_.strand_num_cvs[order_[i]]);
-      }
+      chunk.range_first = c * per_chunk;
+      chunk.range_count = std::min(per_chunk, num - chunk.range_first);
+      select_strands(chunk, lod_level_);
       chunk.hair = scene->create_node<Hair>();
       chunk.hair->set_owner(this);
       chunk.hair->name = ustring(string_printf("%s_fur_%zu", name.c_str(), c));
@@ -663,6 +679,16 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     clear_chunks(scene);
     return;
   }
+  /* The strands each chunk renders at the strand LOD level the ladder has
+   * reached (all of them unless the rung was taken). */
+  num_strands_lod_ = 0;
+  for (Chunk &chunk : chunks_) {
+    select_strands(chunk, lod_level_);
+    num_strands_lod_ += chunk.range_count - chunk.count;
+  }
+  /* Strand LOD widens the strands it keeps by as much as it thins them, so
+   * the fur covers about the same area of the image. */
+  const float lod_width = float(size_t(1) << lod_level_);
 
   progress.set_status("Updating Fur", "Deforming strands");
   /* Degradation ladder: 2 keys, the skin's first and last time steps (shutter
@@ -718,7 +744,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       for (size_t i = 0; i < chunk.count; i++) {
         first_key[i] = key;
         curve_shader[i] = 0;
-        key += groom_.strand_num_cvs[order_[chunk.first + i]];
+        key += groom_.strand_num_cvs[order_[chunk.first + i * chunk.stride]];
       }
     }
 
@@ -730,7 +756,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       }
       packed_float3 *color = attr_color->data_for_write<packed_float3>();
       for (size_t i = 0; i < chunk.count; i++) {
-        color[i] = groom_.strand_color[order_[chunk.first + i]];
+        color[i] = groom_.strand_color[order_[chunk.first + i * chunk.stride]];
       }
       attr_color->modified = true;
     }
@@ -757,7 +783,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       }
       parallel_for(blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
         for (size_t i = r.begin(); i < r.end(); i++) {
-          const int s = order_[chunk.first + i];
+          const int s = order_[chunk.first + i * chunk.stride];
           const size_t first = cv_offset_[s];
           const size_t n = cv_offset_[s + 1] - first;
           float total = 0.0f;
@@ -790,7 +816,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       a = a ? a : hair->attributes.add(ATTR_STD_CURVE_RANDOM);
       float *random = a->data_for_write<float>();
       for (size_t i = 0; i < chunk.count; i++) {
-        random[i] = hash_uint2_to_float(uint(order_[chunk.first + i]), 0u);
+        random[i] = hash_uint2_to_float(uint(order_[chunk.first + i * chunk.stride]), 0u);
       }
       a->modified = true;
     }
@@ -801,11 +827,11 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     float *radius = hair->get_radius_for_write();
     parallel_for(blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
       for (size_t i = r.begin(); i < r.end(); i++) {
-        const int s = order_[chunk.first + i];
+        const int s = order_[chunk.first + i * chunk.stride];
         const size_t dst = size_t(first_key[i]);
         for (size_t k = cv_offset_[s]; k < cv_offset_[s + 1]; k++) {
           const float rad = groom_.radius.empty() ? groom_.default_radius : groom_.radius[k];
-          radius[dst + (k - cv_offset_[s])] = rad * radius_scale;
+          radius[dst + (k - cv_offset_[s])] = rad * radius_scale * lod_width;
         }
       }
     });
@@ -817,7 +843,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       parallel_for(
           blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
             for (size_t i = r.begin(); i < r.end(); i++) {
-              const int s = order_[chunk.first + i];
+              const int s = order_[chunk.first + i * chunk.stride];
               const RootFrame f = root_frame(nullptr,
                                              skin_verts,
                                              normals,
@@ -888,13 +914,22 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
                    "curves stay within "
                 << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves.";
   }
+  if (lod_level_ > 0) {
+    LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
+                << num_strands_rendered_ << " of " << num_strands_rendered_ + num_strands_lod_
+                << " strands (strand LOD level " << lod_level_ << ": 1 in "
+                << (size_t(1) << lod_level_) << ", " << (size_t(1) << lod_level_)
+                << " times as wide).";
+  }
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
            << " chunks, placed " << placements_.size() << " time(s), " << num_attr_steps
            << " motion step(s)"
            << (reduce ? " (degradation ladder: shutter open and close only)." : ".");
 }
 
-size_t FurProcedural::ram_bytes_for_keys(const int attr_steps, const bool spill_usable) const
+size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
+                                         const bool spill_usable,
+                                         const int lod_level) const
 {
   const size_t spill_min = MemoryGovernor::instance().spill_min_size();
   /* Bytes of one buffer that stay in RAM. Attribute buffers carry 4 bytes of
@@ -908,8 +943,13 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps, const bool spill_
    * scene's one curve key table, see geometry_attributes.cpp), beyond what the
    * table holds for these chunks now. */
   size_t table_bytes = 0;
-  for (const Chunk &chunk : chunks_) {
-    const Hair *hair = chunk.hair;
+  for (const Chunk &built : chunks_) {
+    /* The chunk's strands at `lod_level`. */
+    Chunk chunk;
+    chunk.range_first = built.range_first;
+    chunk.range_count = built.range_count;
+    select_strands(chunk, lod_level);
+    const Hair *hair = built.hair;
     const bool same_size = hair->num_keys() == chunk.num_cvs &&
                            hair->num_curves() == chunk.count;
     const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
@@ -937,6 +977,10 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps, const bool spill_
       total += in_ram(chunk.count * sizeof(float) + 4);
     }
   }
+  /* Strand LOD shrinks chunks: the scene's curve key table frees what it held
+   * for them before it is packed again (device_vector::alloc), so that is room
+   * for the new keys (see fit_keys_in_budget). */
+  table_bytes = table_bytes > table_bytes_freed_ ? table_bytes - table_bytes_freed_ : 0;
   return total + in_ram(table_bytes);
 }
 
@@ -946,15 +990,56 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
 {
   MemoryGovernor &governor = MemoryGovernor::instance();
   const bool can_reduce = skin_time_steps > 2 && skin_attr_steps == skin_time_steps;
+
+  /* After the ladder's strand LOD step, the chunks still hold their keys at
+   * the previous level. Their buffers would be made again at the new size
+   * while the old ones are held (Attribute::resize copies), and the estimate
+   * below would count the new ones on top of the old: free them first. The
+   * curve key table still holds what it packed from them until the scene is
+   * packed again, which frees it before allocating: that is counted as room
+   * for the new keys. */
+  table_bytes_freed_ = 0;
+  bool freed_chunks = false;
+  for (Chunk &chunk : chunks_) {
+    Chunk at_level;
+    at_level.range_first = chunk.range_first;
+    at_level.range_count = chunk.range_count;
+    select_strands(at_level, lod_level_);
+    Hair *hair = chunk.hair;
+    if (hair == nullptr || hair->num_curves() == 0 ||
+        (hair->num_curves() == at_level.count && hair->num_keys() == at_level.num_cvs))
+    {
+      continue;
+    }
+    const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
+    table_bytes_freed_ += hair->num_keys() * size_t(attr_P ? attr_P->num_motion_steps() : 1) *
+                          sizeof(float4);
+    hair->clear(true);
+    /* The chunk's own BVH (one per instanced Hair) is built again from the
+     * new keys, as the scene's is: free it now too. */
+    hair->bvh.reset();
+    freed_chunks = true;
+  }
+#ifdef __GLIBC__
+  if (freed_chunks) {
+    malloc_trim(0);
+  }
+#endif
+  if (freed_chunks) {
+    /* The governor's reading of the process's memory can be a few
+     * milliseconds old: read it again, after the frees. */
+    governor.snapshot(true);
+  }
+
   const int steps = (motion_keys_reduced_ && can_reduce) ? 2 : skin_attr_steps;
 
   /* Buffers at or above the spill size go to the scratch disk when they do not
    * fit, if the scratch disk can take them all. */
   const string scratch = governor.scratch_dir();
-  const size_t all_bytes = ram_bytes_for_keys(steps, false);
+  const size_t all_bytes = ram_bytes_for_keys(steps, false, lod_level_);
   const bool spill_usable = !scratch.empty() &&
                             spill_scratch_usable(scratch, all_bytes, nullptr);
-  size_t need = ram_bytes_for_keys(steps, spill_usable);
+  size_t need = ram_bytes_for_keys(steps, spill_usable, lod_level_);
   if (need == 0 || governor.fits_in_ram(need)) {
     return true;
   }
@@ -979,8 +1064,9 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
 
   /* Next rung: 2 motion keys, chosen before the keys at every step are made, so
    * the fur never holds more than the budget for a moment. */
+  const int final_steps = (steps > 2 && can_reduce) ? 2 : steps;
   if (steps > 2 && can_reduce) {
-    const size_t need_2 = ram_bytes_for_keys(2, spill_usable);
+    const size_t need_2 = ram_bytes_for_keys(2, spill_usable, lod_level_);
     if (governor.fits_in_ram(need_2)) {
       motion_keys_reduced_ = true;
       LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
@@ -995,12 +1081,42 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
     need = need_2;
   }
 
+  /* Last rung, when allowed: fewer strands (strand LOD), at the fewest motion
+   * keys. Linear curves cannot be chosen before the keys are made (they are
+   * decided from the keys), so this comes before them here. */
+  const int max_level = fur_strand_lod_max_level();
+  for (int level = lod_level_ + 1; level <= max_level; level++) {
+    const size_t need_lod = ram_bytes_for_keys(final_steps, spill_usable, level);
+    if (governor.fits_in_ram(need_lod)) {
+      if (final_steps < steps) {
+        motion_keys_reduced_ = true;
+      }
+      LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders 1 in "
+                  << (size_t(1) << level) << " strands (strand LOD level " << level
+                  << ") at " << final_steps
+                  << " motion key(s), chosen before its keys were made: they need "
+                  << string_human_readable_size(need) << " of RAM"
+                  << " at strand LOD level " << lod_level_ << " and "
+                  << string_human_readable_size(need_lod) << " at level " << level << ". "
+                  << governor.describe();
+      lod_level_ = level;
+      return true;
+    }
+    need = need_lod;
+  }
+
   const string message = string_printf(
-      "Fur %s: its strands need %s of RAM at %d motion key(s), more than the memory budget "
+      "Fur %s: its strands need %s of RAM at %d motion key(s)%s, more than the memory budget "
       "leaves%s. %s",
       name.c_str(),
       string_human_readable_size(need).c_str(),
-      (steps > 2 && can_reduce) ? 2 : steps,
+      final_steps,
+      max_level > lod_level_ ?
+          string_printf(" and strand LOD level %d (1 in %zu strands)",
+                        max_level,
+                        size_t(1) << max_level)
+              .c_str() :
+          "",
       (moved == 0 && !not_moved.empty()) ? (", and nothing could move to disk: " + not_moved).c_str() :
                                            "",
       governor.describe().c_str());
@@ -1294,6 +1410,85 @@ bool fur_linear_curves_used(const Scene *scene)
   return false;
 }
 
+int fur_strand_lod_max_level()
+{
+  static const int levels = []() {
+    const char *v = getenv("BICYCLES_STRAND_LOD_KEEP");
+    if (v == nullptr || *v == '\0') {
+      return 0;
+    }
+    char *end = nullptr;
+    errno = 0;
+    const double keep = strtod(v, &end);
+    if (end == v || *end != '\0' || errno != 0 || !std::isfinite(keep) || !(keep > 0.0) ||
+        keep > 1.0)
+    {
+      LOG_WARNING << "Bicycles: BICYCLES_STRAND_LOD_KEEP=" << v
+                  << " is not a fraction of strands above 0 and at most 1, strand LOD stays off.";
+      return 0;
+    }
+    /* Each level halves the strands: the most levels whose fraction kept is at
+     * least `keep`, at most 8 (every 256th strand). */
+    int level = 0;
+    while (level < 8 && std::ldexp(1.0, -(level + 1)) >= keep * (1.0 - 1e-9)) {
+      level++;
+    }
+    return level;
+  }();
+  return levels;
+}
+
+bool FurProcedural::can_use_strand_lod() const
+{
+  return !chunks_.empty() && lod_level_ < fur_strand_lod_max_level() &&
+         num_strands_rendered_ > 1;
+}
+
+bool FurProcedural::use_strand_lod()
+{
+  if (!can_use_strand_lod()) {
+    return false;
+  }
+  lod_level_++;
+  tag_modified();
+  return true;
+}
+
+bool fur_can_use_strand_lod(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->can_use_strand_lod())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool fur_use_strand_lod(Scene *scene)
+{
+  bool used = false;
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      used |= static_cast<FurProcedural *>(procedural)->use_strand_lod();
+    }
+  }
+  return used;
+}
+
+bool fur_strand_lod_used(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->strand_lod_level() > 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool fur_can_reduce_motion_keys(const Scene *scene)
 {
   for (const Procedural *procedural : scene->procedurals) {
@@ -1354,7 +1549,7 @@ bool FurProcedural::read_back_points(const int step,
     const packed_float3 *keys = attr->data<packed_float3>(step);
     const int *first_key = hair->get_curve_first_key().data();
     for (size_t i = 0; i < chunk.count; i++) {
-      const int s = order_[chunk.first + i];
+      const int s = order_[chunk.first + i * chunk.stride];
       const size_t n = cv_offset_[s + 1] - cv_offset_[s];
       for (size_t k = 0; k < n; k++) {
         r_points[cv_offset_[s] + k] = keys[size_t(first_key[i]) + k];

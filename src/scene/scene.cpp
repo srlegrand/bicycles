@@ -687,7 +687,8 @@ bool Scene::update(Progress &progress)
    * no rung left and stops with the error as before. */
   while (true) {
     DegradationLadder::begin(&progress, [this]() {
-      return fur_can_reduce_motion_keys(this) || fur_can_use_linear_curves(this);
+      return fur_can_reduce_motion_keys(this) || fur_can_use_linear_curves(this) ||
+             fur_can_use_strand_lod(this);
     });
     MEM_GUARDED_CALL(&progress, device_update, device, progress);
     string message;
@@ -704,7 +705,21 @@ bool Scene::update(Progress &progress)
                      "linear curves instead of Catmull-Rom curves, so the scene fits its memory "
                      "budget. Updating the scene again.";
     }
+    else if (fur_use_strand_lod(this)) {
+      LOG_WARNING << "Bicycles: degradation ladder: fur renders every second strand of those it "
+                     "rendered, each twice as wide (strand LOD, allowed by "
+                     "BICYCLES_STRAND_LOD_KEEP), so the scene fits its memory budget. Updating "
+                     "the scene again.";
+      /* The fur's chunks shrink, so Cycles would drop the scene's BVH before
+       * building it again anyway (curve data reallocated, see
+       * GeometryManager::device_update_preprocess). Drop it now, before the
+       * fur makes its keys at the new level, so its memory is free for them
+       * and the fur's estimate of what fits does not count it. */
+      bvh.reset();
+    }
     else {
+      /* No rung applied after all: the message is the render's error. */
+      DegradationLadder::forget(&progress);
       progress.set_error(message);
       break;
     }
@@ -726,6 +741,9 @@ string Scene::degradation() const
   }
   if (fur_linear_curves_used(this)) {
     rungs += rungs.empty() ? "linear_curves" : ",linear_curves";
+  }
+  if (fur_strand_lod_used(this)) {
+    rungs += rungs.empty() ? "strand_lod" : ",strand_lod";
   }
   return rungs.empty() ? "none" : rungs;
 }
