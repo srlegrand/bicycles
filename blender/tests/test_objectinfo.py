@@ -181,9 +181,9 @@ def object_grid(scene):
     return places
 
 
-def instanced_grid(scene):
+def instanced_grid(scene, exclude=True):
     """Two collection instances of a tile reading an Instancer attribute, Object
-    Info Random and the generated coordinates from the instancer."""
+    Info Random and Color and the generated coordinates from the instancer."""
     def inst(n, l):
         oi = n.new("ShaderNodeObjectInfo")
         tc = n.new("ShaderNodeTexCoord")
@@ -193,7 +193,7 @@ def instanced_grid(scene):
         sep = n.new("ShaderNodeSeparateXYZ")
         l.new(tc.outputs["Generated"], sep.inputs[0])
         l.new(sep.outputs[0], c.inputs[2])
-        return add(n, l, c.outputs[0], attribute(n, 'INSTANCER', "itint"))
+        return add(n, l, add(n, l, c.outputs[0], attribute(n, 'INSTANCER', "itint")), oi.outputs["Color"])
     mat = emission_material("inst", inst)
     coll = bpy.data.collections.new("tiles")
     scene.collection.children.link(coll)
@@ -202,15 +202,22 @@ def instanced_grid(scene):
         c.objects.unlink(ob)
     coll.objects.link(ob)
     ob["itint"] = (0.0, 0.5, 0.0)  # the instancer's comes first
-    bpy.context.view_layer.layer_collection.children["tiles"].exclude = True
-    places = {}
-    for name, x, tint in (("inst_a", 0.5, (0.5, 0.0, 0.0)), ("inst_b", 2.5, None)):
+    # An instance's Object Info Color is its instancer's, not the object's.
+    ob.color = (0.0, 0.0, 0.4, 1.0)
+    # Excluded, only the instances render; shown, the tile renders at the
+    # origin as well (Python then gives an instance's objects their own colour,
+    # not their instancer's, as it does with the collection excluded).
+    bpy.context.view_layer.layer_collection.children["tiles"].exclude = exclude
+    places = {} if exclude else {"inst_tile": (0.0, 0.0)}
+    for name, x, tint, colour in (("inst_a", 0.5, (0.5, 0.0, 0.0), (0.3, 0.1, 0.0, 1.0)),
+                                  ("inst_b", 2.5, None, (0.0, 0.2, 0.1, 1.0))):
         e = bpy.data.objects.new(name, None)
         e.instance_type = 'COLLECTION'
         e.instance_collection = coll
         e.location = (x, -1.5, 0.0)
         if tint is not None:
             e["itint"] = tint
+        e.color = colour
         scene.collection.objects.link(e)
         places[name] = (x, -1.5)
     return places
@@ -273,6 +280,26 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
     module, _ = engine.load_module()
     groom = os.path.join(out, case + ".balb")
     res = {}
+
+    if case == "info_cycles_instances_shown":
+        # Two collection instances of a tile whose collection is shown as
+        # well: the tile in its own colour, each instance in its instancer's,
+        # Object Info Random, Instancer attributes and From Instancer
+        # coordinates against stock Cycles in the same Blender.
+        scene = grid_scene(setup)
+        places = instanced_grid(scene, exclude=False)
+        ok, notes, res, ours, _, _ = test_settings.both(scene, out, case, render, samples=16)
+        theirs_path = os.path.join(out, case + "_cycles.exr")
+        theirs = test_passes.read_exr(theirs_path)[0] if os.path.isfile(theirs_path) else None
+        if not ours or not theirs:
+            return False, "; ".join(notes), res
+        rows = per_object(ours["Combined"], theirs["Combined"], places)
+        worst = max(float(np.abs(a - b).max()) for a, b in rows.values())
+        res["tiles"] = {k: np.round(a, 4).tolist() for k, (a, _) in rows.items()}
+        ok = not res["error"] and worst <= 0.01 and len(rows) == 3
+        return ok, "%d tiles, worst difference %.4f from stock Cycles: %s" % (
+            len(rows), worst, ", ".join("%s %s against %s" % (k, np.round(a, 3).tolist(), np.round(b, 3).tolist())
+                                       for k, (a, b) in rows.items())), res
 
     if case == "info_cycles":
         # Object Info Color, Alpha and Random, Object attributes (custom
@@ -395,6 +422,116 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
             own[0] == [("\x01object:tint", (0.2, 0.1, 0.0, 1.0))] and own[1] is None
         return ok, "placed %s, %d fur(s) in the description, own attributes %s, own colour %s" % (
             test_instances.placements(res), len(desc["furs"]), own[0], own[1]), res
+
+    if case.startswith("info_fur_own_attr_per_placement"):
+        # Three collection instances of a furred skin whose fur reads an
+        # Instancer attribute `itint`: the left and right instancers carry
+        # it, the middle one does not, so there the Fur object's own `itint`
+        # (green) differs from its skin's (none). One fur placed three times,
+        # the Fur object's own attribute given to FurProcedural for the middle
+        # placement only ("instance_infos"); before, the middle copy kept a
+        # fur of its own. _memory_cap: under 0.05 GB, a clean error.
+        # _cancel: cancelled while it renders, clean.
+        import test_instances
+        capped = case.endswith("_memory_cap")
+        cancel = case.endswith("_cancel")
+        scene, skin, fur, char, n = test_instances.char_scene(setup, write_groom, skin_sphere, add_fur, groom,
+                                                              strands=400, width=300, height=120)
+        fur.bicycles_fur.radius_scale = 8.0
+        fur.bicycles_fur.material = emission_material("fur_itint", lambda n_, l: attribute(n_, 'INSTANCER', "itint"))
+        skin.visible_camera = False
+        scene.world.color = (0.0, 0.0, 0.0)
+        scene.view_settings.view_transform = 'Raw'
+        scene.render.dither_intensity = 0.0
+        fur["itint"] = (0.2, 1.0, 0.2)
+        tints = [(1.0, 0.3, 0.1), None, (0.1, 0.4, 1.0)]
+        for k, (x, t) in enumerate(zip((-2.8, 0.0, 2.8), tints)):
+            e = test_instances.instancer(scene, char, "i%d" % k, (x, 0.0, 0.0))
+            if t is not None:
+                e["itint"] = t
+        desc, _ = sync.scene_description(test_instances._Frames(scene), bpy.context.evaluated_depsgraph_get(),
+                                         module)
+        own = []
+        for d in desc["furs"]:
+            own.append("object_attributes" in d)
+            own += [m is not None and "object_attributes" in m for m in d.get("instance_infos", [])]
+        desc_ok = len(desc["furs"]) == 1 and sorted(own) == [False, False, True]
+        if cancel:
+            scene.render.resolution_x, scene.render.resolution_y = 900, 360
+            scene.bicycles.samples = 100000
+            scene.bicycles.use_adaptive_sampling = False
+            engine.TEST_CANCEL_AFTER = 1.5
+            engine.TEST_HEADLESS = False
+        res = render(scene, img)
+        if capped:
+            ok = bool(res["error"]) and desc_ok
+            return ok, "error: %s; furs in the description %d, own attributes per placement %s" % (
+                res["error"][:120], len(desc["furs"]), own), res
+        if cancel:
+            ok = bool(res.get("cancelled")) and not res["error"] and res.get("time", 99) < 15 and desc_ok
+            return ok, "cancelled after %.1f s, error %r" % (res.get("time", 0.0), res["error"]), res
+        if res.get("error") or not res.get("image"):
+            return False, res.get("error") or "no image", res
+        px = test_instances.pixels(img)
+        w = px.shape[1]
+        expect = [tints[0], tuple(fur["itint"]), tints[2]]
+        notes, good = [], True
+        for k in range(3):
+            # The middle of each third: the strands reaching past it stay out.
+            c, count = fur_colour(px[:, k * w // 3 + w // 12:(k + 1) * w // 3 - w // 12])
+            ok_k = count > 150 and float(np.abs(unit(c) - unit(expect[k])).max()) < 0.03
+            good = good and ok_k
+            notes.append("%s over %d px (expected the hue of %s)" % (np.round(unit(c), 3).tolist(), count,
+                                                                     list(expect[k])))
+        ok = desc_ok and good and test_instances.placements(res) == [3] and test_instances.fur_counts(res) == [3 * n]
+        return ok, "furs in the description %d, own attributes per placement %s, placed %s; %s" % (
+            len(desc["furs"]), own, test_instances.placements(res), "; ".join(notes)), res
+
+    if case == "info_fur_own_colour_per_placement":
+        # The furred character itself in the scene beside a collection
+        # instance of it: the Fur object's own colour (blue) differs from its
+        # skin's (white) where it is not instanced; on the instance both take
+        # the instancer's (orange), as in Blender's Cycles. One fur placed
+        # twice, the Fur object's own colour on the first placement only;
+        # before, a fur each, and the instance's fur blue.
+        import test_instances
+        scene, skin, fur, char, n = test_instances.char_scene(setup, write_groom, skin_sphere, add_fur, groom,
+                                                              strands=400, width=240, height=120)
+        bpy.context.view_layer.layer_collection.children["char"].exclude = False
+        fur.bicycles_fur.radius_scale = 8.0
+        fur.bicycles_fur.material = emission_material(
+            "fur_colour", lambda n_, l: n_.new("ShaderNodeObjectInfo").outputs["Color"])
+        skin.visible_camera = False
+        scene.world.color = (0.0, 0.0, 0.0)
+        scene.view_settings.view_transform = 'Raw'
+        scene.render.dither_intensity = 0.0
+        for ob in (skin, fur):
+            ob.location.x = -1.6
+        fur.color = (0.2, 0.2, 1.0, 1.0)
+        e = test_instances.instancer(scene, char, "right", (3.2, 0.0, 0.0))
+        e.color = (1.0, 0.3, 0.1, 1.0)
+        desc, _ = sync.scene_description(test_instances._Frames(scene), bpy.context.evaluated_depsgraph_get(),
+                                         module)
+        own = []
+        for d in desc["furs"]:
+            own.append(d.get("object_color"))
+            own += [m.get("object_color") if m else None for m in d.get("instance_infos", [])]
+        res = render(scene, img)
+        if res.get("error") or not res.get("image"):
+            return False, res.get("error") or "no image", res
+        px = test_instances.pixels(img)
+        w = px.shape[1]
+        left, cl = fur_colour(px[:, :w // 2])
+        right, cr = fur_colour(px[:, w // 2:])
+        own_colours = [c for c in own if c is not None]
+        ok = len(desc["furs"]) == 1 and len(own) == 2 and len(own_colours) == 1 and \
+            np.allclose(own_colours[0], fur.color[:3]) and \
+            test_instances.placements(res) == [2] and cl > 150 and cr > 150 and \
+            float(np.abs(unit(left) - unit(fur.color[:3])).max()) < 0.03 and \
+            float(np.abs(unit(right) - unit(e.color[:3])).max()) < 0.03
+        return ok, "furs in the description %d, own colour per placement %s, placed %s; left %s over %d px, " \
+            "right %s over %d px" % (len(desc["furs"]), own, test_instances.placements(res),
+                                     np.round(unit(left), 3).tolist(), cl, np.round(unit(right), 3).tolist(), cr), res
 
     if case == "info_bad_desc":
         # The wrong way: malformed object colours, random numbers, instancer

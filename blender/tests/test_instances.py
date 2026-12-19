@@ -490,7 +490,16 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
                with_fur(instances=[ref_index], instance_masks=["x"]),
                with_fur(instances=[ref_index], instance_masks=[{"visibility": [True] * 5}]),
                with_fur(instances=[ref_index], instance_masks=[{"visibility": "camera"}]),
-               with_fur(instances=[ref_index], instance_masks=[{"holdout": _NoBool()}])]
+               with_fur(instances=[ref_index], instance_masks=[{"holdout": _NoBool()}]),
+               with_fur(instances=None, instance_infos=[None]), with_fur(instances=[ref_index], instance_infos={}),
+               with_fur(instances=[ref_index], instance_infos=[]),
+               with_fur(instances=[ref_index], instance_infos=[None, None]),
+               with_fur(instances=[ref_index], instance_infos=["x"]),
+               with_fur(instances=[ref_index], instance_infos=[{"object_color": "red"}]),
+               with_fur(instances=[ref_index], instance_infos=[{"object_color": (1, 2)}]),
+               with_fur(instances=[ref_index], instance_infos=[{"object_attributes": "tint"}]),
+               with_fur(instances=[ref_index], instance_infos=[{"object_attributes": [("t", None)]}]),
+               with_fur(instances=[ref_index], instance_infos=[{"object_attributes": [(1, (1, 1, 1, 1))]}])]
         bad.append(with_fur(instances=[other[0]]))
         outcomes = []
         for d in bad:
@@ -499,10 +508,17 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
                 outcomes.append("rendered")
             except (ValueError, TypeError, OverflowError):
                 outcomes.append("ValueError")
+        # Odd but valid: an instance taking its skin's colour and attributes
+        # given as None, as an empty dict, or with an empty attribute list.
+        odd = []
+        for infos in ([None], [{}], [{"object_attributes": []}],
+                      [{"object_color": (0.5, 0.5, 0.5), "object_attributes": [("\x01object:t", (1, 0, 0, 1))]}]):
+            r = module.render(with_fur(instances=[ref_index], instance_infos=infos))
+            odd.append("placed %s" % [f["placements"] for f in r["fur"]] if not r["error"] else r["error"][:80])
         ok = not good["error"] and [f["placements"] for f in good["fur"]] == [2] and \
-            outcomes == ["ValueError"] * len(bad)
-        return ok, "good: placed %s; malformed: %s" % ([f["placements"] for f in good["fur"]],
-                                                       ", ".join(outcomes)), dict(good, error="")
+            outcomes == ["ValueError"] * len(bad) and odd == ["placed [2]"] * 4
+        return ok, "good: placed %s; malformed: %s; odd but valid: %s" % (
+            [f["placements"] for f in good["fur"]], ", ".join(outcomes), ", ".join(odd)), dict(good, error="")
 
     return False, "unknown case", res
 

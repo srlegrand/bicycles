@@ -161,9 +161,14 @@ run inst_visibility_shared
 run inst_visibility_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run inst_bad_desc
 run info_cycles
+run info_cycles_instances_shown
 run info_fur
 run info_fur_instances
 run info_fur_own_split
+run info_fur_own_attr_per_placement
+run info_fur_own_attr_per_placement_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run info_fur_own_attr_per_placement_cancel
+run info_fur_own_colour_per_placement
 run info_bad_desc
 run info_cancel
 run info_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
