@@ -666,8 +666,14 @@ def scene_description(engine, depsgraph, module):
              "lightgroup": ob.lightgroup or ""}
         # The Fur object's own Visibility settings, as a Curves object's (and
         # its instancer's), and its AO Distance and shadow caustics (Object >
-        # Shading).
-        d.update(f["masks"])
+        # Shading). When they are its skin's at this placement (the Fur object
+        # and its skin set alike, the instancer's applying to both), the fur
+        # takes its skin's at each placement instead, so instances whose
+        # instancers' Visibility differs can still share one fur.
+        if skin >= 0 and all(desc["meshes"][skin].get(k) == v for k, v in f["masks"].items()):
+            d["follows_skin"] = True
+        else:
+            d.update(f["masks"])
         own = getattr(ob, "bicycles", None)
         if own is not None:
             d.update({"ao_distance": float(own.ao_distance), "is_caustics_caster": bool(own.is_caustics_caster),
@@ -706,14 +712,17 @@ def scene_description(engine, depsgraph, module):
             d["groom_key"] = (path, fur.skin.name, int(fur.strand_step))
         desc["furs"].append(d)
     # Instances of one Fur object whose skins place one shared mesh, with the
-    # same settings (their instancers' visibility can differ), are one fur
-    # placed on each skin: FurProcedural makes its keys and BVH once.
+    # same settings, are one fur placed on each skin: FurProcedural makes its
+    # keys and BVH once. A fur that takes its skin's Visibility at each
+    # placement shares whatever its instancers' Visibility; one with settings
+    # of its own shares only with instances whose settings are the same.
     placed, kept = {}, []
     for d, f in zip(desc["furs"], furs):
+        follows = d.pop("follows_skin", False)
         if d["skin"] >= 0:
             mesh = d["skin"]
             mesh = desc["meshes"][mesh].get("mesh_ref", mesh)
-            own = tuple(sorted((k, repr(v)) for k, v in f["masks"].items()))
+            own = "skin" if follows else tuple(sorted((k, repr(v)) for k, v in f["masks"].items()))
             k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own)
             if k in placed:
                 placed[k].setdefault("instances", []).append(d["skin"])
