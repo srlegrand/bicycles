@@ -2159,9 +2159,44 @@ void render(PyObject *desc,
           fur->set_instance_holdout(holdout);
           fur->set_instance_shadow_catcher(shadow_catcher);
         }
+        /* The Fur object's own Object Info Color and object attributes at each
+         * further placement, in the same order as "instances": a dict with
+         * "object_color" and "object_attributes" as the fur's own keys, either
+         * left out where the fur takes that skin's, or None where it takes
+         * both. Instances whose Fur object's own differ from their skin's at
+         * some placements only share one fur this way. */
+        if (PyObject *infos = item(d, "instance_infos"); infos != nullptr && infos != Py_None) {
+          if (!PyList_Check(infos) || PyList_Size(infos) != PyList_Size(inst)) {
+            throw InputError{"fur " + name +
+                             ": 'instance_infos' must be a list as long as 'instances'"};
+          }
+          array<packed_float3> colors;
+          vector<vector<ParamValue>> attributes;
+          for (Py_ssize_t k = 0; k < PyList_Size(infos); k++) {
+            PyObject *m = PyList_GetItem(infos, k);
+            float3 c = make_float3(-1.0f, -1.0f, -1.0f);
+            vector<ParamValue> a;
+            if (m != Py_None) {
+              if (!PyDict_Check(m)) {
+                throw InputError{"fur " + name + ": 'instance_infos' must hold dicts or None"};
+              }
+              if (item(m, "object_color")) {
+                c = get_float3(m, "object_color", c);
+              }
+              a = get_object_attributes(m, "object_attributes");
+            }
+            colors.push_back_slow(packed_float3(c));
+            attributes.push_back(std::move(a));
+          }
+          fur->set_instance_colors(colors);
+          fur->set_instance_attributes(attributes);
+        }
       }
       else if (PyObject *masks = item(d, "instance_masks"); masks != nullptr && masks != Py_None) {
         throw InputError{"fur " + name + ": 'instance_masks' needs 'instances'"};
+      }
+      else if (PyObject *infos = item(d, "instance_infos"); infos != nullptr && infos != Py_None) {
+        throw InputError{"fur " + name + ": 'instance_infos' needs 'instances'"};
       }
 
       /* Test grooms written by alab_export.py are bound to the skin here, with

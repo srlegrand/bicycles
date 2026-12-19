@@ -435,6 +435,15 @@ def attribute_lookup(inst, ob, kind, name):
     return None
 
 
+def instance_color(inst):
+    """Object Info Color and Alpha of an object instance, as Blender's Cycles
+    gives them: an instance's are its instancer's (the depsgraph gives the
+    objects of an instance their instancer's colour; Python's instance object
+    still shows the object's own), else the object's."""
+    ob = inst.parent if inst.is_instance and inst.parent is not None else inst.object
+    return tuple(float(c) for c in ob.color)
+
+
 def object_info(inst, requested):
     """Object Info Color, Alpha and Random, Texture Coordinate's From
     Instancer and the Object and Instancer attributes of an object instance,
@@ -442,7 +451,7 @@ def object_info(inst, requested):
     random number; the module hashes the object's name for an object that is
     not an instance, as Blender's Cycles does."""
     ob = inst.object
-    d = {"object_color": tuple(float(c) for c in ob.color)}
+    d = {"object_color": instance_color(inst)}
     if inst.is_instance:
         d["random_id"] = int(inst.random_id) & 0xFFFFFFFF
         d["dupli_generated"] = tuple(float(c) for c in inst.orco)
@@ -465,7 +474,7 @@ def fur_object_info(inst, requested):
         v = attribute_lookup(inst, ob, kind, name)
         if v is not None:
             own[shading.ATTRIBUTE_PREFIXES[kind] + name] = v
-    return {"color": tuple(float(c) for c in ob.color[:3]), "attributes": own}
+    return {"color": instance_color(inst)[:3], "attributes": own}
 
 
 def light_colour(light):
@@ -863,32 +872,37 @@ def scene_description(engine, depsgraph, module, view=None):
         desc["furs"].append(d)
     # Instances of one Fur object whose skins place one shared mesh are one fur
     # placed on each skin: FurProcedural makes its keys and BVH once. Where the
-    # fur takes its skin's Visibility, that placement's skin gives it; where
-    # the Fur object has settings of its own (with its instancer's), they go
-    # to FurProcedural for that placement ("instance_masks"), so instances
-    # share one fur whatever their instancers' Visibility.
+    # fur takes its skin's Visibility, Object Info Color or object attributes,
+    # that placement's skin gives them; where the Fur object has its own (with
+    # its instancer's), they go to FurProcedural for that placement
+    # ("instance_masks", "instance_infos"), so instances share one fur
+    # whatever their instancers give.
     placed, kept = {}, []
     for d, f in zip(desc["furs"], furs):
         follows = d.pop("follows_skin", False)
         if d["skin"] >= 0:
             mesh = d["skin"]
             mesh = desc["meshes"][mesh].get("mesh_ref", mesh)
-            own_info = (d.get("object_color"), tuple(d.get("object_attributes", ())))
-            k = (d["name"], d.get("groom_key"), d["filepath"], mesh, own_info)
+            k = (d["name"], d.get("groom_key"), d["filepath"], mesh)
             if k in placed:
                 leader = placed[k]
                 leader.setdefault("instances", []).append(d["skin"])
                 leader.setdefault("instance_masks", []).append(None if follows else dict(f["masks"]))
+                own = {key: d[key] for key in ("object_color", "object_attributes") if key in d}
+                leader.setdefault("instance_infos", []).append(own or None)
                 continue
             placed[k] = d
         kept.append(d)
     # A fur taking its skin's settings at every placement needs no masks per
     # placement (an instance past the end of FurProcedural's arrays takes the
-    # fur's own, here its skin's).
+    # fur's own, here its skin's). The same for colour and object attributes.
     for d in kept:
         if "instance_masks" in d and all(m is None for m in d["instance_masks"]) \
                 and not any(key in d for key in ("visibility", "holdout", "shadow_catcher")):
             del d["instance_masks"]
+        if "instance_infos" in d and all(m is None for m in d["instance_infos"]) \
+                and not any(key in d for key in ("object_color", "object_attributes")):
+            del d["instance_infos"]
     desc["furs"] = kept
     if missing_rests:
         raise NeedRest(missing_rests)
