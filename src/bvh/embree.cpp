@@ -698,6 +698,10 @@ bool BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
        * without this time step's vertices makes Embree read buffers it never
        * got (a crash in rtcCommitGeometry, seen through Blender after the
        * degradation ladder's linear curves rung, 19/12/2026). */
+      LOG_WARNING << "Bicycles: the memory budget refused Embree a curve vertex buffer of "
+                  << string_human_readable_size(sizeof(float) * 4 * num_keys_embree)
+                  << " (motion step " << (t + 1) << " of " << num_motion_steps
+                  << "); this BVH build attempt fails before its geometry is committed.";
       return false;
     }
     {
@@ -760,6 +764,10 @@ bool BVHEmbree::set_point_vertex_buffer(RTCGeometry geom_id,
 
     if (rtc_verts == nullptr) {
       /* Bicycles: refused by the memory governor, as for curves. */
+      LOG_WARNING << "Bicycles: the memory budget refused Embree a point vertex buffer of "
+                  << string_human_readable_size(sizeof(float) * 4 * num_points)
+                  << " (motion step " << (t + 1) << " of " << num_motion_steps
+                  << "); this BVH build attempt fails before its geometry is committed.";
       return false;
     }
     {
