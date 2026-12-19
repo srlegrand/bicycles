@@ -338,6 +338,104 @@ for c in 1 5 10 17 18 19 20; do
     "$BIN" "${LIN[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
 
+# Embree reads linear curves' keys from Cycles' curve key table instead of
+# copying them into vertex buffers of its own (plan item 3;
+# BICYCLES_EMBREE_SHARE_KEYS=0 turns it off). Linear curves, as the scene's
+# hair shape or the degradation ladder's rung, render the same picture shared
+# or copied: with and without motion blur (9 steps), in 10 chunks, as 3
+# instances sharing one fur (a BVH of its own), and in a render made again.
+# Catmull-Rom curves and ribbons are never shared. With a scratch directory the
+# keys, no longer Embree's, can move to disk: 400,000 ribbon strands in chunks
+# of 20,000 render under a 0.7 GB cap after spill, 2 motion keys and linear
+# curves, the same picture as the keys copied render under 0.9 GB; copied,
+# 0.7 GB stops with a clean error (as 0.75 and 0.8 GB did before, 19/12/2026).
+# A ladder whose linear chunks hold fewer keys than the rest copies them (the
+# table would otherwise be in memory during the build for nothing). The wrong
+# way: a tiny cap, an empty groom, no skin, 1 and 2 control points, strand LOD,
+# a subdivision skin and cancels.
+SHL=(--strands 100000 --cvs 16 --hair-shape linear)
+for m in 0 1; do
+  for v in 1 0; do
+    check "share_m${m}_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" "${SHL[@]}" --motion $m --motion-steps 9 --output "$OUT/share_m${m}_$v.png" "${R[@]}"
+  done
+  check_log "share_m${m}_1" "Embree reads the keys of 1 linear curve geometries from the curve key table instead of copying them"
+  check_no_log "share_m${m}_0" "Embree reads the keys"
+  check_log "share_m${m}_1" "^Degradation: none$"
+  if command -v oiiotool >/dev/null; then
+    check "share_m${m}_same_picture" 0 "${RUN[@]}" oiiotool "$OUT/share_m${m}_1.png" "$OUT/share_m${m}_0.png" --fail 0 --diff
+  fi
+done
+for v in 1 0; do
+  check "share_chunks_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+    "$BIN" "${SHL[@]}" --motion 1 --chunk 10000 --output "$OUT/share_chunks_$v.png" "${R[@]}"
+  check "share_instances_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+    "$BIN" --strands 20000 --cvs 16 --hair-shape linear --motion 1 --instances 3 --output "$OUT/share_instances_$v.png" "${R[@]}"
+  check "share_rerender_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+    "$BIN" "${SHL[@]}" --motion 1 --rerender 1 --output "$OUT/share_rerender_$v.png" "${R[@]}"
+done
+check_log share_chunks_1 "Embree reads the keys of 10 linear curve geometries"
+check_log share_instances_1 "Embree reads the keys of 1 linear curve geometries"
+check_log share_instances_1 "^Fur placements: 3, fur Hair nodes: 1$"
+check_count share_rerender_1 "Embree reads the keys of 1 linear curve geometries" 2 2
+check_no_log share_instances_0 "Embree reads the keys"
+if command -v oiiotool >/dev/null; then
+  for name in chunks instances rerender; do
+    check "share_${name}_same_picture" 0 "${RUN[@]}" oiiotool "$OUT/share_${name}_1.png" "$OUT/share_${name}_0.png" --fail 0 --diff
+  done
+  check share_rerender_same_twice 0 "${RUN[@]}" oiiotool "$OUT/share_rerender_1.png" "$OUT/share_rerender_1_rerender.png" --fail 0 --diff
+  check share_rerender_same_copied 0 "${RUN[@]}" oiiotool "$OUT/share_rerender_1_rerender.png" "$OUT/share_rerender_0_rerender.png" --fail 0 --diff
+fi
+check share_thick 0 "$BIN" --strands 20000 --cvs 16 --motion 1 --output "$OUT/x.png" "${R[@]}"
+check_no_log share_thick "Embree reads the keys"
+check share_ribbon 0 "$BIN" --strands 20000 --cvs 16 --hair-shape ribbon --motion 1 --output "$OUT/x.png" "${R[@]}"
+check_no_log share_ribbon "Embree reads the keys"
+SCRATCHED=(env BICYCLES_SCRATCH="$OUT" BICYCLES_MEMORY_HEADROOM_GB=0.05)
+check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.7 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill.png" "${R[@]}"
+check_log share_ladder_spill "Embree reads the keys of 20 linear curve geometries"
+check_log share_ladder_spill "^Degradation: spill,motion_keys,linear_curves$"
+check_peak share_ladder_spill 0.7
+check share_ladder_spill_copied 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.7 BICYCLES_EMBREE_SHARE_KEYS=0 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
+check_log share_ladder_spill_copied "^Error: Embree BVH build failed"
+check_peak share_ladder_spill_copied 0.7
+check share_ladder_spill_copied_roomier 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_EMBREE_SHARE_KEYS=0 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill_copied_roomier.png" "${R[@]}"
+check_log share_ladder_spill_copied_roomier "^Degradation: spill,motion_keys,linear_curves$"
+if command -v oiiotool >/dev/null; then
+  check share_ladder_spill_same_picture 0 "${RUN[@]}" oiiotool "$OUT/share_ladder_spill.png" \
+    "$OUT/share_ladder_spill_copied_roomier.png" --fail 0 --diff
+fi
+check share_ladder_spill_tiny 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.5 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
+check_log share_ladder_spill_tiny "^Error: "
+check_peak share_ladder_spill_tiny 0.5
+check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
+  "$BIN" "${LIN20[@]}" --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
+check_log share_ladder_few_linear "^Linear curves: 7 of 20 chunks, 140000 strands$"
+check_no_log share_ladder_few_linear "Embree reads the keys"
+check share_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+  "$BIN" "${SHL[@]}" --motion 1 --output "$OUT/x.png" "${R[@]}"
+check share_empty_groom 0 "$BIN" --strands 0 --hair-shape linear --output "$OUT/x.png" "${R[@]}"
+check_log share_empty_groom "^Fur: 0 strands rendered"
+check share_no_skin 0 "$BIN" --strands 5000 --hair-shape linear --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+check_log share_no_skin "^Fur: 0 strands rendered"
+check share_one_cv 2 "$BIN" --strands 100 --cvs 1 --hair-shape linear --output "$OUT/x.png" "${R[@]}"
+check share_two_cv 0 "$BIN" --strands 5000 --cvs 2 --hair-shape linear --motion 1 --output "$OUT/x.png" "${R[@]}"
+check_log share_two_cv "Embree reads the keys of 1 linear curve geometries"
+check share_lod 0 "$BIN" --strands 20000 --cvs 8 --hair-shape linear --strand-lod 2 --motion 1 --output "$OUT/x.png" "${R[@]}"
+check_log share_lod "^Fur: 5000 strands rendered"
+check_log share_lod "Embree reads the keys of 1 linear curve geometries"
+check share_subdiv 0 "$BIN" --strands 20000 --cvs 8 --hair-shape linear --subdiv 1 --motion 1 --output "$OUT/x.png" "${R[@]}"
+check_log share_subdiv "Embree reads the keys of 1 linear curve geometries"
+for c in 0.3 0.6 1 2; do
+  check "share_cancelled_$c" 3 "$BIN" "${SHL[@]}" --motion 1 --samples 100000 --width 160 --height 120 \
+    --cancel-after "$c" --output "$OUT/x.png"
+done
+check share_rerender_cancelled 3 "$BIN" "${SHL[@]}" --motion 1 --rerender 1 --rerender-cancel-after 0.5 \
+  --rerender-samples 100000 --output "$OUT/x.png" "${R[@]}"
+
 # Degradation ladder, last rung: strand LOD, off unless BICYCLES_STRAND_LOD_KEEP
 # allows it (the smallest fraction of a fur's strands it may keep). Each step
 # keeps every second strand of those rendered, twice as wide. Off by default:
@@ -399,9 +497,27 @@ check_peak ladder_lod_early_off 0.35
 # key. The attempt must fail before the geometry is committed. Before
 # 19/12/2026 the geometry was committed without that motion key's vertices
 # (Embree warned "stride of vertex buffers have to be identical for each time
-# step", 5 of 5 runs; Blender could crash there).
+# step", 5 of 5 runs; Blender could crash there). Since Embree shares linear
+# curves' keys (plan item 3) they have no vertex buffer of Embree's to refuse,
+# so these cases copy them (BICYCLES_EMBREE_SHARE_KEYS=0); shared, the same
+# renders end the same way, the refusal landing on the Catmull-Rom curves'
+# buffer before the rung.
 VB=(--strands 30000 --cvs 96 --motion-steps 33)
-VBCAP=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05)
+VBCAP=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0)
+VBSHARED=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05)
+check vertex_buffer_shared 2 env "${VBSHARED[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log vertex_buffer_shared "the memory budget refused Embree a curve vertex buffer of .* \(motion step 1 of 2\)"
+check_log vertex_buffer_shared "Embree reads the keys of 1 linear curve geometries"
+check_no_log vertex_buffer_shared "stride of vertex buffers"
+check_log vertex_buffer_shared "^Error: Embree BVH build failed"
+check_log vertex_buffer_shared "^Degradation: motion_keys,linear_curves$"
+check_peak vertex_buffer_shared 0.45
+check vertex_buffer_shared_lod 0 env "${VBSHARED[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
+  --output "$OUT/vertex_buffer_shared_lod.png" "${R[@]}"
+check_log vertex_buffer_shared_lod "Embree reads the keys of 1 linear curve geometries"
+check_log vertex_buffer_shared_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
+check_log vertex_buffer_shared_lod "^Fur: 7500 strands rendered"
+check_peak vertex_buffer_shared_lod 0.45
 check vertex_buffer_refused 2 env "${VBCAP[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log vertex_buffer_refused "the memory budget refused Embree a curve vertex buffer of .* \(motion step 2 of 2\); this BVH build attempt fails before its geometry is committed"
 check_no_log vertex_buffer_refused "stride of vertex buffers"
@@ -417,6 +533,10 @@ check_log vertex_buffer_refused_lod "^Degradation: motion_keys,linear_curves,str
 check_log vertex_buffer_refused_lod "^Fur: 7500 strands rendered"
 check_log vertex_buffer_refused_lod "^Strand LOD: level 2, 22500 strands left out$"
 check_peak vertex_buffer_refused_lod 0.45
+if command -v oiiotool >/dev/null; then
+  check vertex_buffer_shared_same_picture 0 "${RUN[@]}" oiiotool "$OUT/vertex_buffer_shared_lod.png" \
+    "$OUT/vertex_buffer_refused_lod.png" --fail 0 --diff
+fi
 # Cancelled before, at and after the refusal.
 for t in 0.5 1 1.5; do
   check "vertex_buffer_refused_cancelled_$t" 3 env "${VBCAP[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
