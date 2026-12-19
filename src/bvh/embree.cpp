@@ -643,7 +643,7 @@ void pack_motion_verts(const size_t num_curves,
   }
 }
 
-void BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, const bool update)
+bool BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, const bool update)
 {
   const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
   const Attribute *attr_R = hair->attributes.find(ATTR_STD_RADIUS);
@@ -692,8 +692,15 @@ void BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
       );
     }
 
-    assert(rtc_verts);
-    if (rtc_verts) {
+    if (rtc_verts == nullptr) {
+      /* Bicycles: the memory governor refused the buffer. The error stays set
+       * on the device and fails this build attempt; committing the geometry
+       * without this time step's vertices makes Embree read buffers it never
+       * got (a crash in rtcCommitGeometry, seen through Blender after the
+       * degradation ladder's linear curves rung, 19/12/2026). */
+      return false;
+    }
+    {
       const size_t num_curves = hair->num_curves();
       pack_motion_verts<packed_float3>(
           num_curves,
@@ -708,9 +715,10 @@ void BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
       rtcUpdateGeometryBuffer(geom_id, RTC_BUFFER_TYPE_VERTEX, t);
     }
   }
+  return true;
 }
 
-void BVHEmbree::set_point_vertex_buffer(RTCGeometry geom_id,
+bool BVHEmbree::set_point_vertex_buffer(RTCGeometry geom_id,
                                         const PointCloud *pointcloud,
                                         const bool update)
 {
@@ -750,8 +758,11 @@ void BVHEmbree::set_point_vertex_buffer(RTCGeometry geom_id,
       );
     }
 
-    assert(rtc_verts);
-    if (rtc_verts) {
+    if (rtc_verts == nullptr) {
+      /* Bicycles: refused by the memory governor, as for curves. */
+      return false;
+    }
+    {
       const packed_float3 *verts = attr_P->data_at_time_step<packed_float3>(t, num_motion_steps);
       const float *radius = attr_R->data_at_time_step<float>(t, num_motion_steps);
       for (size_t j = 0; j < num_points; ++j) {
@@ -763,6 +774,7 @@ void BVHEmbree::set_point_vertex_buffer(RTCGeometry geom_id,
       rtcUpdateGeometryBuffer(geom_id, RTC_BUFFER_TYPE_VERTEX, t);
     }
   }
+  return true;
 }
 
 void BVHEmbree::add_points(const Object *ob, const PointCloud *pointcloud, const int i)
@@ -784,7 +796,11 @@ void BVHEmbree::add_points(const Object *ob, const PointCloud *pointcloud, const
   rtcSetGeometryBuildQuality(geom_id, build_quality);
   rtcSetGeometryTimeStepCount(geom_id, num_motion_steps);
 
-  set_point_vertex_buffer(geom_id, pointcloud, false);
+  if (!set_point_vertex_buffer(geom_id, pointcloud, false)) {
+    /* Bicycles: a refused vertex buffer; the error stays set on the device. */
+    rtcReleaseGeometry(geom_id);
+    return;
+  }
 
   rtcSetGeometryUserData(geom_id, (void *)prim_offset);
   rtcSetGeometryMask(geom_id, ob->visibility_for_tracing());
@@ -867,7 +883,12 @@ void BVHEmbree::add_curves(const Object *ob, const Hair *hair, const int i)
   rtcSetGeometryBuildQuality(geom_id, build_quality);
   rtcSetGeometryTimeStepCount(geom_id, num_motion_steps);
 
-  set_curve_vertex_buffer(geom_id, hair, false);
+  if (!set_curve_vertex_buffer(geom_id, hair, false)) {
+    /* Bicycles: a refused vertex buffer; the error stays set on the device
+     * and fails this build attempt, as a refused index buffer above. */
+    rtcReleaseGeometry(geom_id);
+    return;
+  }
 
   rtcSetGeometryUserData(geom_id, (void *)prim_offset);
   rtcSetGeometryMask(geom_id, ob->visibility_for_tracing());

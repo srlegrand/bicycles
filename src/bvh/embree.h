@@ -53,8 +53,10 @@ class BVHEmbree : public BVH {
   RTCError build_scene(Progress &progress);
 
   void set_tri_vertex_buffer(RTCGeometry geom_id, const Mesh *mesh, const bool update);
-  void set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, const bool update);
-  void set_point_vertex_buffer(RTCGeometry geom_id,
+  /* Bicycles: false when a new vertex buffer was refused (the memory governor
+   * said no), so the caller can drop the geometry without committing it. */
+  bool set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, const bool update);
+  bool set_point_vertex_buffer(RTCGeometry geom_id,
                                const PointCloud *pointcloud,
                                const bool update);
 
