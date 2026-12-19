@@ -1,0 +1,543 @@
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Rendered viewport sessions in the Blender addon tests (test_addon.py runs
+them), the right way and the wrong way. blender -b has no viewport to draw in,
+so these drive what view_update and view_draw drive: the scene synced for a
+view, the module's interactive session (viewport_start, viewport_view,
+viewport_poll, viewport_stop) and the addon's ViewportState. The UI itself is
+tried by viewport_ui.sh under Xvfb."""
+
+import gc
+import os
+import threading
+import time
+
+import bpy
+import numpy as np
+
+from bicycles import engine, shading, sync, viewport
+
+
+def scene_view(scene, width, height):
+    """A view equal to the scene camera's, as view_camera gives it for a
+    viewport looking through the camera with the camera's frame filling it."""
+    cam = scene.camera
+    return {"width": width, "height": height,
+            "camera": {"matrices": sync.matrix16(cam.matrix_world), "type": cam.data.type,
+                       "viewplane": sync.camera_viewplane(cam.data, width, height),
+                       "clip_start": float(cam.data.clip_start), "clip_end": float(cam.data.clip_end)}}
+
+
+def moved(view, dx):
+    v = {"width": view["width"], "height": view["height"], "camera": dict(view["camera"])}
+    m = v["camera"]["matrices"].reshape(4, 4).copy()
+    m[0, 3] += dx
+    v["camera"]["matrices"] = m.reshape(16)
+    return v
+
+
+def describe(scene, view):
+    module, error = engine.load_module()
+    assert module is not None, error
+    files = shading.begin_images()
+    try:
+        desc, warnings = sync.scene_description(None, bpy.context.evaluated_depsgraph_get(), module, view)
+    finally:
+        shading.end_images(keep=True)
+    return module, desc, warnings, files
+
+
+def wait(module, session, seq=0, timeout=120.0, log=False):
+    """Polls until the session is done: (last poll, pixels as h x w x 4). With
+    `log`, the last poll holds every line logged meanwhile in "all_log"."""
+    t0 = time.monotonic()
+    frame, last, lines = None, None, []
+    while time.monotonic() - t0 < timeout:
+        r = module.viewport_poll(session, seq)
+        if r is not None:
+            last = r
+            lines.extend(r.get("log", []))
+            if log:
+                r["all_log"] = lines
+            if "pixels" in r:
+                seq = r["seq"]
+                x, y, w, h = r["rect"]
+                frame = np.frombuffer(r["pixels"], dtype=np.float32).reshape(h, w, 4)
+            if r["done"]:
+                # The last update can land just after "done".
+                r2 = module.viewport_poll(session, seq)
+                if r2 is not None and "pixels" in r2:
+                    x, y, w, h = r2["rect"]
+                    frame = np.frombuffer(r2["pixels"], dtype=np.float32).reshape(h, w, 4)
+                    seq = r2["seq"]
+                return last, frame, seq
+        time.sleep(0.05)
+    return last, frame, seq
+
+
+def start(module, desc):
+    """viewport_start in a thread of its own, as the addon calls it, while this
+    thread keeps polling a Python counter (the GIL must be free meanwhile)."""
+    box = {}
+
+    def go():
+        try:
+            box["session"] = module.viewport_start(desc)
+        except Exception as e:  # noqa: BLE001 - the test reports it
+            box["error"] = e
+    t = threading.Thread(target=go)
+    ticks = 0
+    t.start()
+    while t.is_alive():
+        ticks += 1
+        time.sleep(0.001)
+    t.join()
+    return box.get("session"), box.get("error"), ticks
+
+
+def final_pixels(scene, out, name):
+    path = os.path.join(out, name + ".png")
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(path)
+    px = np.empty(len(img.pixels), dtype=np.float32)
+    img.pixels.foreach_get(px)
+    w, h = img.size
+    bpy.data.images.remove(img)
+    return px.reshape(h, w, 4), dict(engine.LAST)
+
+
+def to_display(px):
+    """Linear to 8-bit sRGB-ish values, to compare with a saved PNG."""
+    c = np.clip(px[:, :, :3], 0.0, 1.0)
+    srgb = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1.0 / 2.4) - 0.055)
+    return srgb
+
+
+def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_warning):
+    ok, note, res = _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_warning)
+    import json
+    print("DETAIL " + json.dumps(res, default=str))
+    return ok, note, res
+
+
+def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_warning):
+    groom = os.path.join(out, case + ".balb")
+    res = {}
+
+    def fur_scene(samples=16, width=160, height=120, strands=400):
+        scene = setup(samples=samples, width=width, height=height)
+        # Compared with the saved PNG's values: no view transform.
+        scene.view_settings.view_transform = 'Standard'
+        scene.bicycles.preview_samples = samples
+        scene.bicycles.use_preview_adaptive_sampling = scene.bicycles.use_adaptive_sampling
+        scene.bicycles.preview_adaptive_threshold = scene.bicycles.adaptive_threshold
+        skin, world, tris = skin_sphere(scene)
+        n = write_groom(groom, world, tris, strands)
+        add_fur(scene, groom, skin)
+        return scene, skin, n
+
+    if case == "viewport_same_as_final":
+        # Through the scene camera, the viewport session gives the final
+        # render's picture: same samples, same seed, same fur.
+        scene, skin, n = fur_scene()
+        final, last = final_pixels(scene, out, "viewport_final")
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        session, error, ticks = start(module, desc)
+        r, frame, _ = wait(module, session)
+        module.viewport_stop(session)
+        files.cleanup()
+        res = {"error": str(error or ""), "status": r and r.get("status"), "ticks": ticks,
+               "final_mean": float(final[:, :, :3].mean())}
+        if frame is not None:
+            mine = to_display(frame)
+            diff = np.abs(mine - final[:, :, :3])
+            res.update({"viewport_mean": float(mine.mean()), "mean_abs_diff": float(diff.mean()),
+                        "fur_pixels": int((np.abs(final[:, :, :3] - final[0, 0, :3]).sum(2) > 0.05).sum())})
+        # The same scene, so the same picture but for the 8-bit rounding of
+        # the saved PNG; the GIL was free while the scene was built.
+        ok = error is None and frame is not None and frame.shape == (120, 160, 4) and \
+            res["mean_abs_diff"] < 0.004 and res["fur_pixels"] > 500 and ticks > 0 and \
+            not last.get("error")
+        return ok, "", res
+
+    if case == "viewport_move":
+        # Moving the view keeps the session: the picture moves, and moving
+        # back gives the first picture again.
+        scene, skin, n = fur_scene()
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        session, error, _ = start(module, desc)
+        r1, f1, seq = wait(module, session)
+        moves = []
+        for v, size in ((moved(view, 0.8), (160, 120)), (scene_view(scene, 200, 100), (200, 100)), (view, None)):
+            t0 = time.monotonic()
+            while not module.viewport_view(session, v["camera"], v["width"], v["height"]):
+                time.sleep(0.01)
+                assert time.monotonic() - t0 < 30, "viewport_view stayed busy"
+            r, f, seq = wait(module, session, seq)
+            moves.append((r, f))
+        module.viewport_stop(session)
+        files.cleanup()
+        (r2, f2), (r3, f3), (r4, f4) = moves
+        res = {"first": r1 and r1["status"], "moved_diff": float(np.abs(f2 - f1).mean()) if f2 is not None else None,
+               "resized": list(f3.shape) if f3 is not None else None,
+               "back_diff": float(np.abs(f4 - f1).mean()) if f4 is not None else None}
+        ok = error is None and f1 is not None and res["moved_diff"] is not None and res["moved_diff"] > 0.003 and \
+            res["resized"] == [100, 200, 4] and res["back_diff"] is not None and res["back_diff"] < 1e-4
+        return ok, "", res
+
+    if case == "viewport_state":
+        # The addon's ViewportState as view_update and view_draw drive it:
+        # built in its own thread, shown, moved, rebuilt, stopped; its image
+        # files deleted with the session.
+        scene, skin, n = fur_scene()
+        img_ = bpy.data.images.new("generated", 8, 8)
+        mat = bpy.data.materials.new("textured")
+        mat.use_nodes = True
+        tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        tex.image = img_
+        mat.node_tree.links.new(tex.outputs["Color"], mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"])
+        skin.data.materials.append(mat)
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        folder = files.dir
+        state = viewport.ViewportState(module)
+        state.start(desc, view, files)
+        t0 = time.monotonic()
+        while not (state.frame is not None and state.done) and time.monotonic() - t0 < 120:
+            state.show(view)
+            time.sleep(0.05)
+        first = state.frame
+        state.show(moved(view, 0.5))
+        moved_ok = state.view == viewport.view_key(moved(view, 0.5)) or state.view == viewport.view_key(view)
+        # A scene change: built again, the first session's files deleted.
+        module2, desc2, _, files2 = describe(scene, view)
+        state.start(desc2, view, files2)
+        for t in state.threads:
+            t.join()
+        first_files_gone = folder is None or not os.path.exists(folder)
+        t0 = time.monotonic()
+        while not (state.done and state.frame_new) and time.monotonic() - t0 < 120:
+            state.show(view)
+            time.sleep(0.05)
+        folder2 = files2.dir
+        state.stop()
+        res = {"first": first is not None, "status": state.status, "error": state.error,
+               "first_files_gone": first_files_gone, "files_gone": folder2 is None or not os.path.exists(folder2),
+               "states": len(viewport._STATES), "moved_ok": moved_ok}
+        ok = first is not None and not state.error and first_files_gone and res["files_gone"] and \
+            res["states"] == 0 and state.session is None and moved_ok
+        return ok, "", res
+
+    if case == "viewport_stop_early":
+        # Stopped at once and after 5 ms to 1 s, while building its BVHs or
+        # sampling, 20 times; stopped twice; dropped without a stop. No crash,
+        # no hang.
+        scene, skin, n = fur_scene(strands=482)
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=256, ring_count=128, radius=1.0)
+        dense = bpy.context.active_object
+        dense.data.calc_loop_triangles()
+        world = np.empty(len(dense.data.vertices) * 3, dtype=np.float32)
+        dense.data.vertices.foreach_get("co", world)
+        tris = np.empty(len(dense.data.loop_triangles) * 3, dtype=np.int32)
+        dense.data.loop_triangles.foreach_get("vertices", tris)
+        write_groom(groom, world, tris, len(dense.data.vertices), cvs=32)
+        scene.objects["fur"].bicycles_fur.skin = dense
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        t0 = time.monotonic()
+        statuses = []
+        for i in range(20):
+            s = module.viewport_start(desc)
+            time.sleep((0.0, 0.005, 0.02, 0.05, 0.1, 0.3, 1.0)[i % 7])
+            r = module.viewport_poll(s, 0)
+            statuses.append(r and r.get("status"))
+            module.viewport_stop(s)
+            module.viewport_stop(s)
+        for i in range(5):
+            s = module.viewport_start(desc)
+            del s
+            gc.collect()
+        after = module.viewport_start(desc)
+        stopped_poll = None
+        module.viewport_stop(after)
+        stopped_poll = module.viewport_poll(after, 0)
+        try:
+            module.viewport_view(after, view["camera"], 10, 10)
+            view_error = ""
+        except RuntimeError as e:
+            view_error = str(e)
+        files.cleanup()
+        res = {"seconds": round(time.monotonic() - t0, 1), "stopped_poll": stopped_poll, "view_error": view_error,
+               "statuses": statuses}
+        ok = stopped_poll is not None and "stopped" in stopped_poll.get("error", "") and "stopped" in view_error
+        return ok, "", res
+
+    if case == "viewport_bad_input":
+        # Wrong calls give Python errors, never a crash.
+        scene, skin, n = fur_scene(strands=50)
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        errors = {}
+
+        def expect(name, exc, fn):
+            try:
+                fn()
+                errors[name] = "no error"
+            except exc as e:
+                errors[name] = "ok: %s" % e
+            except Exception as e:  # noqa: BLE001 - reported
+                errors[name] = "wrong error %s: %s" % (type(e).__name__, e)
+        bad = dict(desc)
+        bad["tile_size"] = 64
+        expect("tiles", ValueError, lambda: module.viewport_start(bad))
+        expect("not a dict", TypeError, lambda: module.viewport_start([]))
+        bad = dict(desc)
+        bad["camera"] = dict(desc["camera"], viewplane=np.array([1, 0, 1, 0], dtype=np.float32))
+        expect("viewplane", ValueError, lambda: module.viewport_start(bad))
+        s = module.viewport_start(desc)
+        expect("size 0", ValueError, lambda: module.viewport_view(s, view["camera"], 0, 10))
+        expect("huge", ValueError, lambda: module.viewport_view(s, view["camera"], 10, 1 << 20))
+        badcam = dict(view["camera"], matrices=np.zeros(3, dtype=np.float32))
+        expect("matrices", ValueError, lambda: module.viewport_view(s, badcam, 10, 10))
+        expect("poll capsule", TypeError, lambda: module.viewport_poll(object(), 0))
+        expect("stop capsule", TypeError, lambda: module.viewport_stop("x"))
+        expect("view capsule", TypeError, lambda: module.viewport_view(1, view["camera"], 10, 10))
+        # Still renders after the bad calls.
+        r, frame, _ = wait(module, s)
+        module.viewport_stop(s)
+        files.cleanup()
+        res = {"errors": errors, "rendered": frame is not None}
+        ok = all(v.startswith("ok") for v in errors.values()) and frame is not None
+        return ok, "", res
+
+    if case == "viewport_bald":
+        # As a final render: an empty groom and a missing skin render without
+        # fur, with a warning; a missing groom file is a clean sync error.
+        scene, skin, n = fur_scene(strands=0)
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        s = module.viewport_start(desc)
+        r1, f1, _ = wait(module, s, log=True)
+        log1 = r1.pop("all_log", [])
+        module.viewport_stop(s)
+        files.cleanup()
+        fur = scene.objects["fur"]
+        fur.bicycles_fur.skin = None
+        module, desc, warnings2, files = describe(scene, view)
+        s = module.viewport_start(desc)
+        r2, f2, _ = wait(module, s, log=True)
+        log2 = r2.pop("all_log", [])
+        module.viewport_stop(s)
+        files.cleanup()
+        fur.bicycles_fur.skin = skin
+        fur.bicycles_fur.filepath = os.path.join(out, "no_such_groom.balb")
+        try:
+            describe(scene, view)
+            missing = ""
+        except sync.SyncError as e:
+            missing = str(e)
+        res = {"empty": r1 and (r1.get("error") or r1.get("status")), "no_skin": r2 and r2.get("status"),
+               "empty_log": log1, "no_skin_log": log2, "missing": missing}
+        ok = f1 is not None and not r1.get("error") and f2 is not None and not r2.get("error") and \
+            "does not exist" in missing and any("without fur" in x for x in log1) and \
+            any("without fur" in x for x in log2)
+        return ok, "", res
+
+    if case == "viewport_tiny_cap":
+        # A memory cap far too small: a clean error in the session's status,
+        # never a crash or an OOM kill.
+        scene, skin, n = fur_scene()
+        # Dense enough that the fur's BVH cannot fit 8 MB.
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=256, ring_count=128, radius=1.0)
+        dense = bpy.context.active_object
+        dense.data.calc_loop_triangles()
+        world = np.empty(len(dense.data.vertices) * 3, dtype=np.float32)
+        dense.data.vertices.foreach_get("co", world)
+        tris = np.empty(len(dense.data.loop_triangles) * 3, dtype=np.int32)
+        dense.data.loop_triangles.foreach_get("vertices", tris)
+        write_groom(groom, world, tris, len(dense.data.vertices), cvs=32)
+        scene.objects["fur"].bicycles_fur.skin = dense
+        view = scene_view(scene, 160, 120)
+        # 4 MB above the anonymous memory Blender holds now (what the
+        # budget counts), read when the module loads.
+        with open("/proc/self/status") as f:
+            rss = next(int(line.split()[1]) * 1024 for line in f if line.startswith("RssAnon:"))
+        os.environ["BICYCLES_MEMORY_CAP_GB"] = "%.4f" % ((rss + (4 << 20)) / float(1 << 30))
+        os.environ["BICYCLES_MEMORY_HEADROOM_GB"] = "0.001"
+        os.environ["BICYCLES_SCRATCH"] = ""
+        try:
+            module, desc, warnings, files = describe(scene, view)
+            s, error, _ = start(module, desc)
+            r = None
+            if s is not None:
+                r, frame, _ = wait(module, s)
+                module.viewport_stop(s)
+            files.cleanup()
+        except sync.SyncError as e:
+            error, r = e, None
+        res = {"start_error": str(error or ""), "session_error": r and r.get("error"),
+               "status": r and r.get("status"), "memory": engine.load_module()[0].memory(),
+               "cap": os.environ["BICYCLES_MEMORY_CAP_GB"]}
+        ok = bool(res["start_error"] or res["session_error"])
+        return ok, "", res
+
+    if case == "viewport_rest":
+        # A groom bound at frame 1 on a skin that deforms: the viewport at
+        # frame 3 needs the skin's rest pose, reads it between redraws
+        # (read_rests: frame 1 and back) and renders the fur where the final
+        # render puts it.
+        scene, skin, n = fur_scene()
+        skin.shape_key_add(name="basis")
+        key = skin.shape_key_add(name="puff")
+        for v in key.data:
+            v.co = v.co * 1.25
+        key.value = 0.0
+        key.keyframe_insert("value", frame=1)
+        key.value = 1.0
+        key.keyframe_insert("value", frame=3)
+        scene.frame_set(3)
+        final, last = final_pixels(scene, out, "viewport_rest_final")
+        view = scene_view(scene, 160, 120)
+        sync.VIEWPORT_RESTS.clear()
+        try:
+            describe(scene, view)
+            need = None
+        except sync.NeedRest as e:
+            need = e.keys
+        state = viewport.ViewportState(engine.load_module()[0])
+        state.reading_rests = True
+        viewport._read_rests(state, scene.name, need or [])
+        frame_after = scene.frame_current
+        module, desc, warnings, files = describe(scene, view)
+        s = module.viewport_start(desc)
+        r, frame, _ = wait(module, s)
+        module.viewport_stop(s)
+        files.cleanup()
+        state.stop()
+        diff = float(np.abs(to_display(frame) - final[:, :, :3]).mean()) if frame is not None else None
+        # The skin edited at frame 3 (a vertex moved): its rest pose is read
+        # again. A frame change is animation: the rest pose stays.
+        dropped, synced = [], [3]
+
+        def handler(sc, dg):
+            # As view_update: against the frame of the last sync, each update
+            # synced again at its frame.
+            dropped.extend(viewport.forget_edited_rests(dg, synced[0]))
+            synced[0] = dg.scene.frame_current
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+        scene.frame_set(2)
+        scene.frame_set(3)
+        kept_on_frame_change = ("skin", 1) in sync.VIEWPORT_RESTS
+        skin.data.vertices[0].co.x += 0.1
+        skin.data.update()
+        bpy.context.view_layer.update()
+        bpy.app.handlers.depsgraph_update_post.remove(handler)
+        res = {"need": need, "frame_after": frame_after, "rests": len(sync.VIEWPORT_RESTS), "mean_abs_diff": diff,
+               "final_error": last.get("error"), "kept_on_frame_change": kept_on_frame_change,
+               "dropped_on_edit": dropped}
+        ok = need == [("skin", 1)] and frame_after == 3 and not state.reading_rests and diff is not None and \
+            diff < 0.004 and not last.get("error") and kept_on_frame_change and dropped == [("skin", 1)] and \
+            ("skin", 1) not in sync.VIEWPORT_RESTS
+        return ok, "", res
+
+    if case == "viewport_rest_topology":
+        # The skin at the bind frame is another mesh (fewer vertices): a clean
+        # error saying so, not a read loop.
+        scene, skin, n = fur_scene()
+        mod = skin.modifiers.new("decimate", 'DECIMATE')
+        mod.ratio = 0.5
+        mod.keyframe_insert("ratio", frame=1)
+        mod.ratio = 1.0
+        mod.keyframe_insert("ratio", frame=3)
+        scene.frame_set(3)
+        view = scene_view(scene, 160, 120)
+        sync.VIEWPORT_RESTS.clear()
+        state = viewport.ViewportState(engine.load_module()[0])
+        rounds, final_error = 0, ""
+        for rounds in range(1, 4):
+            try:
+                describe(scene, view)
+                break
+            except sync.NeedRest as e:
+                again = [k for k in e.keys if k in state.rests_read]
+                if again:
+                    final_error = "skin changes its mesh"
+                    break
+                viewport._read_rests(state, scene.name, e.keys)
+        state.stop()
+        res = {"rounds": rounds, "error": final_error}
+        ok = final_error != "" and rounds == 2
+        return ok, "", res
+
+    if case == "viewport_updates":
+        # What syncs the scene again: edits and settings, not selection or
+        # camera moves.
+        scene, skin, n = fur_scene()
+        seen = []
+
+        def handler(sc, dg):
+            seen.append(viewport.needs_sync(dg))
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+        dg = bpy.context.evaluated_depsgraph_get()
+        results = {}
+
+        def step(name, fn):
+            seen.clear()
+            fn()
+            bpy.context.view_layer.update()
+            results[name] = any(seen)
+        sig0 = viewport.settings_signature(dg)
+        step("camera move", lambda: setattr(scene.camera, "location", (1.0, -9.0, 2.0)))
+        step("camera lens", lambda: setattr(scene.camera.data, "lens", 35.0))
+        step("select", lambda: skin.select_set(True))
+        step("skin move", lambda: setattr(skin, "location", (0.0, 0.0, 0.5)))
+        step("light", lambda: setattr(bpy.data.lights[0], "energy", 5.0))
+        mat = bpy.data.materials.new("m")
+        step("material", lambda: skin.data.materials.append(mat))
+        sig1 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
+        scene.objects["fur"].bicycles_fur.radius_scale = 2.0
+        sig2 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
+        scene.bicycles.preview_samples = 3
+        sig3 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
+        bpy.app.handlers.depsgraph_update_post.remove(handler)
+        res = dict(results)
+        res.update({"sig_same_after_edits": sig0 == sig1, "fur_setting": sig1 != sig2, "samples": sig2 != sig3})
+        ok = not results["camera move"] and not results["camera lens"] and not results["select"] and \
+            results["skin move"] and results["light"] and results["material"] and \
+            res["sig_same_after_edits"] and res["fur_setting"] and res["samples"]
+        return ok, "", res
+
+    if case == "viewport_camera":
+        # view_camera's viewplane against Blender's own camera frame: for a
+        # camera view filling the region (zoom and offset as Blender sets
+        # them when the frame fits), the viewplane of a final render.
+        scene, skin, n = fur_scene()
+        cam = scene.camera.data
+        checks = {}
+        for name, setup_cam in (("persp", lambda: None),
+                                ("shift", lambda: (setattr(cam, "shift_x", 0.2), setattr(cam, "shift_y", -0.1))),
+                                ("ortho", lambda: (setattr(cam, "type", 'ORTHO'), setattr(cam, "ortho_scale", 5.0))),
+                                ("vertical", lambda: setattr(cam, "sensor_fit", 'VERTICAL'))):
+            setup_cam()
+            for w, h in ((160, 120), (90, 160)):
+                # Zoom 1 and no offset: the camera's own viewplane.
+                ref = sync.camera_viewplane(cam, w, h)
+                half = (0.5 * cam.ortho_scale if cam.type == 'ORTHO' else
+                        0.5 * (cam.sensor_height if cam.sensor_fit == 'VERTICAL' else cam.sensor_width) / cam.lens)
+                fit = cam.sensor_fit
+                horizontal = (w > h) if fit == 'AUTO' else (fit == 'HORIZONTAL')
+                mine = viewport._viewplane(half, horizontal, w, h, 1.0, (cam.shift_x, cam.shift_y), (0.0, 0.0))
+                checks["%s %dx%d" % (name, w, h)] = float(np.abs(mine - ref).max())
+        # The free view: 36 mm sensor, zoom 2, as a 72 mm sensor.
+        free = viewport._viewplane(0.5 * 36.0 / 50.0, True, 200, 100, 2.0, (0, 0), (0, 0))
+        checks["free view"] = float(abs(free[1] - 72.0 / 50.0 / 2.0))
+        res = checks
+        ok = all(v < 1e-6 for v in checks.values())
+        return ok, "", res
+
+    return False, "unknown case", res

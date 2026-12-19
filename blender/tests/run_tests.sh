@@ -56,6 +56,17 @@ run tiles_temp_missing
 run border
 run border_crop
 run border_empty
+run viewport_same_as_final
+run viewport_move
+run viewport_state
+run viewport_stop_early
+run viewport_bad_input
+run viewport_bald
+run viewport_tiny_cap
+run viewport_rest
+run viewport_rest_topology
+run viewport_updates
+run viewport_camera
 run shading_all_nodes
 run shading_textures
 run shading_udim
