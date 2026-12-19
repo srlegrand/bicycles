@@ -22,6 +22,7 @@
 #include <map>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <new>
 #include <thread>
@@ -65,6 +66,10 @@ namespace {
 std::mutex g_log_mutex;
 vector<string> g_log_lines;
 bool g_log_capture = false;
+/* The latest warnings and errors, numbered, for Rendered viewports to show
+ * what their sessions logged (viewport_poll). */
+std::deque<std::pair<uint64_t, string>> g_recent_log;
+uint64_t g_recent_log_seq = 0;
 
 void log_function(const LogLevel level, const char *file_line, const char *func, const char *msg)
 {
@@ -81,6 +86,10 @@ void log_function(const LogLevel level, const char *file_line, const char *func,
     std::lock_guard<std::mutex> lock(g_log_mutex);
     if (g_log_capture && g_log_lines.size() < 1000) {
       g_log_lines.push_back(string(prefix) + ": " + msg);
+    }
+    g_recent_log.emplace_back(++g_recent_log_seq, string(prefix) + ": " + msg);
+    if (g_recent_log.size() > 256) {
+      g_recent_log.pop_front();
     }
   }
 }
@@ -1300,10 +1309,118 @@ int time_to_attr_step(const int step, const int num_steps)
   return (step == center) ? 0 : (step < center) ? step + 1 : step;
 }
 
+/* A camera description, read and checked (parse_camera) before anything is
+ * changed. */
+struct CameraDesc {
+  vector<Transform> matrices;
+  bool ortho = false;
+  vector<float> viewplane;
+  float clip_start = 0.1f;
+  float clip_end = 1000.0f;
+};
+
+/* Reads a camera description: `num_steps` matrices, or one. An orthographic
+ * camera may clip behind its position (a negative clip_start), as Blender's
+ * orthographic viewport does. */
+CameraDesc parse_camera(PyObject *cam, const int num_steps)
+{
+  CameraDesc c;
+  c.matrices = get_matrices(cam, "matrices", num_steps);
+  c.ortho = get_string(cam, "type", "PERSP") == "ORTHO";
+  /* The viewplane is given in units where the perspective field of view is
+   * 90 degrees: the tangent of the half angle for a perspective camera, half
+   * the view size for an orthographic one. */
+  get_buffer(cam, "viewplane", c.viewplane, 4);
+  if (c.viewplane.size() != 4 || !(c.viewplane[1] > c.viewplane[0]) || !(c.viewplane[3] > c.viewplane[2])) {
+    throw InputError{"'viewplane' must be left, right, bottom, top with right > left, top > bottom"};
+  }
+  c.clip_end = max(get_float(cam, "clip_end", 1000.0f), 1e-4f);
+  c.clip_start = get_float(cam, "clip_start", 0.1f);
+  c.clip_start = (c.ortho && c.clip_start < 0.0f) ? c.clip_start : max(c.clip_start, 1e-5f);
+  if (!std::isfinite(c.clip_start) || !std::isfinite(c.clip_end)) {
+    throw InputError{"the camera's clip_start and clip_end must be finite"};
+  }
+  return c;
+}
+
+/* Sets the camera: Blender cameras look down -Z, Cycles cameras down +Z. With
+ * `motion`, every matrix as a motion step. */
+void apply_camera(
+    Camera *camera, const CameraDesc &c, const int width, const int height, const bool motion, const float shutter)
+{
+  const Transform flip = transform_scale(1.0f, 1.0f, -1.0f);
+  camera->set_matrix(c.matrices[c.matrices.size() / 2] * flip);
+  if (motion) {
+    const int num_steps = int(c.matrices.size());
+    array<Transform> steps;
+    steps.resize(size_t(num_steps));
+    for (int i = 0; i < num_steps; i++) {
+      steps[i] = c.matrices[size_t(i)] * flip;
+    }
+    camera->set_motion(steps);
+    camera->set_shuttertime(shutter);
+    camera->set_motion_position(MOTION_POSITION_CENTER);
+  }
+  camera->set_camera_type(c.ortho ? CAMERA_ORTHOGRAPHIC : CAMERA_PERSPECTIVE);
+  camera->set_fov(M_PI_2_F);
+  /* The same before and after the frame: the Vector pass would read a
+   * zoom between them otherwise. */
+  camera->set_fov_pre(M_PI_2_F);
+  camera->set_fov_post(M_PI_2_F);
+  camera->set_full_width(width);
+  camera->set_full_height(height);
+  camera->set_viewplane_left(c.viewplane[0]);
+  camera->set_viewplane_right(c.viewplane[1]);
+  camera->set_viewplane_bottom(c.viewplane[2]);
+  camera->set_viewplane_top(c.viewplane[3]);
+  camera->set_nearclip(c.clip_start);
+  camera->set_farclip(c.clip_end);
+}
+
+/* A Rendered viewport: an interactive session, kept while the view moves
+ * (viewport_view resets it with the new camera) and stopped when the scene
+ * changes or the viewport closes. */
+struct ViewportSession {
+  unique_ptr<Session> session;
+  /* Owned by the session. */
+  CaptureOutputDriver *capture = nullptr;
+  SessionParams session_params;
+  BufferParams buffer_params;
+  int width = 0;
+  int height = 0;
+  int samples = 0;
+  /* Held while stopping, and by calls from the UI, which skip a busy session
+   * rather than wait for it. */
+  std::mutex mutex;
+  bool stopped = false;
+  /* The last line of g_recent_log handed to the addon. */
+  uint64_t log_seen = 0;
+};
+
+/* Releases the GIL for its lifetime when `on`. */
+struct GilRelease {
+  PyThreadState *state = nullptr;
+  explicit GilRelease(const bool on) : state(on ? PyEval_SaveThread() : nullptr) {}
+  ~GilRelease()
+  {
+    if (state) {
+      PyEval_RestoreThread(state);
+    }
+  }
+  GilRelease(const GilRelease &) = delete;
+  GilRelease &operator=(const GilRelease &) = delete;
+};
+
 /* Builds the scene from `desc` (GIL held), then renders with the GIL released,
  * calling `callback` with the GIL held every 0.2 s, and `update` with each new
- * partial result. */
-void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &out)
+ * partial result. With `viewport`, the session is built as an interactive one
+ * and handed to it, started, instead of rendering here; the groom files are
+ * then read with the GIL released. */
+void render(PyObject *desc,
+            PyObject *callback,
+            PyObject *update,
+            RenderOutput &out,
+            ViewportSession *viewport = nullptr)
 {
   const int width = int(get_int(desc, "width", 0, 1, 65536));
   const int height = int(get_int(desc, "height", 0, 1, 65536));
@@ -1363,10 +1480,18 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   }
 
   SessionParams session_params;
-  session_params.background = true;
-  session_params.headless = get_bool(desc, "headless", false);
+  /* A viewport renders as Blender's Cycles renders its viewport: an
+   * interactive session that waits for the next view once its samples are
+   * done. Every pixel at full resolution from the first sample (no resolution
+   * divider). */
+  session_params.background = viewport == nullptr;
+  session_params.headless = viewport == nullptr && get_bool(desc, "headless", false);
+  session_params.use_resolution_divider = false;
   session_params.samples = samples;
   session_params.threads = threads;
+  if (viewport && tile_size > 0) {
+    throw InputError{"a viewport renders without tiles ('tile_size' 0)"};
+  }
   session_params.use_auto_tile = tile_size > 0;
   session_params.tile_size = tile_size > 0 ? tile_size : 2048;
   session_params.temp_dir = temp_dir;
@@ -1382,7 +1507,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
 
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
   CaptureOutputDriver *capture = new CaptureOutputDriver();
-  capture->progressive = update != nullptr && update != Py_None;
+  capture->progressive = viewport != nullptr || (update != nullptr && update != Py_None);
   for (const PassRequest &p : passes) {
     capture->extra.push_back({p.name, p.channels, {}});
   }
@@ -1477,46 +1602,13 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         return p.type == PASS_SHADOW_CATCHER;
       }));
 
-  /* Camera. Blender cameras look down -Z, Cycles cameras down +Z. */
+  /* Camera. */
   {
-    PyObject *cam = required(desc, "camera");
-    const vector<Transform> m = get_matrices(cam, "matrices", num_steps);
-    const Transform flip = transform_scale(1.0f, 1.0f, -1.0f);
-    Camera *camera = scene->camera;
-    camera->set_matrix(m[m.size() / 2] * flip);
-    if (motion_blur || motion_pass) {
-      array<Transform> motion;
-      motion.resize(size_t(num_steps));
-      for (int i = 0; i < num_steps; i++) {
-        motion[i] = m[m.size() == 1 ? 0 : size_t(i)] * flip;
-      }
-      camera->set_motion(motion);
-      camera->set_shuttertime(shutter);
-      camera->set_motion_position(MOTION_POSITION_CENTER);
+    CameraDesc c = parse_camera(required(desc, "camera"), num_steps);
+    if (c.matrices.size() == 1 && num_steps > 1) {
+      c.matrices.assign(size_t(num_steps), c.matrices[0]);
     }
-    const bool ortho = get_string(cam, "type", "PERSP") == "ORTHO";
-    camera->set_camera_type(ortho ? CAMERA_ORTHOGRAPHIC : CAMERA_PERSPECTIVE);
-    /* The viewplane is given in units where the perspective field of view is
-     * 90 degrees: the tangent of the half angle for a perspective camera, half
-     * the view size for an orthographic one. */
-    vector<float> vp;
-    get_buffer(cam, "viewplane", vp, 4);
-    if (vp.size() != 4 || !(vp[1] > vp[0]) || !(vp[3] > vp[2])) {
-      throw InputError{"'viewplane' must be left, right, bottom, top with right > left, top > bottom"};
-    }
-    camera->set_fov(M_PI_2_F);
-    /* The same before and after the frame: the Vector pass would read a
-     * zoom between them otherwise. */
-    camera->set_fov_pre(M_PI_2_F);
-    camera->set_fov_post(M_PI_2_F);
-    camera->set_full_width(width);
-    camera->set_full_height(height);
-    camera->set_viewplane_left(vp[0]);
-    camera->set_viewplane_right(vp[1]);
-    camera->set_viewplane_bottom(vp[2]);
-    camera->set_viewplane_top(vp[3]);
-    camera->set_nearclip(max(get_float(cam, "clip_start", 0.1f), 1e-5f));
-    camera->set_farclip(max(get_float(cam, "clip_end", 1000.0f), 1e-4f));
+    apply_camera(scene->camera, c, width, height, motion_blur || motion_pass, shutter);
   }
 
   /* World. */
@@ -1995,9 +2087,15 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
         else {
           ExportFile e;
           string error;
-          if (!read_file(filepath, e, error) ||
-              !groom_for_skin(e, rest, tris, strand_step, groom, error))
+          bool read = false;
           {
+            /* A viewport is built in a thread of its own: the UI's Python
+             * runs while the groom is read and bound. */
+            GilRelease gil(viewport != nullptr);
+            read = read_file(filepath, e, error) &&
+                   groom_for_skin(e, rest, tris, strand_step, groom, error);
+          }
+          if (!read) {
             out.error = "Fur " + name + ": " + error;
             return;
           }
@@ -2076,6 +2174,20 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   buffer_params.window_y = 0;
   buffer_params.window_width = region[2];
   buffer_params.window_height = region[3];
+
+  if (viewport) {
+    session->full_buffer_written_cb = nullptr;
+    viewport->capture = capture;
+    viewport->session_params = session_params;
+    viewport->buffer_params = buffer_params;
+    viewport->width = width;
+    viewport->height = height;
+    viewport->samples = samples;
+    viewport->session = std::move(session);
+    viewport->session->reset(session_params, buffer_params);
+    viewport->session->start();
+    return;
+  }
 
   /* Render with the GIL released; poll progress and cancel with it held. */
   const double t0 = time_dt();
@@ -2421,6 +2533,263 @@ PyObject *py_check_graph(PyObject * /*self*/, PyObject *args)
   return r;
 }
 
+/* Rendered viewport. viewport_start builds an interactive session in the
+ * calling thread (the addon calls it from a thread of its own); the others are
+ * called from Blender's UI thread and never wait for a busy session. */
+constexpr const char *VIEWPORT_CAPSULE = "bicycles.viewport";
+
+void viewport_stop(ViewportSession *vp)
+{
+  const std::lock_guard<std::mutex> lock(vp->mutex);
+  if (vp->stopped) {
+    return;
+  }
+  vp->stopped = true;
+  vp->capture = nullptr;
+  if (vp->session) {
+    vp->session->cancel(true);
+    /* Ends the session's thread and frees the scene and its device memory. */
+    vp->session.reset();
+  }
+}
+
+void viewport_capsule_free(PyObject *capsule)
+{
+  ViewportSession *vp = static_cast<ViewportSession *>(PyCapsule_GetPointer(capsule, VIEWPORT_CAPSULE));
+  if (vp == nullptr) {
+    PyErr_Clear();
+    return;
+  }
+  {
+    GilRelease gil(!Py_IsFinalizing());
+    viewport_stop(vp);
+  }
+  delete vp;
+}
+
+ViewportSession *viewport_from(PyObject *capsule)
+{
+  if (!PyCapsule_IsValid(capsule, VIEWPORT_CAPSULE)) {
+    PyErr_SetString(PyExc_TypeError, "not a viewport session");
+    return nullptr;
+  }
+  return static_cast<ViewportSession *>(PyCapsule_GetPointer(capsule, VIEWPORT_CAPSULE));
+}
+
+PyObject *py_viewport_start(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *desc = nullptr;
+  if (!PyArg_ParseTuple(args, "O!", &PyDict_Type, &desc)) {
+    return nullptr;
+  }
+  unique_ptr<ViewportSession> vp = make_unique<ViewportSession>();
+  {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    vp->log_seen = g_recent_log_seq;
+  }
+  RenderOutput out;
+  try {
+    render(desc, Py_None, Py_None, out, vp.get());
+  }
+  catch (const InputError &e) {
+    PyErr_SetString(PyExc_ValueError, e.message.c_str());
+    return nullptr;
+  }
+  catch (const std::bad_alloc &) {
+    out.error = "out of memory while building the scene";
+  }
+  catch (const std::exception &e) {
+    out.error = e.what();
+  }
+  if (!out.error.empty() || !vp->session) {
+    {
+      GilRelease gil(true);
+      viewport_stop(vp.get());
+    }
+    PyErr_SetString(PyExc_RuntimeError,
+                    out.error.empty() ? "the viewport session could not start" : out.error.c_str());
+    return nullptr;
+  }
+  PyObject *capsule = PyCapsule_New(vp.get(), VIEWPORT_CAPSULE, viewport_capsule_free);
+  if (capsule == nullptr) {
+    GilRelease gil(true);
+    viewport_stop(vp.get());
+    return nullptr;
+  }
+  vp.release();
+  return capsule;
+}
+
+PyObject *py_viewport_view(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr, *cam = nullptr;
+  int width = 0, height = 0;
+  if (!PyArg_ParseTuple(args, "OO!ii", &capsule, &PyDict_Type, &cam, &width, &height)) {
+    return nullptr;
+  }
+  ViewportSession *vp = viewport_from(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  if (width < 1 || height < 1 || width > 65536 || height > 65536) {
+    PyErr_SetString(PyExc_ValueError, "the viewport's width and height must be 1 to 65536");
+    return nullptr;
+  }
+  /* A bad description is an error even while the session is busy. */
+  CameraDesc c;
+  try {
+    c = parse_camera(cam, 1);
+  }
+  catch (const InputError &e) {
+    PyErr_SetString(PyExc_ValueError, e.message.c_str());
+    return nullptr;
+  }
+  std::unique_lock<std::mutex> lock(vp->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    Py_RETURN_FALSE;
+  }
+  if (vp->stopped || !vp->session) {
+    PyErr_SetString(PyExc_RuntimeError, "the viewport session has stopped");
+    return nullptr;
+  }
+  Scene *scene = vp->session->scene.get();
+  /* The session's thread holds the scene while it updates it (building the
+   * BVH, say): try again at the next redraw rather than wait. */
+  std::unique_lock<thread_mutex> scene_lock(scene->mutex, std::try_to_lock);
+  if (!scene_lock.owns_lock()) {
+    Py_RETURN_FALSE;
+  }
+  apply_camera(scene->camera, c, width, height, false, 0.5f);
+  BufferParams &b = vp->buffer_params;
+  b.full_x = 0;
+  b.full_y = 0;
+  b.width = width;
+  b.height = height;
+  b.full_width = width;
+  b.full_height = height;
+  b.window_x = 0;
+  b.window_y = 0;
+  b.window_width = width;
+  b.window_height = height;
+  vp->width = width;
+  vp->height = height;
+  scene_lock.unlock();
+  vp->session->reset(vp->session_params, b);
+  Py_RETURN_TRUE;
+}
+
+/* viewport_poll(session, seq) -> dict: the latest pixels when newer than seq. */
+PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr;
+  unsigned long long seq = 0;
+  if (!PyArg_ParseTuple(args, "OK", &capsule, &seq)) {
+    return nullptr;
+  }
+  ViewportSession *vp = viewport_from(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  std::unique_lock<std::mutex> lock(vp->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    Py_RETURN_NONE;
+  }
+  if (vp->stopped || !vp->session || vp->capture == nullptr) {
+    return Py_BuildValue("{s:s,s:O}", "error", "the viewport session has stopped", "done", Py_True);
+  }
+  string status, substatus;
+  vp->session->progress.get_status(status, substatus);
+  const double progress = vp->session->progress.get_progress();
+  string error = vp->session->progress.get_error_message();
+  uint64_t new_seq = seq;
+  int4 rect = make_int4(0, 0, 0, 0);
+  vector<float> pixels;
+  const bool fresh = vp->capture->take_update(new_seq, rect, pixels) &&
+                     pixels.size() == size_t(rect.z) * size_t(rect.w) * 4;
+  /* Done once the render of the latest view has finished (Cycles' status
+   * still says "Rendering Done" for a while after a reset). */
+  const bool done = !error.empty() || vp->session->progress.get_cancel() ||
+                    (vp->session->get_resets_finished() == vp->session->get_resets_requested() &&
+                     string_startswith(status, "Rendering Done"));
+  PyObject *r = Py_BuildValue("{s:K,s:s,s:d,s:O,s:i,s:i}",
+                              "seq",
+                              (unsigned long long)new_seq,
+                              "status",
+                              (status + (substatus.empty() ? "" : " | " + substatus)).c_str(),
+                              "progress",
+                              progress,
+                              "done",
+                              done ? Py_True : Py_False,
+                              "width",
+                              vp->width,
+                              "height",
+                              vp->height);
+  if (r == nullptr) {
+    return nullptr;
+  }
+  PyObject *e = PyUnicode_DecodeUTF8(error.data(), Py_ssize_t(error.size()), "replace");
+  PyDict_SetItemString(r, "error", e ? e : Py_None);
+  Py_XDECREF(e);
+  PyErr_Clear();
+  {
+    /* What was logged since the session started: its warnings (a fur
+     * rendering bald, a step down of the degradation ladder) and errors. Other
+     * renders running at the same time log here too. */
+    vector<string> lines;
+    {
+      std::lock_guard<std::mutex> log_lock(g_log_mutex);
+      for (const auto &[n, line] : g_recent_log) {
+        if (n > vp->log_seen) {
+          lines.push_back(line);
+        }
+      }
+      vp->log_seen = g_recent_log_seq;
+    }
+    PyObject *log = PyList_New(0);
+    for (const string &line : lines) {
+      PyObject *l = PyUnicode_DecodeUTF8(line.data(), Py_ssize_t(line.size()), "replace");
+      if (l) {
+        PyList_Append(log, l);
+        Py_DECREF(l);
+      }
+    }
+    PyErr_Clear();
+    PyDict_SetItemString(r, "log", log);
+    Py_DECREF(log);
+  }
+  if (fresh) {
+    PyObject *bytes = PyBytes_FromStringAndSize(reinterpret_cast<const char *>(pixels.data()),
+                                                Py_ssize_t(pixels.size() * sizeof(float)));
+    if (bytes == nullptr) {
+      Py_DECREF(r);
+      return nullptr;
+    }
+    PyObject *rr = Py_BuildValue("(iiii)", rect.x, rect.y, rect.z, rect.w);
+    PyDict_SetItemString(r, "pixels", bytes);
+    PyDict_SetItemString(r, "rect", rr);
+    Py_DECREF(bytes);
+    Py_XDECREF(rr);
+  }
+  return r;
+}
+
+PyObject *py_viewport_stop(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr;
+  if (!PyArg_ParseTuple(args, "O", &capsule)) {
+    return nullptr;
+  }
+  ViewportSession *vp = viewport_from(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  {
+    GilRelease gil(true);
+    viewport_stop(vp);
+  }
+  Py_RETURN_NONE;
+}
+
 PyMethodDef methods[] = {
     {"check_graph",
      py_check_graph,
@@ -2442,6 +2811,32 @@ PyMethodDef methods[] = {
      "groom_info(path) -> dict: frame, bind_frame, strands, points and skin_verts of a\n"
      "test groom file, without reading its data. Raises ValueError for a bad file."},
     {"memory", py_memory, METH_NOARGS, "The memory budget, as text."},
+    {"viewport_start",
+     py_viewport_start,
+     METH_VARARGS,
+     "viewport_start(scene: dict) -> session\n\n"
+     "Builds the scene as an interactive session for a Rendered viewport and starts\n"
+     "it. Call it from a thread of its own: the groom files are read with the GIL\n"
+     "released. Raises ValueError for a bad description, RuntimeError when the\n"
+     "scene cannot be built."},
+    {"viewport_view",
+     py_viewport_view,
+     METH_VARARGS,
+     "viewport_view(session, camera: dict, width, height) -> bool\n\n"
+     "Moves the session's camera and size and starts sampling again. False when the\n"
+     "session is busy (updating its scene, stopping): try again later."},
+    {"viewport_poll",
+     py_viewport_poll,
+     METH_VARARGS,
+     "viewport_poll(session, seq) -> dict or None\n\n"
+     "seq, status, progress, done, error, width, height, and pixels (float32 RGBA,\n"
+     "rows bottom to top) and rect (x, y, width, height) when newer than seq. None\n"
+     "when the session is busy stopping."},
+    {"viewport_stop",
+     py_viewport_stop,
+     METH_VARARGS,
+     "viewport_stop(session): cancels the session and frees its scene. Safe to call\n"
+     "more than once; dropping the session does it too."},
     {nullptr, nullptr, 0, nullptr}};
 
 PyModuleDef module_def = {PyModuleDef_HEAD_INIT, "_bicycles", nullptr, -1, methods};
