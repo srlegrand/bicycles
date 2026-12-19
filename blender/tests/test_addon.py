@@ -126,6 +126,53 @@ def add_fur(scene, path, skin):
     return fur
 
 
+# Strand LOD cases: strands of this many points, under a cap this much above
+# Blender's own memory, where even 2 motion keys of every strand do not fit.
+LOD_CVS = int(os.environ.get("BICYCLES_TEST_LOD_CVS", "96"))
+LOD_CAP_MB = int(os.environ.get("BICYCLES_TEST_LOD_CAP_MB", "250"))
+
+
+def ladder_scene(scene, groom, cvs):
+    """A dense sphere puffing out between frames 1 and 3, a strand of `cvs`
+    points from every vertex, 33 motion steps. Returns the strands."""
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=256, ring_count=128, radius=1.0)
+    skin = bpy.context.active_object
+    skin.name = "skin"
+    for o in list(scene.objects):
+        if o.type == 'MESH' and o is not skin:
+            bpy.data.objects.remove(o)
+    mesh = skin.data
+    mesh.calc_loop_triangles()
+    world = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", world)
+    tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
+    mesh.loop_triangles.foreach_get("vertices", tris)
+    n = write_groom(groom, world, tris, len(mesh.vertices), cvs=cvs)
+    add_fur(scene, groom, skin)
+    skin.shape_key_add(name="basis")
+    key = skin.shape_key_add(name="puff")
+    for v in key.data:
+        v.co = v.co * 1.3
+    key.value = 0.0
+    key.keyframe_insert("value", frame=1)
+    key.value = 1.0
+    key.keyframe_insert("value", frame=3)
+    scene.frame_set(1)
+    scene.render.use_motion_blur = True
+    scene.bicycles.motion_steps = 33
+    return n
+
+
+def ladder_cap(above_mb):
+    """A memory cap `above_mb` above what Blender holds now, set before the
+    first render reads it, a small headroom and no scratch directory."""
+    with open("/proc/self/status") as f:
+        rss = next(int(line.split()[1]) * 1024 for line in f if line.startswith("VmRSS:"))
+    os.environ["BICYCLES_MEMORY_CAP_GB"] = "%.3f" % ((rss + (above_mb << 20)) / float(1 << 30))
+    os.environ["BICYCLES_MEMORY_HEADROOM_GB"] = "0.05"
+    os.environ["BICYCLES_SCRATCH"] = ""
+
+
 def has_warning(result, text):
     return any(text in line for line in result.get("log", []))
 
@@ -278,7 +325,7 @@ def main():
         write_groom(groom, world, tris, 100)
         add_fur(scene, groom, None)
         res = render(scene, img)
-        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0, "placements": 0}] and \
+        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0, "lod": 0, "placements": 0}] and \
             has_warning(res, "no skin mesh") and res.get("image")
         note = "renders without fur and warns"
     elif case == "fur_skin_hidden":
@@ -288,7 +335,7 @@ def main():
         add_fur(scene, groom, skin)
         skin.hide_render = True
         res = render(scene, img)
-        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0, "placements": 0}] and \
+        ok = not res["error"] and res.get("fur") == [{"rendered": 0, "dropped": 0, "linear": 0, "lod": 0, "placements": 0}] and \
             has_warning(res, "no skin mesh")
         note = "skin left out of the render: renders without fur and warns"
     elif case == "fur_empty":
@@ -484,47 +531,65 @@ def main():
         # keys before making them (so Blender never holds the 33), renders,
         # warns, and writes the rung into the metadata.
         scene = setup(samples=4)
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=256, ring_count=128, radius=1.0)
-        skin = bpy.context.active_object
-        skin.name = "skin"
-        for o in list(scene.objects):
-            if o.type == 'MESH' and o is not skin:
-                bpy.data.objects.remove(o)
-        mesh = skin.data
-        mesh.calc_loop_triangles()
-        world = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", world)
-        tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
-        mesh.loop_triangles.foreach_get("vertices", tris)
-        n = write_groom(groom, world, tris, len(mesh.vertices), cvs=32)
-        add_fur(scene, groom, skin)
-        skin.shape_key_add(name="basis")
-        key = skin.shape_key_add(name="puff")
-        for v in key.data:
-            v.co = v.co * 1.3
-        key.value = 0.0
-        key.keyframe_insert("value", frame=1)
-        key.value = 1.0
-        key.keyframe_insert("value", frame=3)
-        scene.frame_set(1)
-        scene.render.use_motion_blur = True
-        scene.bicycles.motion_steps = 33
-        with open("/proc/self/status") as f:
-            rss = next(int(line.split()[1]) * 1024 for line in f if line.startswith("VmRSS:"))
-        os.environ["BICYCLES_MEMORY_CAP_GB"] = "%.3f" % ((rss + (LADDER_CAP_MB << 20)) / float(1 << 30))
-        os.environ["BICYCLES_MEMORY_HEADROOM_GB"] = "0.05"
-        os.environ["BICYCLES_SCRATCH"] = ""
+        n = ladder_scene(scene, groom, 32)
+        ladder_cap(LADDER_CAP_MB)
         res = render(scene, img)
         meta = res.get("metadata") or {}
         fur = res.get("fur") or [{}]
         ok = not res["error"] and fur[0].get("rendered") == n and res.get("image") and \
             meta.get("bicycles.ViewLayer.degradation") == "motion_keys" and \
+            meta.get("bicycles.ViewLayer.fur.fur.lod") == "0" and \
             has_warning(res, "fur uses 2 motion keys") and \
             has_warning(res, "chosen before its keys were made") and \
             not has_warning(res, "Stepping down the degradation ladder")
         note = "%s strands, cap %s GB, degradation %s, %s" % (
             fur[0].get("rendered"), os.environ["BICYCLES_MEMORY_CAP_GB"],
             meta.get("bicycles.ViewLayer.degradation"), res["error"] or "rendered")
+    elif case in ("ladder_strand_lod", "ladder_strand_lod_off", "ladder_strand_lod_bad",
+                  "ladder_strand_lod_cancel", "ladder_vertex_buffer_refused"):
+        # Degradation ladder, last rung: the same deforming skin with longer
+        # strands, under a cap where even 2 motion keys do not fit. With
+        # BICYCLES_STRAND_LOD_KEEP allowing a quarter of the strands, the fur
+        # renders fewer, wider strands, and the metadata says how many were
+        # left out (fur.<name>.lod) beside those rendered. Without the
+        # variable, or with a value that is not a fraction, the render stops
+        # with a clean error, as before; a cancel while the fur steps down
+        # keeps Blender running. Under a 150 MB cap without strand LOD
+        # (ladder_vertex_buffer_refused) the budget refuses Embree the linear
+        # curves' vertex buffer: before 19/12/2026 Bicycles committed the
+        # curves without it and Blender crashed in rtcCommitGeometry.
+        scene = setup(samples=4)
+        n = ladder_scene(scene, groom, LOD_CVS)
+        ladder_cap(150 if case == "ladder_vertex_buffer_refused" else LOD_CAP_MB)
+        if case == "ladder_strand_lod_cancel":
+            os.environ["BICYCLES_STRAND_LOD_KEEP"] = "0.25"
+            scene.bicycles.samples = 100000
+            scene.bicycles.use_adaptive_sampling = False
+            engine.TEST_CANCEL_AFTER = 1.0
+        elif case == "ladder_strand_lod_bad":
+            os.environ["BICYCLES_STRAND_LOD_KEEP"] = "1.5"
+        elif case == "ladder_strand_lod":
+            os.environ["BICYCLES_STRAND_LOD_KEEP"] = "0.25"
+        res = render(scene, img)
+        meta = res.get("metadata") or {}
+        fur = res.get("fur") or [{}]
+        rendered, lod = fur[0].get("rendered", 0), fur[0].get("lod", 0)
+        degradation = meta.get("bicycles.ViewLayer.degradation", "")
+        if case == "ladder_strand_lod":
+            ok = not res["error"] and bool(res.get("image")) and lod > 0 and rendered + lod == n and \
+                rendered >= n // 4 and degradation.split(",")[-1] == "strand_lod" and \
+                "motion_keys" in degradation and \
+                meta.get("bicycles.ViewLayer.fur.fur.lod") == str(lod) and \
+                meta.get("bicycles.ViewLayer.fur.fur.strands") == str(rendered) and \
+                has_warning(res, "strand LOD level")
+        elif case == "ladder_strand_lod_cancel":
+            ok = res.get("cancelled") and not res["error"]
+        else:
+            ok = bool(res["error"]) and not res.get("image") and lod == 0 and \
+                ("is not a fraction of strands" in " ".join(res.get("log", []))) == (case == "ladder_strand_lod_bad")
+        note = "%d of %d strands rendered, %d left out, cap %s GB, degradation %s, %s" % (
+            rendered, n, lod, os.environ["BICYCLES_MEMORY_CAP_GB"], degradation or "-",
+            res["error"].splitlines()[0] if res["error"] else ("cancelled" if res.get("cancelled") else "rendered"))
     elif case == "memory_cap":
         # Run with BICYCLES_MEMORY_CAP_GB far too small: a clean error.
         scene = setup()
