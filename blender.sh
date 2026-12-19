@@ -5,7 +5,7 @@
 #                [--border MIN_X MAX_X MIN_Y MAX_Y [--crop]] [--tile-size N] [--fur-shader principled|hair] [--fur-grade]
 #                [--passes] [--cryptomatte] [--lightgroups] [--aovs] [--shadow-catcher] [--fast-gi] [--clay]
 #                [--instance [--instance-unseen]]
-#                [--motion-steps N] [--chunk N]
+#                [--motion-steps N] [--chunk N] [--viewport]
 #   --render OUT.exr writes a multilayer EXR; with --passes it holds every render pass and Bicycles' metadata,
 #   with --cryptomatte the Cryptomatte Object, Material and Asset passes and their manifests.
 #   --lightgroups puts the key sun and the sky in light groups (passes Combined_key, Combined_sky);
@@ -19,7 +19,11 @@
 #   --instance renders a second stoat beside the first, a collection instance of its meshes and Fur object, which
 #              shares the first stoat's meshes and fur (made once, placed twice). --instance-unseen hides the
 #              second stoat from camera rays: only its shadows show, and its fur still shares the first's.
+#   --viewport opens with the 3D viewport in Rendered shading through the camera: Bicycles renders the viewport,
+#              fur included, keeping its scene while the view moves (no motion blur there, as in Cycles' viewport).
 #   ./blender.sh --test [OUT_DIR]     runs the Blender addon tests (blender/tests/run_tests.sh)
+#   ./blender.sh --test-viewport [OUT_DIR]   tries the Rendered viewport in Blender's UI under Xvfb
+#              (blender/tests/viewport_ui.sh: the test sphere, then the ALab stoat)
 # --render renders without the UI and quits; the other options go to blender/alab_scene.py.
 # ALab data: ALAB_DIR, default ~/Software/alab, filled by tools/bicycles/alab_prepare.sh.
 # Blender: BLENDER, build/blender-5.2.0-linux-x64 (./build.sh --blender), ~/Software/blender-5.2.0-linux-x64
@@ -39,6 +43,15 @@ if ! ls "$ROOT"/blender/bicycles/lib/_bicycles.cpython-313*.so >/dev/null 2>&1; 
 fi
 if [ "${1:-}" = --test ]; then
   exec "$ROOT/blender/tests/run_tests.sh" "$BLENDER" "${2:-$ROOT/build/linux/out/blendertest}"
+fi
+if [ "${1:-}" = --test-viewport ]; then
+  OUT=${2:-$ROOT/build/linux/out/viewport_ui}
+  "$ROOT/blender/tests/viewport_ui.sh" "$BLENDER" "$OUT/sphere" sphere || exit 1
+  if [ -f "$ALAB_DIR/stoat_1030_from_1024.balb" ]; then
+    exec "$ROOT/blender/tests/viewport_ui.sh" "$BLENDER" "$OUT/alab" alab "$ALAB_DIR"
+  fi
+  echo "ALab data not found in $ALAB_DIR: the ALab viewport was not tried (tools/bicycles/alab_prepare.sh gets it)."
+  exit 0
 fi
 
 GROOM=$ALAB_DIR/stoat_1030_from_1024.balb

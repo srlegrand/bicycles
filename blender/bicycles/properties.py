@@ -23,6 +23,16 @@ VOLUME_INTERPOLATION = (
 class BicyclesSceneSettings(bpy.types.PropertyGroup):
     samples: IntProperty(name="Samples", description="Samples per pixel", default=32, min=1, max=1 << 24,
                          soft_max=4096)
+    # Sampling > Viewport, as Blender's Cycles: the Rendered viewport's own
+    # samples and noise threshold.
+    preview_samples: IntProperty(name="Viewport Samples", default=1024, min=1, max=1 << 24, soft_max=4096,
+                                 description="Samples per pixel in the Rendered viewport")
+    use_preview_adaptive_sampling: BoolProperty(
+        name="Viewport Noise Threshold", default=True,
+        description="Stop sampling a viewport pixel once its noise is below the threshold (as Cycles)")
+    preview_adaptive_threshold: FloatProperty(
+        name="Viewport Noise Threshold", default=0.1, min=0.0, max=1.0, precision=4,
+        description="Noise level at which a viewport pixel stops sampling")
     motion_steps: IntProperty(
         name="Motion Steps", default=3, min=3, max=129,
         description="Times the scene is read across the shutter (odd; motion blur itself is "

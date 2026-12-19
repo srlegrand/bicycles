@@ -21,6 +21,23 @@ class SyncError(Exception):
     """A scene the render cannot start from, with a message for the user."""
 
 
+class NeedRest(Exception):
+    """A Rendered viewport needs the rest pose of these skins, (skin object
+    name, bind frame) pairs, which only a frame change can give: the viewport
+    reads them (viewport.read_rests) and syncs again."""
+
+    def __init__(self, keys):
+        super().__init__("rest poses needed: %s" % ", ".join("%s at frame %d" % k for k in keys))
+        self.keys = keys
+
+
+# Rest poses of skins for Rendered viewports, (skin object name, bind frame) ->
+# positions in the skin's own space, read with the viewport's depsgraph. A
+# viewport cannot change frames while it syncs, so viewport.read_rests reads
+# them between redraws.
+VIEWPORT_RESTS = {}
+
+
 def matrix16(m):
     return np.asarray(m, dtype=np.float32).reshape(16)
 
@@ -437,27 +454,39 @@ def render_border(r, width, height):
     return np.array([x0, y0, x1 - x0, y1 - y0], dtype=np.int32)
 
 
-def scene_description(engine, depsgraph, module):
+def scene_description(engine, depsgraph, module, view=None):
     """The dict module.render() takes. Raises SyncError for a scene that cannot
-    render."""
+    render. With `view` (a Rendered viewport: its camera, width and height, see
+    viewport.view_camera), the scene as the viewport's depsgraph has it at the
+    current frame, without motion blur, passes or tiles, as Blender's Cycles
+    renders its viewport; raises NeedRest when a fur needs a skin's rest pose
+    not read yet."""
     scene = depsgraph.scene
     settings = scene.bicycles
     world = render_world(scene, depsgraph.view_layer)
     r = scene.render
-    width = max(1, int(r.resolution_x * r.resolution_percentage / 100))
-    height = max(1, int(r.resolution_y * r.resolution_percentage / 100))
-    if scene.camera is None:
-        raise SyncError("the scene has no camera")
+    if view is not None:
+        width, height = view["width"], view["height"]
+    else:
+        width = max(1, int(r.resolution_x * r.resolution_percentage / 100))
+        height = max(1, int(r.resolution_y * r.resolution_percentage / 100))
+        if scene.camera is None:
+            raise SyncError("the scene has no camera")
+
+    def at(t):
+        # A viewport syncs the frame its depsgraph shows: it cannot change it.
+        if view is None:
+            set_time(engine, t)
 
     frame = scene.frame_current
     view_layer = depsgraph.view_layer
     # Motion blur, as Blender's Cycles: Output > Motion Blur and the view
     # layer's Filter > Motion Blur.
-    motion_blur = bool(r.use_motion_blur) and bool(view_layer.use_motion_blur)
+    motion_blur = bool(r.use_motion_blur) and bool(view_layer.use_motion_blur) and view is None
     steps = settings.motion_steps | 1 if motion_blur else 1
     shutter = float(r.motion_blur_shutter)
     times = shutter_times(frame, shutter, steps)
-    if not motion_blur and view_layer.use_pass_vector:
+    if not motion_blur and view_layer.use_pass_vector and view is None:
         # The Vector pass, as Blender's Cycles: the scene at the frames before
         # and after gives the motion.
         steps, times = 3, [frame - 1.0, float(frame), frame + 1.0]
@@ -467,8 +496,9 @@ def scene_description(engine, depsgraph, module):
     per_step = []
     cam_matrices = []
     for i, t in enumerate(times):
-        set_time(engine, t)
-        cam_matrices.append(matrix16(scene.camera.evaluated_get(depsgraph).matrix_world))
+        at(t)
+        if view is None:
+            cam_matrices.append(matrix16(scene.camera.evaluated_get(depsgraph).matrix_world))
         # Instances are only valid while iterating: read what is needed now.
         matrices, positions = {}, {}
         for inst in depsgraph.object_instances:
@@ -484,8 +514,18 @@ def scene_description(engine, depsgraph, module):
         per_step.append((matrices, positions))
 
     # The full meshes come from the centre step.
-    set_time(engine, times[centre])
-    camera_obj = scene.camera.evaluated_get(depsgraph)
+    at(times[centre])
+    if view is not None:
+        camera = view["camera"]
+    else:
+        camera_obj = scene.camera.evaluated_get(depsgraph)
+        camera = {
+            "matrices": np.concatenate(cam_matrices),
+            "type": camera_obj.data.type,
+            "viewplane": camera_viewplane(camera_obj.data, width, height),
+            "clip_start": float(camera_obj.data.clip_start),
+            "clip_end": float(camera_obj.data.clip_end),
+        }
     desc = {
         "width": width, "height": height, "border": render_border(r, width, height),
         "tile_size": settings.tile_size if settings.use_auto_tile else 0, "temp_dir": bpy.app.tempdir,
@@ -515,13 +555,7 @@ def scene_description(engine, depsgraph, module):
         "film_transparent_glass": bool(settings.film_transparent_glass),
         "film_transparent_roughness": float(settings.film_transparent_roughness),
         "motion_blur": motion_blur and steps > 1, "motion_steps": steps, "shutter": shutter,
-        "camera": {
-            "matrices": np.concatenate(cam_matrices),
-            "type": camera_obj.data.type,
-            "viewplane": camera_viewplane(camera_obj.data, width, height),
-            "clip_start": float(camera_obj.data.clip_start),
-            "clip_end": float(camera_obj.data.clip_end),
-        },
+        "camera": camera,
         "world": None,
         "lights": [],
         "meshes": [],
@@ -535,6 +569,14 @@ def scene_description(engine, depsgraph, module):
         "cryptomatte": {"types": [kind for kind, _ in passes.cryptomatte(depsgraph.view_layer)],
                         "layers": passes.cryptomatte_layers(depsgraph.view_layer)},
     }
+    if view is not None:
+        # The viewport's own samples and noise threshold (Sampling >
+        # Viewport), the whole region, no tiles, no passes: Combined only, as
+        # Blender's Cycles draws its viewport.
+        desc.update({"border": None, "tile_size": 0, "headless": False, "samples": int(settings.preview_samples),
+                     "use_adaptive_sampling": bool(settings.use_preview_adaptive_sampling),
+                     "adaptive_threshold": float(settings.preview_adaptive_threshold),
+                     "passes": [], "lightgroups": [], "cryptomatte": {"types": [], "layers": 0}})
     if world is not None:
         mist = world.mist_settings
         desc["mist"] = {"start": float(mist.start), "depth": float(mist.depth),
@@ -646,6 +688,7 @@ def scene_description(engine, depsgraph, module):
     # groom file is looked at once, and each skin's rest pose taken once, however
     # many instances share them.
     infos, rests = {}, {}
+    missing_rests = []
     for f in furs:
         ob, fur, group = f["object"], f["object"].bicycles_fur, f["group"]
         path = bpy.path.abspath(fur.filepath, library=ob.library) if fur.filepath else ""
@@ -702,7 +745,20 @@ def scene_description(engine, depsgraph, module):
                 # space. Instances of a skin share it, and the array itself,
                 # so the module binds the groom once for all of them.
                 key = (fur.skin.name, bind_frame)
-                if key not in rests:
+                if view is not None:
+                    # Read between redraws by viewport.read_rests; one that no
+                    # longer fits the skin's mesh (the skin was edited) is read
+                    # again.
+                    rest = VIEWPORT_RESTS.get(key)
+                    skin_mesh = desc["meshes"][d["skin"]]
+                    skin_mesh = desc["meshes"][skin_mesh.get("mesh_ref", d["skin"])]
+                    if rest is None or (rest is not False and len(rest) != len(skin_mesh["verts"])):
+                        if key not in missing_rests:
+                            missing_rests.append(key)
+                        desc["furs"].append(d)
+                        continue
+                    rests[key] = rest if rest is not False else None
+                elif key not in rests:
                     set_time(engine, float(bind_frame))
                     rests[key] = evaluated_positions(fur.skin.evaluated_get(depsgraph))
                     set_time(engine, times[centre])
@@ -730,6 +786,8 @@ def scene_description(engine, depsgraph, module):
             placed[k] = d
         kept.append(d)
     desc["furs"] = kept
+    if missing_rests:
+        raise NeedRest(missing_rests)
     # Furs that bind one groom file to one skin share the bound groom: the
     # module reads and binds it once.
     keys = {}
@@ -740,5 +798,6 @@ def scene_description(engine, depsgraph, module):
         for d in group:
             d["groom_key"], d["groom_shares"] = i, len(group)
 
-    engine.frame_set(frame, 0.0)
+    if view is None:
+        engine.frame_set(frame, 0.0)
     return desc, warnings

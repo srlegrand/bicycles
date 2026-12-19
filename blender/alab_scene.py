@@ -100,11 +100,16 @@ def main():
                     help="strands per chunk of the Fur object (each chunk its own Hair node and BVH; default the "
                          "Fur object's own, 500,000)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
+    ap.add_argument("--viewport", action="store_true",
+                    help="open with the 3D viewport in Rendered shading, looking through the camera: Bicycles "
+                         "renders the viewport, fur included (no motion blur there, as in Cycles' viewport)")
     a = ap.parse_args(argv)
     if a.chunk and a.chunk < 1000:
         fail("--chunk takes 1000 strands or more")
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
+    if a.viewport and a.render:
+        fail("--viewport is for the UI; --render renders without it")
 
     for rel in (GEOCACHE, CAMERA):
         if not os.path.isfile(os.path.join(a.alab, rel)):
@@ -310,6 +315,8 @@ def setup(a):
     r.motion_blur_shutter = 0.5
     scene.bicycles.motion_steps = a.motion_steps
     scene.bicycles.samples = a.samples
+    # The Rendered viewport's samples, the same.
+    scene.bicycles.preview_samples = a.samples
     if a.border:
         x0, x1, y0, y1 = a.border
         if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
@@ -435,6 +442,22 @@ def setup(a):
         o.select_set(False)
     fur.select_set(True)
     bpy.context.view_layer.objects.active = fur
+
+    if a.viewport and not bpy.app.background:
+        # The largest 3D viewport in Rendered shading, through the camera, the
+        # camera's frame fitted to it.
+        for win in bpy.context.window_manager.windows:
+            areas = [ar for ar in win.screen.areas if ar.type == 'VIEW_3D']
+            if not areas:
+                continue
+            area = max(areas, key=lambda ar: ar.width * ar.height)
+            space = area.spaces.active
+            space.shading.type = 'RENDERED'
+            space.region_3d.view_perspective = 'CAMERA'
+            region = next(rg for rg in area.regions if rg.type == 'WINDOW')
+            with bpy.context.temp_override(window=win, area=area, region=region):
+                bpy.ops.view3d.view_center_camera()
+            break
 
     if a.render:
         r.filepath = os.path.abspath(a.render)

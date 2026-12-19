@@ -23,6 +23,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+import threading
 
 import bpy
 import numpy as np
@@ -62,28 +63,32 @@ class ImageFiles:
         self.written = {}
 
 
-# The files of the render running now (engine.begin_images); graphs read
-# outside a render (tests, check_graph) use a folder deleted when Blender quits.
-_files = None
+# The files of the render or viewport sync running now in this thread
+# (begin_images): a final render syncs in Blender's render thread while a
+# Rendered viewport syncs in the UI thread. Graphs read outside a render
+# (tests, check_graph) use a folder deleted when Blender quits.
+_local = threading.local()
 _fallback_files = ImageFiles()
 atexit.register(_fallback_files.cleanup)
 
 
 def begin_images(parent=None):
-    global _files
-    _files = ImageFiles(parent)
-    return _files
+    _local.files = ImageFiles(parent)
+    return _local.files
 
 
-def end_images():
-    global _files
-    if _files is not None:
-        _files.cleanup()
-    _files = None
+def end_images(keep=False):
+    """Ends this thread's files; deletes them unless `keep` (a viewport keeps
+    them while its session renders, then calls cleanup itself)."""
+    files = getattr(_local, "files", None)
+    if files is not None and not keep:
+        files.cleanup()
+    _local.files = None
 
 
 def _current_files():
-    return _files if _files is not None else _fallback_files
+    files = getattr(_local, "files", None)
+    return files if files is not None else _fallback_files
 
 
 def _write_bytes(path, data):

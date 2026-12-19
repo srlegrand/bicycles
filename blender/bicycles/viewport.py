@@ -1,0 +1,418 @@
+# SPDX-FileCopyrightText: 2026 Bicycles authors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Rendered viewport shading: the 3D viewport rendered by Bicycles, fur
+included, as Blender's Cycles renders its viewport.
+
+The scene is synced on Blender's UI thread, built by the module in a thread of
+its own (the groom files are read and bound there, the GIL released, so the UI
+keeps running) and rendered by an interactive Bicycles session. Moving the view
+keeps the session and its scene: only the camera and the size change, and
+sampling starts again. Any other change to the scene (an edit, a frame change, a
+setting) syncs and builds the scene again. The session lives in a
+ViewportState, never in the render engine itself, so Blender can free the
+engine whenever it wants; freeing it stops the session.
+
+A test groom (.balb) binds to its skin's rest pose, the skin at the groom's bind
+frame. A viewport cannot change frames while it syncs, so the rest pose is read
+between redraws (read_rests): the scene goes to the bind frame and back, once
+per skin and bind frame."""
+
+import atexit
+import functools
+import math
+import threading
+import time
+
+import bpy
+import numpy as np
+
+from . import sync
+
+# Blender's DEFAULT_SENSOR_WIDTH: the sensor of a viewport that does not look
+# through a camera.
+VIEW_SENSOR = 36.0
+
+# Data blocks whose updates change what the viewport renders. Cameras are left
+# out: the view is read at every redraw.
+_SCENE_TYPES = tuple(getattr(bpy.types, n) for n in (
+    "Object", "Mesh", "Curve", "Curves", "PointCloud", "Volume", "Material", "NodeTree", "Light", "World",
+    "Image", "Collection", "Key", "Armature", "Lattice", "MetaBall", "Texture") if hasattr(bpy.types, n))
+
+# Every state still running, so Blender quitting or the addon going stops them.
+_STATES = set()
+
+
+def _viewplane(half, horizontal, width, height, zoom, shift, offset):
+    """Viewplane in the module's units (as sync.camera_viewplane) of a view
+    `width` by `height` pixels, as Blender's Cycles makes it for its viewport:
+    the size times `zoom`, then the camera's shift and the camera view's
+    offset."""
+    fx, fy = (1.0, height / width) if horizontal else (width / height, 1.0)
+    hx, hy = half * zoom * fx, half * zoom * fy
+    dx = 2.0 * half * shift[0] + 4.0 * half * offset[0] * fx
+    dy = 2.0 * half * shift[1] + 4.0 * half * offset[1] * fy
+    return np.array([-hx + dx, hx + dx, -hy + dy, hy + dy], dtype=np.float32)
+
+
+def view_camera(context, depsgraph):
+    """The viewport's camera, width and height, as scene_description takes
+    them (its `view`). Raises SyncError for a view Bicycles cannot render."""
+    region, rv3d, v3d = context.region, context.region_data, context.space_data
+    width, height = max(1, int(region.width)), max(1, int(region.height))
+    matrix = rv3d.view_matrix.inverted()
+    if rv3d.view_perspective == 'CAMERA':
+        # Looking through the camera: its lens, sensor and shift, with the
+        # view's zoom and offset (Blender's "magic zoom formula").
+        ob = v3d.camera if v3d.use_local_camera and v3d.camera is not None else depsgraph.scene.camera
+        if ob is None:
+            raise sync.SyncError("the scene has no camera")
+        cam = ob.evaluated_get(depsgraph).data
+        f = math.sqrt(2.0) + rv3d.view_camera_zoom / 50.0
+        zoom = 4.0 / (f * f)
+        offset = tuple(rv3d.view_camera_offset)
+        fit = cam.sensor_fit
+        horizontal = (width > height) if fit == 'AUTO' else (fit == 'HORIZONTAL')
+        if cam.type == 'ORTHO':
+            kind, half = 'ORTHO', 0.5 * cam.ortho_scale
+        elif cam.type == 'PERSP':
+            sensor = cam.sensor_height if fit == 'VERTICAL' else cam.sensor_width
+            kind, half = 'PERSP', 0.5 * sensor / max(cam.lens, 1e-6)
+        else:
+            raise sync.SyncError("Bicycles renders perspective and orthographic cameras only")
+        shift = (cam.shift_x, cam.shift_y)
+        clip = (float(cam.clip_start), float(cam.clip_end))
+    else:
+        zoom, shift, offset, horizontal = 2.0, (0.0, 0.0), (0.0, 0.0), width > height
+        lens = max(v3d.lens, 1e-6)
+        if rv3d.view_perspective == 'ORTHO':
+            # As Blender: half the far clip in front of the view and as much
+            # behind it.
+            kind, half = 'ORTHO', 0.5 * rv3d.view_distance * VIEW_SENSOR / lens
+            clip = (-0.5 * float(v3d.clip_end), 0.5 * float(v3d.clip_end))
+        else:
+            kind, half = 'PERSP', 0.5 * VIEW_SENSOR / lens
+            clip = (float(v3d.clip_start), float(v3d.clip_end))
+    return {"width": width, "height": height,
+            "camera": {"matrices": sync.matrix16(matrix), "type": kind,
+                       "viewplane": _viewplane(half, horizontal, width, height, zoom, shift, offset),
+                       "clip_start": clip[0], "clip_end": clip[1]}}
+
+
+def view_key(view):
+    c = view["camera"]
+    return (view["width"], view["height"], c["type"], c["clip_start"], c["clip_end"],
+            c["matrices"].tobytes(), c["viewplane"].tobytes())
+
+
+def _value(v):
+    if isinstance(v, bpy.types.ID):
+        return (type(v).__name__, v.name)
+    if isinstance(v, str):
+        return v
+    try:
+        return tuple(v)
+    except TypeError:
+        return v
+
+
+def _props(group):
+    if group is None:
+        return ()
+    return tuple((p.identifier, _value(getattr(group, p.identifier)))
+                 for p in group.bl_rna.properties if p.identifier != "rna_type")
+
+
+def settings_signature(depsgraph):
+    """What the viewport renders that changes without telling the depsgraph:
+    the addon's own settings (scene, view layer, Fur objects), the frame, Film
+    and the view layer's settings. A change syncs the scene again."""
+    scene, view_layer = depsgraph.scene, depsgraph.view_layer
+    furs = tuple((ob.name, _props(ob.bicycles_fur)) for ob in scene.objects
+                 if getattr(ob, "bicycles_fur", None) is not None and ob.bicycles_fur.enabled)
+    r = scene.render
+    return (scene.frame_current, _props(scene.bicycles), _props(getattr(view_layer, "bicycles", None)), furs,
+            r.film_transparent, view_layer.samples, view_layer.use_sky, view_layer.use_solid,
+            view_layer.material_override.name if view_layer.material_override else "",
+            scene.world.name if scene.world else "", view_layer.world_override.name
+            if getattr(view_layer, "world_override", None) else "")
+
+
+def needs_sync(depsgraph):
+    """Whether these depsgraph updates change what the viewport renders.
+    Selection (a Scene update alone), camera moves and camera settings do not:
+    the view is read at every redraw."""
+    for u in depsgraph.updates:
+        idb = u.id
+        if isinstance(idb, bpy.types.Object) and idb.type == 'CAMERA':
+            continue
+        if isinstance(idb, _SCENE_TYPES):
+            return True
+    return False
+
+
+def forget_edited_rests(depsgraph, frame):
+    """Drops the rest poses of skins edited at `frame` (the frame the viewport
+    last synced): their mesh at the bind frame may have changed too, so it is
+    read again. Updates that come with a frame change are animation, not
+    edits."""
+    if depsgraph.scene.frame_current != frame or not sync.VIEWPORT_RESTS:
+        return []
+    edited = {u.id.original.name for u in depsgraph.updates
+              if isinstance(u.id, bpy.types.Object) and u.is_updated_geometry}
+    dropped = [k for k in sync.VIEWPORT_RESTS if k[0] in edited]
+    for k in dropped:
+        del sync.VIEWPORT_RESTS[k]
+    return dropped
+
+
+def _tag_redraw():
+    wm = bpy.context.window_manager
+    if wm is None:
+        return
+    for win in wm.windows:
+        for area in win.screen.areas:
+            if area.type != 'VIEW_3D':
+                continue
+            for space in area.spaces:
+                if space.type == 'VIEW_3D' and space.shading.type == 'RENDERED':
+                    area.tag_redraw()
+                    break
+
+
+def _tick(state):
+    """Redraws Rendered viewports while a session renders or builds."""
+    if not state.alive:
+        state.ticking = False
+        return None
+    try:
+        _tag_redraw()
+    except (AttributeError, ReferenceError, RuntimeError):
+        pass
+    if state.idle():
+        state.ticking = False
+        return None
+    return 0.1
+
+
+def _read_rests(state, scene_name, keys):
+    """Reads the skins' rest poses: the scene at each bind frame, then back.
+    Runs from a timer, between redraws, where changing frames is allowed."""
+    if not state.alive:
+        return None
+    scene = bpy.data.scenes.get(scene_name)
+    if scene is None:
+        state.rest_error = "the scene %s is gone" % scene_name
+        state.reading_rests = False
+        return None
+    screen = bpy.context.screen
+    if screen is not None and screen.is_animation_playing:
+        return 0.5  # Not while playing: try again once it stops.
+    frame, subframe = scene.frame_current, scene.frame_subframe
+    read = {}
+    try:
+        for bind in sorted({b for _, b in keys}):
+            scene.frame_set(bind)
+            dg = bpy.context.evaluated_depsgraph_get()
+            for name, b in keys:
+                if b != bind:
+                    continue
+                ob = bpy.data.objects.get(name)
+                p = sync.evaluated_positions(ob.evaluated_get(dg)) if ob is not None else None
+                read[(name, b)] = p if p is not None else False
+    except (RuntimeError, ReferenceError) as e:
+        state.rest_error = "the skins' rest poses could not be read: %s" % e
+        state.reading_rests = False
+        return None
+    finally:
+        scene.frame_set(frame, subframe=subframe)
+    sync.VIEWPORT_RESTS.update(read)
+    state.rests_read.update(read)
+    state.reading_rests = False
+    state.need_sync = True
+    _tag_redraw()
+    return None
+
+
+class ViewportState:
+    """A Rendered viewport's session, built in a thread of its own. Nothing here
+    refers to the render engine."""
+
+    def __init__(self, module):
+        self.module = module
+        self.lock = threading.Lock()
+        self.alive = True
+        self.generation = 0
+        self.session = None
+        # Image files (packed and generated images) the session reads, kept
+        # until it stops.
+        self.files = None
+        self.building = False
+        self.threads = []
+        self.error = ""
+        self.status = ""
+        self.done = False
+        self.seq = 0
+        self.frame = None  # (width, height, float32 RGBA pixels)
+        self.frame_new = False
+        self.view = None  # the view the session renders
+        self.reset_time = 0.0
+        self.seq_at_reset = 0
+        self.need_sync = True
+        self.signature = None
+        # The frame the scene was last synced at.
+        self.synced_frame = None
+        self.reading_rests = False
+        # The frame changes reading the rest poses are not edits.
+        self.ignore_updates = False
+        self.rests_read = {}
+        self.rest_error = ""
+        self.ticking = False
+        # Lines the session logged (warnings, errors) not shown yet, and all
+        # of them since the last build.
+        self.log_new = []
+        self.log = []
+        _STATES.add(self)
+
+    def idle(self):
+        return not (self.building or self.reading_rests or self.need_sync or
+                    (self.session is not None and not self.done))
+
+    def wake(self):
+        if not self.ticking and self.alive:
+            self.ticking = True
+            bpy.app.timers.register(functools.partial(_tick, self), first_interval=0.1)
+
+    def start(self, desc, view, files):
+        """Stops the session running (in the builder thread) and builds the
+        new one from `desc`, which reads `files`."""
+        with self.lock:
+            self.generation += 1
+            gen, old, old_files = self.generation, self.session, self.files
+            self.session, self.files = None, None
+            self.building = True
+            self.error = ""
+            self.done = False
+        t = threading.Thread(target=self._build, args=(desc, view, files, gen, old, old_files),
+                             name="Bicycles viewport")
+        self.threads = [x for x in self.threads if x.is_alive()] + [t]
+        t.start()
+        self.wake()
+
+    def _build(self, desc, view, files, gen, old, old_files):
+        module = self.module
+        if old is not None:
+            module.viewport_stop(old)
+            old = None
+        if old_files is not None:
+            old_files.cleanup()
+        with self.lock:
+            current = gen == self.generation and self.alive
+        session, error = None, ""
+        if current:
+            try:
+                session = module.viewport_start(desc)
+            except (ValueError, RuntimeError, TypeError, MemoryError) as e:
+                error = str(e) or type(e).__name__
+        with self.lock:
+            if gen == self.generation and self.alive:
+                self.session, session = session, None
+                self.files, files = files, None
+                self.building = False
+                self.error = error
+                self.status = "" if error else "Starting"
+                self.view = view_key(view)
+                self.seq = 0
+                self.seq_at_reset = 0
+                self.log = []
+                self.reset_time = time.monotonic()
+        if session is not None:
+            # Superseded by a newer build, or the viewport closed meanwhile.
+            module.viewport_stop(session)
+        if files is not None:
+            files.cleanup()
+
+    def stop(self, wait=True):
+        """Stops the session and any build; with `wait`, until they are gone."""
+        with self.lock:
+            self.alive = False
+            self.generation += 1
+            session, self.session = self.session, None
+            files, self.files = self.files, None
+        if session is not None:
+            self.module.viewport_stop(session)
+        if files is not None:
+            files.cleanup()
+        if wait:
+            for t in self.threads:
+                if t is not threading.current_thread():
+                    t.join()
+        self.threads = []
+        _STATES.discard(self)
+
+    def show(self, view):
+        """Hands the view to the session when it moved, at most once per new
+        frame or 0.25 s while it keeps moving, and takes the latest pixels."""
+        with self.lock:
+            session = self.session
+        if session is None:
+            return
+        module = self.module
+        key = view_key(view)
+        now = time.monotonic()
+        if key != self.view and (self.seq != self.seq_at_reset or now - self.reset_time > 0.25):
+            try:
+                moved = module.viewport_view(session, view["camera"], view["width"], view["height"])
+            except (ValueError, RuntimeError) as e:
+                self.error = str(e)
+                moved = False
+            if moved:
+                self.view = key
+                self.reset_time = now
+                self.seq_at_reset = self.seq
+                self.done = False
+        r = module.viewport_poll(session, self.seq)
+        if r is None:
+            return
+        self.status = r.get("status", "")
+        lines = r.get("log") or []
+        self.log_new.extend(lines)
+        self.log.extend(lines)
+        if r.get("error"):
+            self.error = r["error"]
+        self.done = bool(r.get("done")) and self.view == key
+        if "pixels" in r:
+            x, y, w, h = r["rect"]
+            self.seq = r["seq"]
+            if x == 0 and y == 0 and w > 0 and h > 0:
+                self.frame = (w, h, r["pixels"])
+                self.frame_new = True
+
+
+def stop_all():
+    for state in list(_STATES):
+        state.stop()
+
+
+atexit.register(stop_all)
+
+
+class ViewportDraw:
+    """The latest frame as a texture, drawn in display space."""
+
+    def __init__(self):
+        self.texture = None
+        self.size = None
+
+    def update(self, w, h, pixels):
+        import gpu
+        data = gpu.types.Buffer('FLOAT', w * h * 4, np.frombuffer(pixels, dtype=np.float32))
+        self.texture = gpu.types.GPUTexture((w, h), format='RGBA16F', data=data)
+        self.size = (w, h)
+
+    def draw(self):
+        if self.texture is None:
+            return
+        from gpu_extras.presets import draw_texture_2d
+        draw_texture_2d(self.texture, (0, 0), self.size[0], self.size[1])

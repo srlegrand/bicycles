@@ -26,10 +26,11 @@ if "bpy" in locals():
     importlib.reload(properties)
     importlib.reload(passes)
     importlib.reload(sync)
+    importlib.reload(viewport)
     importlib.reload(engine)
     importlib.reload(ui)
 else:
-    from . import properties, passes, sync, engine, ui
+    from . import properties, passes, sync, viewport, engine, ui
 
 import bpy  # noqa: E402
 
@@ -44,6 +45,7 @@ def register():
 
 
 def unregister():
+    viewport.stop_all()
     ui.unregister()
     properties.unregister()
     for c in reversed(_classes):

@@ -4,6 +4,7 @@
 
 """The BICYCLES render engine."""
 
+import functools
 import glob
 import importlib.util
 import os
@@ -13,7 +14,7 @@ import time
 import bpy
 import numpy as np
 
-from . import passes, shading, sync
+from . import passes, shading, sync, viewport
 
 _module = None
 _module_error = None
@@ -71,6 +72,139 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         LAST["error"] = message
         self.report({'ERROR'}, "Bicycles: " + message)
         print("Bicycles error: " + message, file=sys.stderr)
+
+    # Rendered viewport shading (viewport.py). The session lives in a
+    # ViewportState, stopped when Blender frees the engine.
+    _vp = None
+    _vp_draw = None
+
+    def __del__(self):
+        state = getattr(self, "_vp", None)
+        if state is not None:
+            state.stop()
+
+    def _viewport_state(self):
+        if self._vp is None:
+            module, error = load_module()
+            if module is not None and not hasattr(module, "viewport_start"):
+                module, error = None, ("The Bicycles module in %s predates Rendered viewports: run ./build.sh "
+                                       "again" % lib_dir())
+            if module is None:
+                self._viewport_fail(error)
+                return None
+            self._vp = viewport.ViewportState(module)
+            self._vp_draw = viewport.ViewportDraw()
+        return self._vp
+
+    def _viewport_fail(self, message):
+        # Shown where Blender's Cycles shows its own viewport errors, and kept
+        # in LAST for scripts.
+        LAST["viewport_error"] = message
+        self.update_stats("", "Bicycles: " + message)
+
+    def view_update(self, context, depsgraph):
+        state = self._viewport_state()
+        if state is None:
+            return
+        if state.ignore_updates:
+            # The frame changes that read the skins' rest poses.
+            state.ignore_updates = False
+        elif viewport.needs_sync(depsgraph):
+            state.need_sync = True
+            viewport.forget_edited_rests(depsgraph, state.synced_frame)
+        self._viewport_sync(context, depsgraph)
+
+    def view_draw(self, context, depsgraph):
+        state = self._viewport_state()
+        if state is None:
+            return
+        self._viewport_sync(context, depsgraph)
+        try:
+            view = viewport.view_camera(context, depsgraph)
+        except sync.SyncError as e:
+            state.error = str(e)
+            view = None
+        if view is not None:
+            state.show(view)
+        if state.frame is not None:
+            import gpu
+            if state.frame_new:
+                self._vp_draw.update(*state.frame)
+                state.frame_new = False
+            gpu.state.blend_set('ALPHA_PREMULT')
+            self.bind_display_space_shader(depsgraph.scene)
+            self._vp_draw.draw()
+            self.unbind_display_space_shader()
+            gpu.state.blend_set('NONE')
+        for line in state.log_new:
+            self.report({'WARNING'} if line.startswith("Warning") else {'ERROR'}, "Bicycles " + line)
+        state.log_new = []
+        LAST["viewport_log"] = list(state.log)
+        message = state.error or state.rest_error
+        if message:
+            self._viewport_fail(message)
+        elif state.reading_rests:
+            self.update_stats("", "Bicycles | Reading the skins' rest poses")
+        elif state.building:
+            self.update_stats("", "Bicycles | Building the scene")
+        else:
+            self.update_stats("", "Bicycles | " + (state.status or "Starting"))
+        if not state.idle():
+            state.wake()
+
+    def _viewport_sync(self, context, depsgraph):
+        """Syncs the scene and builds the session again when the scene or a
+        setting changed."""
+        state = self._vp
+        signature = viewport.settings_signature(depsgraph)
+        if signature != state.signature:
+            state.need_sync = True
+        if not state.need_sync or state.reading_rests:
+            return
+        state.signature = signature
+        state.synced_frame = depsgraph.scene.frame_current
+        state.need_sync = False
+        state.rest_error = ""
+        state.error = ""
+        LAST.pop("viewport_error", None)
+        try:
+            view = viewport.view_camera(context, depsgraph)
+        except sync.SyncError as e:
+            state.error = str(e)
+            return
+        files = shading.begin_images(TEST_TEMP_DIR)
+        try:
+            desc, warnings = sync.scene_description(self, depsgraph, state.module, view)
+        except sync.NeedRest as e:
+            files.cleanup()
+            again = [k for k in e.keys if k in state.rests_read]
+            if again:
+                # Read once already and still not the skin's mesh: its vertex
+                # count changes between the bind frame and this one.
+                state.error = "Fur on %s: the skin's mesh at frame %d is not its mesh at this frame: the " \
+                              "groom cannot be bound to it" % again[0]
+                return
+            state.reading_rests = True
+            state.ignore_updates = True
+            bpy.app.timers.register(functools.partial(viewport._read_rests, state, depsgraph.scene.name,
+                                                      list(e.keys)), first_interval=0.0)
+            state.wake()
+            return
+        except sync.SyncError as e:
+            files.cleanup()
+            state.error = str(e)
+            return
+        except Exception:
+            files.cleanup()
+            raise
+        finally:
+            shading.end_images(keep=True)
+        for w in warnings:
+            self.report({'WARNING'}, "Bicycles: " + w)
+        LAST["viewport_warnings"] = list(warnings)
+        if TEST_TEMP_DIR is not None:
+            desc["temp_dir"] = TEST_TEMP_DIR
+        state.start(desc, view, files)
 
     def update_render_passes(self, scene=None, renderlayer=None):
         passes.register_passes(self, scene, renderlayer)

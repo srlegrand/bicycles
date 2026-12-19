@@ -36,6 +36,14 @@ class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
         layout.prop(s, "samples")
         layout.prop(s, "seed")
         layout.prop(s, "threads")
+        # The Rendered viewport's own, as Blender's Cycles has them.
+        layout.separator()
+        row = layout.row(heading="Viewport Noise Threshold")
+        row.prop(s, "use_preview_adaptive_sampling", text="")
+        sub = row.row()
+        sub.active = s.use_preview_adaptive_sampling
+        sub.prop(s, "preview_adaptive_threshold", text="")
+        layout.prop(s, "preview_samples")
         # As Blender's Cycles: shown once a view layer overrides the samples.
         if any(vl.samples > 0 for vl in context.scene.view_layers):
             layout.separator()
