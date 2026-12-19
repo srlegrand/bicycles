@@ -183,13 +183,26 @@ if [ "$TEST" = 1 ]; then
   }
   if [ -f "$ALAB_DIR/stoat_1030_from_1024.balb" ]; then
     mkdir -p build/linux/out/alab
-    if "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -v "$ALAB_DIR":/alab:ro,Z -w /src "$IMAGE" \
-      ./build/linux/bin/bicycles_alabtest --input /alab/stoat_1030_from_1024.balb --compare 1 --aim-skin 2 \
-        --width 1280 --samples 32 --output build/linux/out/alab/stoat_1030_standalone.png; then
-      open_image build/linux/out/alab/stoat_1030_standalone.png
-    else
-      echo "bicycles_alabtest on the ALab stoat failed (exit code $?)."
+    # Standalone with motion blur, bound at 1024: frame 1030 and frame 1044, a
+    # 20 frame gap in another payload file. Each compares the fur with ALab's
+    # baked fur of that frame (the numbers go to the log next to the image).
+    if [ ! -f "$ALAB_DIR/stoat_1044_from_1024_motion.balb" ]; then
+      echo "No motion blur exports in $ALAB_DIR yet: run tools/bicycles/alab_prepare.sh again (3.4 GB more)."
     fi
+    for F in 1030 1044; do
+      in=stoat_${F}_from_1024_motion.balb
+      [ "$F" = 1030 ] && [ ! -f "$ALAB_DIR/$in" ] && in=stoat_1030_from_1024.balb
+      [ -f "$ALAB_DIR/$in" ] || continue
+      out=build/linux/out/alab/stoat_${F}_standalone.png
+      if "$ENGINE" run --rm "${USER_ARGS[@]}" -v "$PWD":/src:Z -v "$ALAB_DIR":/alab:ro,Z -w /src "$IMAGE" \
+        ./build/linux/bin/bicycles_alabtest --input "/alab/$in" --compare 1 --aim-skin 2 \
+          --width 1280 --samples 32 --output "$out" >"${out%.png}.log" 2>&1; then
+        grep -E '^(Motion blur|Baked fur moved|Fur against reference, all)' "${out%.png}.log" || true
+        open_image "$out"
+      else
+        echo "bicycles_alabtest on the ALab stoat at frame $F failed (exit code $?), see ${out%.png}.log."
+      fi
+    done
     # Through stock Blender 5.2.0 and the addon, with motion blur: the shot and a close look.
     if find_blender "$PWD"; then
       for view in shot closeup; do
@@ -221,7 +234,7 @@ if [ "$TEST" = 1 ]; then
       echo "GafferBicycles is not built: ./build.sh --gaffer --test also renders the ALab fur through Gaffer."
     fi
   else
-    echo "No ALab data in $ALAB_DIR: tools/bicycles/alab_prepare.sh downloads it (about 8 GB), then"
+    echo "No ALab data in $ALAB_DIR: tools/bicycles/alab_prepare.sh downloads it (about 12 GB), then"
     echo "./build.sh --test renders the ALab fur as well."
   fi
 fi

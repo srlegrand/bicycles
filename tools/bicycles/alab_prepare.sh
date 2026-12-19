@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Downloads the ALab members the fur tests need and exports them:
 #   tools/bicycles/alab_prepare.sh [ALAB_DIR]     (default ~/Software/alab)
-# Writes ALAB_DIR/stoat_1030_from_1024.balb (bicycles_alabtest: frame 1030, fur bound at 1024) and
-# ALAB_DIR/stoat_1024.bfur (the groom alone, for ./gaffer.sh). About 8 GB of ALab members, 1.5 GB of
-# exports. Needs python3 with usd-core, numpy, scipy and opencv-python, and oiiotool.
+# Writes ALAB_DIR/stoat_1030_from_1024.balb (bicycles_alabtest and ./blender.sh: frame 1030, fur bound
+# at 1024), ALAB_DIR/stoat_1024.bfur (the groom alone, for ./gaffer.sh), and for bicycles_alabtest with
+# motion blur (3 motion steps over a shutter of 0.5 frames) stoat_1030_from_1024_motion.balb and
+# stoat_1044_from_1024_motion.balb (frame 1044, in the next payload file but one: a 20 frame gap).
+# About 11.5 GB of ALab members, 3.5 GB of exports. Needs python3 with usd-core, numpy, scipy and opencv-python, and oiiotool.
 # ALab: Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 # ASWF Asset License (https://dpel.aswf.io/alab/alab-license). The data stays outside this repository.
 set -euo pipefail
@@ -20,8 +22,11 @@ if ! python3 -c "import pxr, numpy, scipy, cv2" 2>/dev/null; then
   exit 1
 fi
 FREE_GB=$(df -Pk "$ALAB_DIR" | awk 'NR == 2 { print int($4 / 1048576) }')
-if [ "$FREE_GB" -lt 11 ]; then
-  echo "$ALAB_DIR has $FREE_GB GB free; the ALab members and exports need about 11 GB."
+# About 16 GB in all; what is already there counts.
+HAVE_GB=$(du -sk "$ALAB_DIR" | awk '{ print int($1 / 1048576) }')
+NEED_GB=$((16 - HAVE_GB))
+if [ "$FREE_GB" -lt "$NEED_GB" ]; then
+  echo "$ALAB_DIR has $FREE_GB GB free; the ALab members and exports need about $NEED_GB GB more."
   exit 1
 fi
 
@@ -40,7 +45,7 @@ python3 -I "$TOOLS/alab_zip.py" get "$T" "$ALAB_DIR" \
   'techvar_assets/fragment/geo/modelling/stoat_body01/render_high/mesh/*'
 python3 -I "$TOOLS/alab_zip.py" get "$P" "$ALAB_DIR" baked_procedurals/clip.usd baked_procedurals/clip.manifest.usd \
   baked_procedurals/clip.topology.usd baked_procedurals/stoat.usd baked_procedurals/stoat_body.usda \
-  baked_procedurals/payload/stoat_body_main.1024.usd
+  baked_procedurals/payload/stoat_body_main.1024.usd baked_procedurals/payload/stoat_body_main.1044.usd
 python3 -I "$TOOLS/alab_zip.py" get "$X" "$ALAB_DIR" "$TEX_DIR/stoat_body01_surfaceColor.*.exr"
 
 cd "$ALAB_DIR"
@@ -52,4 +57,14 @@ if [ ! -f stoat_1024.bfur ] || [ ! -f stoat_1030_from_1024.balb ]; then
   mv stoat_1030_from_1024.balb.part stoat_1030_from_1024.balb
   mv stoat_1024.bfur.part stoat_1024.bfur
 fi
+# With motion blur, bound at 1024: frame 1030 (same payload file) and frame 1044 (payload 1044).
+for F in 1030 1044; do
+  if [ ! -f "stoat_${F}_from_1024_motion.balb" ]; then
+    python3 -I "$TOOLS/alab_export.py" --frame "$F" --bind-frame 1024 --motion-steps 3 --shutter 0.5 \
+      --fur baked_procedurals/clip.usd baked_procedurals/stoat.usd \
+      --geo "$GEO" --camera "$CAM" --uvs "$UVS" --texture "$ALAB_DIR/$TEX_DIR/stoat_body01_surfaceColor.<UDIM>.exr" \
+      --output "stoat_${F}_from_1024_motion.balb.part"
+    mv "stoat_${F}_from_1024_motion.balb.part" "stoat_${F}_from_1024_motion.balb"
+  fi
+done
 echo "ALab test data ready in $ALAB_DIR"
