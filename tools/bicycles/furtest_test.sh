@@ -306,6 +306,132 @@ for c in 1 5 10 17 18 19 20; do
     "$BIN" "${LIN[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
 
+# Degradation ladder, last rung: strand LOD, off unless BICYCLES_STRAND_LOD_KEEP
+# allows it (the smallest fraction of a fur's strands it may keep). Each step
+# keeps every second strand of those rendered, twice as wide. Off by default:
+# the linear curves case above that runs out of rungs stops with a clean error
+# and leaves every strand. Allowed down to a quarter, the same case renders 1 in
+# 2 strands, under its cap, the rung in the log and the PNG's metadata; with
+# ribbons (no linear curves rung) it steps down after 2 motion keys. A fraction
+# that does not leave enough (a half, under 0.55 GB) stops with a clean error; a
+# quarter renders there, 1 in 4 strands. The rung is also taken before the
+# fur's keys are made when even 2 motion keys do not fit (200,000 strands at 9
+# motion steps under 0.35 GB). A fraction that is not above 0 and at most 1
+# warns and leaves the rung off; a cancel at any point ends the render.
+check_log ladder_linear_exhausted "^Strand LOD: level 0, 0 strands left out$"
+check_no_log ladder_linear_exhausted "strand LOD"
+check ladder_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_STRAND_LOD_KEEP=0.25 \
+  "$BIN" "${LIN20[@]}" --output "$OUT/ladder_lod.png" "${R[@]}"
+check_log ladder_lod "fur renders every second strand of those it rendered, each twice as wide"
+check_log ladder_lod "renders 200000 of 400000 strands \(strand LOD level 1: 1 in 2, 2 times as wide\)"
+check_log ladder_lod "^Strand LOD: level 1, 200000 strands left out$"
+check_log ladder_lod "^Fur: 200000 strands rendered"
+check_log ladder_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
+check_peak ladder_lod 0.9
+if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_lod.png" > "$OUT/ladder_lod_meta.log" 2>&1; then
+  check_log ladder_lod_meta 'bicycles:degradation: "motion_keys,linear_curves,strand_lod"'
+fi
+check ladder_lod_ribbon 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_STRAND_LOD_KEEP=0.25 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/ladder_lod_ribbon.png" "${R[@]}"
+check_log ladder_lod_ribbon "^Strand LOD: level [12], (200000|300000) strands left out$"
+check_log ladder_lod_ribbon "^Degradation: motion_keys,strand_lod$"
+check_no_log ladder_lod_ribbon "as linear curves"
+check_peak ladder_lod_ribbon 0.9
+check ladder_lod_short 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_STRAND_LOD_KEEP=0.5 \
+  "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_lod_short "^Error: "
+check_log ladder_lod_short "^Strand LOD: level 1, "
+check_peak ladder_lod_short 0.55
+check ladder_lod_deeper 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_STRAND_LOD_KEEP=0.25 \
+  "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_lod_deeper "^Strand LOD: level 2, 300000 strands left out$"
+check_log ladder_lod_deeper "^Fur: 100000 strands rendered"
+check_peak ladder_lod_deeper 0.55
+LE=(--strands 200000 --cvs 16 --motion-steps 9)
+check ladder_lod_early 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.35 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${LE[@]}" --output "$OUT/ladder_lod_early.png" "${R[@]}"
+check_log ladder_lod_early "renders 1 in 2 strands \(strand LOD level 1\) at 2 motion key\(s\), chosen before its keys were made"
+check_log ladder_lod_early "^Strand LOD: level [12], "
+check_log ladder_lod_early "^Degradation: motion_keys,.*strand_lod$"
+check_peak ladder_lod_early 0.35
+check ladder_lod_early_off 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.35 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${LE[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_lod_early_off "^Error: Fur fur: its strands need .* at 2 motion key\(s\), more than the memory budget leaves"
+check_log ladder_lod_early_off "^Strand LOD: level 0, 0 strands left out$"
+check_peak ladder_lod_early_off 0.35
+check ladder_lod_keep_one 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  BICYCLES_STRAND_LOD_KEEP=1 "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
+check_no_log ladder_lod_keep_one "BICYCLES_STRAND_LOD_KEEP"
+check_log ladder_lod_keep_one "^Strand LOD: level 0, 0 strands left out$"
+for v in 0 -0.5 1.5 lots 0.5x; do
+  check "ladder_lod_bad_env_$v" 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+    BICYCLES_STRAND_LOD_KEEP="$v" "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
+  check_log "ladder_lod_bad_env_$v" "BICYCLES_STRAND_LOD_KEEP=$v is not a fraction of strands above 0 and at most 1, strand LOD stays off"
+  check_log "ladder_lod_bad_env_$v" "^Strand LOD: level 0, 0 strands left out$"
+done
+for c in 2 5 7 8 9; do
+  check "ladder_lod_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_STRAND_LOD_KEEP=0.25 \
+    "$BIN" "${LIN20[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
+done
+
+# Strand LOD from the start (--strand-lod, a test hook), whatever the budget:
+# the fur keeps 1 in 2 and 1 in 4 strands, widened as much, and covers about
+# the same area, so the image's mean stays within 2 % of the full fur's. The
+# strands a level keeps do not depend on the chunks (2003 strands in chunks of
+# 1001: 251 + 250 + 0, the last chunk keeping none); 1 in 256 of 100 strands
+# is one. Shared instances, a subdivision skin, a render made again after the
+# host data is released (the same picture), no skin, an empty groom and bad
+# values.
+check_mean_close() {
+  local name="$1" a="$2" b="$3" tol="$4" ma mb
+  ma=$("${RUN[@]}" oiiotool --stats "$a" 2>/dev/null | sed -n 's/^ *Stats Avg: \([0-9.]*\) .*/\1/p' | head -1)
+  mb=$("${RUN[@]}" oiiotool --stats "$b" 2>/dev/null | sed -n 's/^ *Stats Avg: \([0-9.]*\) .*/\1/p' | head -1)
+  if [ -n "$ma" ] && [ -n "$mb" ] && awk -v a="$ma" -v b="$mb" -v t="$tol" 'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d <= t * b) }'; then
+    echo "ok    $name mean $ma against $mb"
+  else
+    echo "FAIL  $name: mean ${ma:-unknown} against ${mb:-unknown}, more than $tol apart"
+    FAILED=1
+  fi
+}
+LODP=(--strands 50000 --cvs 8 --samples 16 --width 320 --height 240)
+for l in 0 1 2; do
+  check "lod_level_$l" 0 "$BIN" "${LODP[@]}" --strand-lod "$l" --output "$OUT/lod_level_$l.png"
+done
+check_log lod_level_0 "^Strand LOD: level 0, 0 strands left out$"
+check_log lod_level_0 "^Degradation: none$"
+check_log lod_level_1 "^Fur: 25000 strands rendered"
+check_log lod_level_1 "^Strand LOD: level 1, 25000 strands left out$"
+check_log lod_level_1 "^Degradation: strand_lod$"
+check_log lod_level_2 "^Fur: 12500 strands rendered"
+check_log lod_level_2 "^Strand LOD: level 2, 37500 strands left out$"
+if command -v oiiotool >/dev/null; then
+  check_mean_close lod_level_1_coverage "$OUT/lod_level_1.png" "$OUT/lod_level_0.png" 0.02
+  check_mean_close lod_level_2_coverage "$OUT/lod_level_2.png" "$OUT/lod_level_0.png" 0.02
+fi
+check lod_chunks 0 "$BIN" --strands 2003 --cvs 8 --chunk 1001 --strand-lod 2 --output "$OUT/x.png" "${R[@]}"
+check_log lod_chunks "^Fur: 501 strands rendered"
+check_log lod_chunks "^Strand LOD: level 2, 1502 strands left out$"
+check lod_one_strand 0 "$BIN" --strands 100 --cvs 8 --strand-lod 8 --output "$OUT/x.png" "${R[@]}"
+check_log lod_one_strand "^Fur: 1 strands rendered"
+check lod_instances 0 "$BIN" --strands 20000 --cvs 8 --instances 3 --camera-distance 9 --strand-lod 1 \
+  --output "$OUT/x.png" "${R[@]}"
+check_log lod_instances "^Fur: 30000 strands rendered"
+check_log lod_instances "^Fur placements: 3, fur Hair nodes: 1$"
+check lod_subdiv 0 "$BIN" --strands 20000 --cvs 8 --subdiv 1 --strand-lod 1 --output "$OUT/x.png" "${R[@]}"
+check_log lod_subdiv "^Fur: 10000 strands rendered"
+check lod_rerender 0 "$BIN" --strands 20000 --cvs 8 --strand-lod 1 --rerender 1 --output "$OUT/lod_rerender.png" "${R[@]}"
+check_log lod_rerender "^Fur: 10000 strands rendered"
+if command -v oiiotool >/dev/null; then
+  check lod_rerender_same_picture 0 "${RUN[@]}" oiiotool "$OUT/lod_rerender.png" "$OUT/lod_rerender_rerender.png" --fail 0 --diff
+fi
+check lod_no_skin 0 "$BIN" --strands 5000 --no-skin 1 --strand-lod 1 --output "$OUT/x.png" "${R[@]}"
+check_log lod_no_skin "^Fur: 0 strands rendered"
+check lod_empty_groom 0 "$BIN" --strands 0 --strand-lod 3 --output "$OUT/x.png" "${R[@]}"
+check_log lod_empty_groom "^Fur: 0 strands rendered"
+check lod_bad_high 1 "$BIN" --strand-lod 9
+check lod_bad_negative 1 "$BIN" --strand-lod -1
+check lod_bad_text 1 "$BIN" --strand-lod half
+
 # Instances: several objects placing one skin mesh share one fur, made once
 # (one set of Hair nodes, its keys and BVH once), each placement with its own
 # transform and object motion. The same picture as one fur per instance.
