@@ -242,8 +242,13 @@ done
 # of 20,000 with the camera at 1.6, only the 7 chunks on the far side of the
 # sphere are far enough, which a 1.0 GB cap does not leave room for: clean
 # error. Turned off (BICYCLES_LINEAR_CURVE_PIXELS=0), with a tolerance no chunk
-# meets, with ribbons (which keep their shape) and under a cap where even linear
-# curves do not fit, the render stops with a clean error, under the cap.
+# meets and under a cap where even linear curves do not fit, the render stops
+# with a clean error, under the cap. Ribbons (Gaffer's default hair shape) take
+# the rung too, their far chunks becoming round linear curves (since
+# 19/12/2026; before, ribbons had no linear curves rung and the 1.6 GB case
+# stopped with a clean error): the 1.6 GB case renders, its mean within 2 % of
+# the ribbons rendered without a cap; with the camera close 7 of 20 chunks go
+# linear and the rest stay ribbons; under 0.9 GB even linear curves do not fit.
 # Without motion blur linear curves are the first rung after spill. A tolerance
 # that is not a number warns and takes 0.5; a cancel at any point ends the
 # render.
@@ -282,11 +287,38 @@ check_log ladder_linear_strict "^Error: Embree BVH build failed"
 check_no_log ladder_linear_strict "as linear curves"
 check_log ladder_linear_strict "^Linear curves: 0 of 1 chunks, 0 strands$"
 check_peak ladder_linear_strict 1.6
-check ladder_linear_ribbon 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
+check ladder_linear_ribbon 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+  "$BIN" "${LIN[@]}" --hair-shape ribbon --output "$OUT/ladder_linear_ribbon.png" "${R[@]}"
+check_log ladder_linear_ribbon "renders 1 of 1 chunks \(400000 of 400000 strands\) as linear curves.*ribbons become round linear curves"
+check_log ladder_linear_ribbon "^Linear curves: 1 of 1 chunks, 400000 strands$"
+check_log ladder_linear_ribbon "^Degradation: motion_keys,linear_curves$"
+check_log ladder_linear_ribbon "^Fur: 400000 strands rendered"
+check_peak ladder_linear_ribbon 1.6
+if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_linear_ribbon.png" > "$OUT/ladder_linear_ribbon_meta.log" 2>&1; then
+  check_log ladder_linear_ribbon_meta 'bicycles:degradation: "motion_keys,linear_curves"'
+fi
+check ribbon_uncapped 0 "$BIN" "${LIN[@]}" --hair-shape ribbon --output "$OUT/ribbon_uncapped.png" "${R[@]}"
+check_log ribbon_uncapped "^Degradation: none$"
+check ladder_linear_ribbon_near 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
+  "$BIN" "${LIN20[@]}" --hair-shape ribbon --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
+check_log ladder_linear_ribbon_near "renders 7 of 20 chunks \(140000 of 400000 strands\) as linear curves"
+check_log ladder_linear_ribbon_near "^Error: Embree BVH build failed"
+check_peak ladder_linear_ribbon_near 1.0
+check ladder_linear_ribbon_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
-check_log ladder_linear_ribbon "^Error: Embree BVH build failed"
-check_no_log ladder_linear_ribbon "as linear curves"
-check_peak ladder_linear_ribbon 0.9
+check_log ladder_linear_ribbon_exhausted "^Error: Embree BVH build failed"
+check_log ladder_linear_ribbon_exhausted "^Linear curves: 20 of 20 chunks, 400000 strands$"
+check_log ladder_linear_ribbon_exhausted "^Degradation: motion_keys,linear_curves$"
+check_peak ladder_linear_ribbon_exhausted 0.9
+check ladder_linear_ribbon_off 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
+  "$BIN" "${LIN[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
+check_no_log ladder_linear_ribbon_off "as linear curves"
+check_log ladder_linear_ribbon_off "^Degradation: motion_keys$"
+check_peak ladder_linear_ribbon_off 1.6
+for c in 1 5 10 17 18 19 20; do
+  check "ladder_linear_ribbon_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+    "$BIN" "${LIN[@]}" --hair-shape ribbon --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
+done
 check ladder_linear_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
   "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_exhausted "^Error: Embree BVH build failed"
@@ -312,7 +344,7 @@ done
 # the linear curves case above that runs out of rungs stops with a clean error
 # and leaves every strand. Allowed down to a quarter, the same case renders 1 in
 # 2 strands, under its cap, the rung in the log and the PNG's metadata; with
-# ribbons (no linear curves rung) it steps down after 2 motion keys. A fraction
+# ribbons it steps down after 2 motion keys and linear curves. A fraction
 # that does not leave enough (a half, under 0.55 GB) stops with a clean error; a
 # quarter renders there, 1 in 4 strands. The rung is also taken before the
 # fur's keys are made when even 2 motion keys do not fit (200,000 strands at 9
@@ -334,8 +366,8 @@ fi
 check ladder_lod_ribbon 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_STRAND_LOD_KEEP=0.25 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/ladder_lod_ribbon.png" "${R[@]}"
 check_log ladder_lod_ribbon "^Strand LOD: level [12], (200000|300000) strands left out$"
-check_log ladder_lod_ribbon "^Degradation: motion_keys,strand_lod$"
-check_no_log ladder_lod_ribbon "as linear curves"
+check_log ladder_lod_ribbon "^Degradation: motion_keys,linear_curves,strand_lod$"
+check_log ladder_lod_ribbon "ribbons become round linear curves"
 check_peak ladder_lod_ribbon 0.9
 check ladder_lod_short 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_STRAND_LOD_KEEP=0.5 \
   "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
@@ -439,6 +471,10 @@ check_log lod_level_2 "^Strand LOD: level 2, 37500 strands left out$"
 if command -v oiiotool >/dev/null; then
   check_mean_close lod_level_1_coverage "$OUT/lod_level_1.png" "$OUT/lod_level_0.png" 0.02
   check_mean_close lod_level_2_coverage "$OUT/lod_level_2.png" "$OUT/lod_level_0.png" 0.02
+fi
+if command -v oiiotool >/dev/null; then
+  # The ribbons' linear curves rung above, against the ribbons without a cap.
+  check_mean_close ladder_linear_ribbon_picture "$OUT/ladder_linear_ribbon.png" "$OUT/ribbon_uncapped.png" 0.02
 fi
 check lod_chunks 0 "$BIN" --strands 2003 --cvs 8 --chunk 1001 --strand-lod 2 --output "$OUT/x.png" "${R[@]}"
 check_log lod_chunks "^Fur: 501 strands rendered"
