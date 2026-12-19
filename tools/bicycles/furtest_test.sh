@@ -346,26 +346,29 @@ for c in 1 5 10 17 18 19 20; do
 done
 
 # The same ladder with the keys shared (the default): 400,000 strands of 16
-# points with 3 motion steps fit 1.6 GB at 2 motion keys; under 1.45 GB they
+# points with 3 motion steps fit 1.6 GB at 2 motion keys; under 1.2 GB they
 # take 2 motion keys, then linear curves, the hair changing from the padded
 # Catmull-Rom layout to the linear one (its tables filled again, its BVH built
 # again), in both shapes, the same picture as the copied render's under 1.6 GB;
-# under 1.2 GB linear curves are not enough (clean error), and strand LOD
-# allowed renders 1 in 2 strands; cancels during the change of layout.
+# under 1.0 GB linear curves are not enough (clean error), and strand LOD
+# allowed renders 1 in 2 strands; cancels during the change of layout. These
+# caps were 1.45 and 1.2 GB until the fur's keys were freed before the BVH
+# build (plan item 4, slice 2, 19/12/2026): under 1.45 GB the fur now renders
+# at 2 motion keys, and under 1.2 GB with linear curves.
 check ladder_shared_keys_fit 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_shared_keys_fit "^Degradation: motion_keys$"
 check_peak ladder_shared_keys_fit 1.6
 for shape in thick ribbon; do
-  check "ladder_shared_linear_$shape" 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.45 \
+  check "ladder_shared_linear_$shape" 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 \
     "$BIN" "${LIN[@]}" --hair-shape "$shape" --output "$OUT/ladder_shared_linear_$shape.png" "${R[@]}"
   check_log "ladder_shared_linear_$shape" "Embree reads the keys of 1 curve geometries"
   check_log "ladder_shared_linear_$shape" "^Linear curves: 1 of 1 chunks, 400000 strands$"
   check_log "ladder_shared_linear_$shape" "^Degradation: motion_keys,linear_curves$"
   check_log "ladder_shared_linear_$shape" "^Fur: 400000 strands rendered"
-  check_peak "ladder_shared_linear_$shape" 1.45
+  check_peak "ladder_shared_linear_$shape" 1.2
   for c in 2 4 8; do
-    check "ladder_shared_linear_${shape}_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.45 \
+    check "ladder_shared_linear_${shape}_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 \
       "$BIN" "${LIN[@]}" --hair-shape "$shape" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
   done
 done
@@ -373,16 +376,16 @@ if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
   check ladder_shared_linear_mean 0 "${RUN[@]}" oiiotool "$OUT/ladder_shared_linear_thick.png" \
     "$OUT/ladder_linear.png" --fail 0 --diff
 fi
-check ladder_shared_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 \
+check ladder_shared_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_shared_exhausted "^Error: Embree BVH build failed"
 check_log ladder_shared_exhausted "^Degradation: motion_keys,linear_curves$"
-check_peak ladder_shared_exhausted 1.2
-check ladder_shared_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 BICYCLES_STRAND_LOD_KEEP=0.25 \
+check_peak ladder_shared_exhausted 1.0
+check ladder_shared_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 BICYCLES_STRAND_LOD_KEEP=0.25 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_shared_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
 check_log ladder_shared_lod "^Fur: 200000 strands rendered"
-check_peak ladder_shared_lod 1.2
+check_peak ladder_shared_lod 1.0
 
 # Embree reads curves' keys from Cycles' curve key table instead of copying
 # them into vertex buffers of its own (plan item 3;
@@ -399,6 +402,10 @@ check_peak ladder_shared_lod 1.2
 # 0.75 GB stops with a clean error (as 0.7 and 0.8 GB did, 19/12/2026). Under
 # 0.7 GB, the cap until slice 2, the shared render stopped with a clean error
 # in 1 of 12 runs since the ribbons' keys are shared before the rung too.
+# Since the fur's keys are freed before the BVH build (plan item 4, slice 2,
+# 19/12/2026) the shared render fits 0.75 GB at spill and 2 motion keys, and
+# under 0.5 GB rendered once in 2 runs: the shared case takes the linear
+# curves rung under 0.6 GB, and the tiny cap is 0.4 GB (was 0.5).
 # A ladder making 7 of 20 chunks linear shares all 20 (the 13 Catmull-Rom
 # chunks in the padded layout since slice 2). The wrong
 # way: a tiny cap, an empty groom, no skin, 1 and 2 control points, strand LOD,
@@ -456,8 +463,11 @@ for shape in thick ribbon; do
     check "share_${shape}_lod_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
       "$BIN" --strands 20000 --cvs 8 --hair-shape "$shape" --strand-lod 2 --motion 1 \
       --output "$OUT/share_${shape}_lod_$v.png" "${R[@]}"
+    # Without motion: a subdivision skin with deformation blur renders a little
+    # differently from run to run in this build, with or without fur, keys kept
+    # or freed (2 runs of the same command differed on 156 pixels, 19/12/2026).
     check "share_${shape}_subdiv_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
-      "$BIN" --strands 20000 --cvs 8 --hair-shape "$shape" --subdiv 1 --motion 1 \
+      "$BIN" --strands 20000 --cvs 8 --hair-shape "$shape" --subdiv 1 --motion 0 \
       --output "$OUT/share_${shape}_subdiv_$v.png" "${R[@]}"
   done
   for name in m0 m1 rerender two_cv lod subdiv; do
@@ -492,11 +502,11 @@ for shape in thick ribbon; do
   done
 done
 SCRATCHED=(env BICYCLES_SCRATCH="$OUT" BICYCLES_MEMORY_HEADROOM_GB=0.05)
-check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.75 \
+check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.6 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill.png" "${R[@]}"
 check_log share_ladder_spill "Embree reads the keys of 20 curve geometries"
 check_log share_ladder_spill "^Degradation: spill,motion_keys,linear_curves$"
-check_peak share_ladder_spill 0.75
+check_peak share_ladder_spill 0.6
 check share_ladder_spill_copied 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_EMBREE_SHARE_KEYS=0 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_spill_copied "^Error: Embree BVH build failed"
@@ -508,11 +518,11 @@ if command -v oiiotool >/dev/null; then
   check share_ladder_spill_same_picture 0 "${RUN[@]}" oiiotool "$OUT/share_ladder_spill.png" \
     "$OUT/share_ladder_spill_copied_roomier.png" --fail 0 --diff
 fi
-check share_ladder_spill_tiny 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.5 \
+check share_ladder_spill_tiny 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.4 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_spill_tiny "^Error: "
-check_peak share_ladder_spill_tiny 0.5
-check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
+check_peak share_ladder_spill_tiny 0.4
+check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
   "$BIN" "${LIN20[@]}" --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_few_linear "^Linear curves: 7 of 20 chunks, 140000 strands$"
 check_log share_ladder_few_linear "Embree reads the keys of 20 curve geometries"
@@ -541,43 +551,45 @@ check share_rerender_cancelled 3 "$BIN" "${SHL[@]}" --motion 1 --rerender 1 --re
 # allows it (the smallest fraction of a fur's strands it may keep). Each step
 # keeps every second strand of those rendered, twice as wide. Off by default:
 # the linear curves case above that runs out of rungs stops with a clean error
-# and leaves every strand. Allowed down to a quarter, the same case renders 1 in
-# 2 strands, under its cap, the rung in the log and the PNG's metadata; with
+# and leaves every strand. Allowed down to a quarter, the same fur renders 1 in
+# 2 strands under 0.65 GB, the rung in the log and the PNG's metadata; with
 # ribbons it steps down after 2 motion keys and linear curves. A fraction
-# that does not leave enough (a half, under 0.55 GB) stops with a clean error; a
-# quarter renders there, 1 in 4 strands. The rung is also taken before the
+# that does not leave enough (a half, under 0.45 GB) stops with a clean error; a
+# quarter renders there, 1 in 4 strands. These caps were 0.9 and 0.55 GB until
+# the fur's keys were freed before the BVH build (plan item 4, slice 2,
+# 19/12/2026), which lets the fur fit there with fewer rungs. The rung is also taken before the
 # fur's keys are made when even 2 motion keys do not fit (200,000 strands at 9
 # motion steps under 0.35 GB). A fraction that is not above 0 and at most 1
 # warns and leaves the rung off; a cancel at any point ends the render.
 check_log ladder_linear_exhausted "^Strand LOD: level 0, 0 strands left out$"
 check_no_log ladder_linear_exhausted "strand LOD"
-check ladder_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_STRAND_LOD_KEEP=0.25 \
+check ladder_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.65 BICYCLES_STRAND_LOD_KEEP=0.25 \
   "$BIN" "${LIN20[@]}" --output "$OUT/ladder_lod.png" "${R[@]}"
 check_log ladder_lod "fur renders every second strand of those it rendered, each twice as wide"
 check_log ladder_lod "renders 200000 of 400000 strands \(strand LOD level 1: 1 in 2, 2 times as wide\)"
 check_log ladder_lod "^Strand LOD: level 1, 200000 strands left out$"
 check_log ladder_lod "^Fur: 200000 strands rendered"
 check_log ladder_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
-check_peak ladder_lod 0.9
+check_peak ladder_lod 0.65
 if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_lod.png" > "$OUT/ladder_lod_meta.log" 2>&1; then
   check_log ladder_lod_meta 'bicycles:degradation: "motion_keys,linear_curves,strand_lod"'
 fi
-check ladder_lod_ribbon 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_STRAND_LOD_KEEP=0.25 \
+check ladder_lod_ribbon 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.65 BICYCLES_STRAND_LOD_KEEP=0.25 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/ladder_lod_ribbon.png" "${R[@]}"
 check_log ladder_lod_ribbon "^Strand LOD: level [12], (200000|300000) strands left out$"
 check_log ladder_lod_ribbon "^Degradation: motion_keys,linear_curves,strand_lod$"
 check_log ladder_lod_ribbon "ribbons become round linear curves"
-check_peak ladder_lod_ribbon 0.9
-check ladder_lod_short 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_STRAND_LOD_KEEP=0.5 \
+check_peak ladder_lod_ribbon 0.65
+check ladder_lod_short 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_STRAND_LOD_KEEP=0.5 \
   "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_lod_short "^Error: "
 check_log ladder_lod_short "^Strand LOD: level 1, "
-check_peak ladder_lod_short 0.55
-check ladder_lod_deeper 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_STRAND_LOD_KEEP=0.25 \
+check_peak ladder_lod_short 0.45
+check ladder_lod_deeper 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_STRAND_LOD_KEEP=0.25 \
   "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_lod_deeper "^Strand LOD: level 2, 300000 strands left out$"
 check_log ladder_lod_deeper "^Fur: 100000 strands rendered"
-check_peak ladder_lod_deeper 0.55
+check_peak ladder_lod_deeper 0.45
 LE=(--strands 200000 --cvs 16 --motion-steps 9)
 check ladder_lod_early 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.35 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${LE[@]}" --output "$OUT/ladder_lod_early.png" "${R[@]}"
@@ -933,9 +945,118 @@ check_log release_tiny_cap "over the memory budget"
 check release_tiny_cap_render 2 env BICYCLES_MEMORY_CAP_GB=0.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SCRATCH= \
   "$BIN" "${L[@]}" --rerender 1 --output "$OUT/x.png" "${R[@]}"
 check_log release_tiny_cap_render "^Error: "
-check_log release_tiny_cap_render "^Fur host data released: no"
+# The keys were freed before the BVH build; the rest is never released after
+# an error (0.0 MiB released after the scene update).
+check_log release_tiny_cap_render "^Fur host data released: (no|yes), 0\.0 MiB$"
 check release_cancelled 3 "$BIN" --strands 20000 --cvs 8 --samples 100000 --width 160 --height 120 \
   --rerender 1 --cancel-after 3 --output "$OUT/x.png"
+# Final renders also free the fur's keys before the BVH build when Embree
+# reads them from the curve key table (plan item 4, slice 2): linear curves,
+# Catmull-Rom curves and ribbons give the same picture to the pixel as keeping
+# the keys (`--keep-host-data 1`) and as Embree copying them
+# (BICYCLES_EMBREE_SHARE_KEYS=0, which frees nothing early), and the render's
+# memory peak, during the BVH build, drops by at least half of what was freed.
+# Instances sharing one fur (a BVH of its own, whose bounds are kept from
+# before the keys were freed), a subdivision skin and a render made again after
+# an edit give the same picture as keeping the keys. The degradation ladder's
+# linear curves rung, which the BVH build asks for after the keys are freed,
+# reads what was measured of each chunk before: the same 7 of 20 chunks go
+# linear as when the keys are kept. And the wrong way: cancels while the BVHs
+# build, a tiny cap, an empty groom, no skin and 1 control point strands.
+EB=(--strands 200000 --cvs 16 --motion-steps 5 --samples 4 --width 160 --height 120)
+for shape in linear thick ribbon; do
+  check "early_$shape" 0 "$BIN" "${EB[@]}" --hair-shape "$shape" --output "$OUT/early_$shape.png"
+  check_log "early_$shape" "^Fur keys freed before the BVH build: [1-9][0-9.]* MiB$"
+  check_log "early_$shape" "^Fur host data released: yes"
+  check "early_${shape}_keep" 0 "$BIN" "${EB[@]}" --hair-shape "$shape" --keep-host-data 1 \
+    --output "$OUT/early_${shape}_keep.png"
+  check_log "early_${shape}_keep" "^Fur keys freed before the BVH build: 0.0 MiB$"
+  check "early_${shape}_copied" 0 env BICYCLES_EMBREE_SHARE_KEYS=0 "$BIN" "${EB[@]}" --hair-shape "$shape" \
+    --output "$OUT/early_${shape}_copied.png"
+  check_log "early_${shape}_copied" "^Fur keys freed before the BVH build: 0.0 MiB$"
+  check_log "early_${shape}_copied" "^Fur host data released: yes"
+  if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+    check "early_${shape}_same_as_kept" 0 "${RUN[@]}" oiiotool "$OUT/early_$shape.png" \
+      "$OUT/early_${shape}_keep.png" --fail 0 --diff
+    check "early_${shape}_same_as_copied" 0 "${RUN[@]}" oiiotool "$OUT/early_$shape.png" \
+      "$OUT/early_${shape}_copied.png" --fail 0 --diff
+  fi
+  freed=$(sed -n 's/^Fur keys freed before the BVH build: \([0-9.]*\) MiB$/\1/p' "$OUT/early_$shape.log")
+  peak=$(sed -n 's/^Peak anonymous RSS \([0-9.]*\) MiB$/\1/p' "$OUT/early_$shape.log" | tail -1)
+  peak_keep=$(sed -n 's/^Peak anonymous RSS \([0-9.]*\) MiB$/\1/p' "$OUT/early_${shape}_keep.log" | tail -1)
+  if [ -n "$freed" ] && [ -n "$peak" ] && [ -n "$peak_keep" ] &&
+    awk -v f="$freed" -v p="$peak" -v k="$peak_keep" 'BEGIN { exit !(k - p >= 0.5 * f) }'; then
+    echo "ok    early_$shape peak anonymous RSS $peak MiB, kept $peak_keep MiB ($freed MiB freed before the BVH build)"
+  else
+    echo "FAIL  early_$shape peak anonymous RSS ${peak:-unknown} MiB, kept ${peak_keep:-unknown} MiB, ${freed:-unknown} MiB freed before the BVH build"
+    FAILED=1
+  fi
+done
+for c in "instances:--instances 3 --camera-distance 9" "subdiv:--subdiv 1 --motion 0" \
+  "chunks:--chunk 7000" "static:--motion 0 --skin-offset 0.4"; do
+  name=${c%%:*}
+  read -r -a extra <<< "${c#*:}"
+  check "early_$name" 0 "$BIN" --strands 20000 --cvs 8 "${extra[@]}" --output "$OUT/early_$name.png" "${R[@]}"
+  check_log "early_$name" "^Fur keys freed before the BVH build: [1-9][0-9.]* MiB$"
+  check "early_${name}_keep" 0 "$BIN" --strands 20000 --cvs 8 "${extra[@]}" --keep-host-data 1 \
+    --output "$OUT/early_${name}_keep.png" "${R[@]}"
+  if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+    check "early_${name}_same_as_kept" 0 "${RUN[@]}" oiiotool "$OUT/early_$name.png" \
+      "$OUT/early_${name}_keep.png" --fail 0 --diff
+  fi
+done
+check_log early_instances "^Fur placements: 3, fur Hair nodes: 1$"
+check early_rerender 0 "$BIN" --strands 20000 --cvs 8 --hair-shape ribbon --rerender 1 \
+  --output "$OUT/early_rerender.png" "${R[@]}"
+check_log early_rerender "^Fur keys freed before the BVH build: [1-9][0-9.]* MiB$"
+if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+  check early_rerender_same_picture 0 "${RUN[@]}" oiiotool "$OUT/early_rerender.png" \
+    "$OUT/early_rerender_rerender.png" --fail 0 --diff
+fi
+for keep in 0 1; do
+  check "early_few_linear_keep$keep" 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+    BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_KEEP_FUR_HOST_DATA=$keep \
+    "$BIN" --strands 400000 --cvs 16 --chunk 20000 --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
+  check_log "early_few_linear_keep$keep" "renders 7 of 20 chunks \(140000 of 400000 strands\) as linear curves"
+  check_log "early_few_linear_keep$keep" "^Error: Embree BVH build failed"
+  check_peak "early_few_linear_keep$keep" 0.9
+done
+check_log early_few_linear_keep0 "^Fur keys freed before the BVH build: [1-9][0-9.]* MiB$"
+check_log early_few_linear_keep1 "^Fur keys freed before the BVH build: 0.0 MiB$"
+# The degradation ladder after the keys were freed: each rung frees the
+# chunks' BVHs from the failed build and, the keys being made again from
+# nothing, the curve key table, so the room is there. Without a scratch
+# directory the same fur renders under caps where keeping the keys stops with
+# a clean error: in 20 chunks with the camera close under 1.0 GB (2 motion
+# keys), in one chunk under 1.2 GB (2 motion keys and linear curves).
+for c in "near:1.0:--chunk 20000 --camera-distance 1.6" "far:1.2:"; do
+  name=${c%%:*}
+  rest=${c#*:}
+  cap=${rest%%:*}
+  read -r -a extra <<< "${rest#*:}"
+  check "early_ladder_$name" 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_MEMORY_CAP_GB="$cap" \
+    "$BIN" --strands 400000 --cvs 16 "${extra[@]}" --output "$OUT/early_ladder_$name.png" "${R[@]}"
+  check_log "early_ladder_$name" "^Degradation: motion_keys"
+  check_log "early_ladder_$name" "^Fur: 400000 strands rendered"
+  check_peak "early_ladder_$name" "$cap"
+  check "early_ladder_${name}_keep" 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+    BICYCLES_MEMORY_CAP_GB="$cap" BICYCLES_KEEP_FUR_HOST_DATA=1 \
+    "$BIN" --strands 400000 --cvs 16 "${extra[@]}" --output "$OUT/x.png" "${R[@]}"
+  check_log "early_ladder_${name}_keep" "^Error: Embree BVH build failed"
+  check_peak "early_ladder_${name}_keep" "$cap"
+done
+for c in 0.5 1 2; do
+  check "early_cancelled_$c" 3 "$BIN" --strands 400000 --cvs 16 --hair-shape ribbon --samples 100000 \
+    --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
+done
+check early_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 BICYCLES_SCRATCH= \
+  "$BIN" "${EB[@]}" --hair-shape ribbon --output "$OUT/x.png"
+check_log early_tiny_cap "over the memory budget"
+check early_empty 0 "$BIN" --strands 0 --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
+check_log early_empty "^Fur keys freed before the BVH build: 0.0 MiB$"
+check early_no_skin 0 "$BIN" --strands 5000 --hair-shape ribbon --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+check_log early_no_skin "^Fur keys freed before the BVH build: 0.0 MiB$"
+check early_one_cv 2 "$BIN" --strands 100 --cvs 1 --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 # Device buffers (image textures, the scene's tables) are movable: a BVH build
 # refused for want of room moves an idle texture to the scratch disk before the
 # degradation ladder takes a rung (plan item 1). The second render after an
