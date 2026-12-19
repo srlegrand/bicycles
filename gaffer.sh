@@ -28,6 +28,9 @@
 #                          body (warm on the first, cool on the copy), which the fur's shader multiplies the
 #                          groom's strand_color by (an Attribute shader reading user:tint); the copies still
 #                          share one fur, each fur taking its own stoat's tint
+#   --fur-tint             with --instance: each stoat's fur location tinted through a custom attribute
+#                          user:tint of its own (golden on the first, silver blue on the copy), the skins
+#                          untouched; the copies still share one fur, each placement taking its own fur's tint
 #   --skin-texture         shade the skin with its ALab surface colour textures (tiled, MIP-mapped OpenEXR
 #                          UDIMs, which Cycles reads tile by tile through its texture cache) on the
 #                          modelling mesh's UVs, instead of mid grey
@@ -56,6 +59,7 @@ for a in "$@"; do
     --instance-fur-unseen) EXTRA+=(--instance-fur-unseen) ;;
     --skin-texture) EXTRA+=(--skin-texture) ;;
     --tint) EXTRA+=(--tint) ;;
+    --fur-tint) EXTRA+=(--fur-tint) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac
