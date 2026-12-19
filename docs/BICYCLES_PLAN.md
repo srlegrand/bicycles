@@ -55,7 +55,7 @@ Status: blocked on srlegrand (binding schema and primvars, skin rest pose source
 
 ### 5a. ALab test (test only)
 Render the ALab stoat's baked USD fur through FurProcedural, bound at one frame by closest point in test code, and compare with the baked fur at other frames.
-Status: slice 2 done 16/12/2026 (see Done): bound at 1024, rendered and compared at 1030. Open: other frames and longer gaps (needs other payload files, 3.4 GB each); the tail tuft's secondary motion is item 8.
+Status: slice 3 in progress 19/12/2026 11:24 UTC: a render frame in another payload file than the bind frame (a longer gap), compared and rendered with motion blur. Slice 2 done 16/12/2026 (see Done): bound at 1024, rendered and compared at 1030. Open: other frames and longer gaps (needs other payload files, 3.4 GB each); the tail tuft's secondary motion is item 8.
 
 ### 5b. Missing skin and empty groom render bald with a warning
 srlegrand's answer to question 6: render without fur and log a warning, like stock Cycles, instead of stopping with an error.
