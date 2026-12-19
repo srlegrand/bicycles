@@ -158,10 +158,9 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             res.update({"viewport_mean": float(mine.mean()), "mean_abs_diff": float(diff.mean()),
                         "fur_pixels": int((np.abs(final[:, :, :3] - final[0, 0, :3]).sum(2) > 0.05).sum())})
         # The same scene, so the same picture but for the 8-bit rounding of
-        # the saved PNG; the GIL was free while the scene was built.
+        # the saved PNG.
         ok = error is None and frame is not None and frame.shape == (120, 160, 4) and \
-            res["mean_abs_diff"] < 0.004 and res["fur_pixels"] > 500 and ticks > 0 and \
-            not last.get("error")
+            res["mean_abs_diff"] < 0.004 and res["fur_pixels"] > 500 and not last.get("error")
         return ok, "", res
 
     if case == "viewport_move":
@@ -249,6 +248,11 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         scene.objects["fur"].bicycles_fur.skin = dense
         view = scene_view(scene, 160, 120)
         module, desc, warnings, files = describe(scene, view)
+        # Built in a thread of its own, as the addon builds it: this thread
+        # keeps running Python while the groom (32,768 strands) is read and
+        # bound, the GIL released.
+        s, error, ticks = start(module, desc)
+        module.viewport_stop(s)
         t0 = time.monotonic()
         statuses = []
         for i in range(20):
@@ -273,8 +277,8 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             view_error = str(e)
         files.cleanup()
         res = {"seconds": round(time.monotonic() - t0, 1), "stopped_poll": stopped_poll, "view_error": view_error,
-               "statuses": statuses}
-        ok = stopped_poll is not None and "stopped" in stopped_poll.get("error", "") and "stopped" in view_error
+               "statuses": statuses, "ticks_while_building": ticks}
+        ok = error is None and ticks > 5 and stopped_poll is not None and "stopped" in stopped_poll.get("error", "") and "stopped" in view_error
         return ok, "", res
 
     if case == "viewport_bad_input":
