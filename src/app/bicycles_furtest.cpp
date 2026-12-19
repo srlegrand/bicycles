@@ -26,7 +26,10 @@
 #include "device/device.h"
 #include "scene/background.h"
 #include "scene/camera.h"
+#include "util/colorspace.h"
 #include "scene/fur.h"
+#include "scene/image.h"
+#include "scene/image_loader.h"
 #include "scene/integrator.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
@@ -41,6 +44,7 @@
 #include "util/log.h"
 #include "util/memory_governor.h"
 #include "util/path.h"
+#include "util/spill_alloc.h"
 #include "util/string.h"
 #include "util/time.h"
 #include "util/transform.h"
@@ -68,6 +72,11 @@ struct Args {
   int subdiv = 0;
   /* Cancel the render this many seconds after it starts, 0 for never. */
   double cancel_after = 0.0;
+  /* With --rerender, cancel the second render this many seconds after it
+   * starts, 0 for never. */
+  double rerender_cancel_after = 0.0;
+  /* Samples of the second render, 0 for --samples. */
+  int rerender_samples = 0;
   /* Curve shape of the scene: thick (Catmull-Rom), linear or ribbon. */
   CurveShapeType hair_shape = CURVE_THICK;
   /* Distance of the camera from the sphere's centre. */
@@ -95,6 +104,9 @@ struct Args {
   bool rerender = false;
   /* Start the fur at this strand LOD level (0 to 8), whatever the budget. */
   int strand_lod = 0;
+  /* An image texture of this many MiB on the skin (float RGBA, made in
+   * memory), so the device holds a large texture, 0 for none. */
+  int texture_mb = 0;
   string output = "furtest.png";
 };
 
@@ -122,6 +134,8 @@ static void usage()
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
           "                        [--instance-meshes 0|1|2] [--skin-offset X]\n"
           "                        [--keep-host-data 0|1] [--rerender 0|1] [--strand-lod N]\n"
+          "                        [--texture-mb N] [--rerender-samples N]\n"
+          "                        [--rerender-cancel-after SECONDS]\n"
           "                        [--output FILE]\n");
 }
 
@@ -168,6 +182,15 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--cancel-after") {
       a.cancel_after = atof(v);
+    }
+    else if (k == "--rerender-samples") {
+      ok &= parse_int(v, a.rerender_samples) && a.rerender_samples >= 1;
+    }
+    else if (k == "--rerender-cancel-after") {
+      char *end = nullptr;
+      a.rerender_cancel_after = strtod(v, &end);
+      ok &= end != v && *end == '\0' && a.rerender_cancel_after >= 0.0 &&
+            a.rerender_cancel_after < 1e9;
     }
     else if (k == "--hair-shape") {
       const string shape = v;
@@ -223,6 +246,9 @@ static bool parse(const int argc, const char **argv, Args &a)
     else if (k == "--strand-lod") {
       ok &= parse_int(v, a.strand_lod) && a.strand_lod >= 0 && a.strand_lod <= 8;
     }
+    else if (k == "--texture-mb") {
+      ok &= parse_int(v, a.texture_mb) && a.texture_mb >= 0 && a.texture_mb <= 65536;
+    }
     else if (k == "--instance-meshes") {
       ok &= parse_int(v, a.instance_meshes) && a.instance_meshes >= 0 && a.instance_meshes <= 2;
     }
@@ -250,6 +276,60 @@ static size_t groom_bytes(const int strands, const int cvs)
   const size_t n = size_t(strands), c = size_t(cvs);
   return n * c * (sizeof(float3) + sizeof(float)) + n * (sizeof(int) * 2 + sizeof(float2));
 }
+
+/* A float RGBA image made in memory, about `mb` MiB: a soft checker of the
+ * skin's colour, so the texture shows in the picture. */
+class CheckerLoader : public ImageLoader {
+ public:
+  explicit CheckerLoader(const int mb) : mb_(mb)
+  {
+    side_ = std::max<int64_t>(
+        1, int64_t(std::sqrt(double(size_t(mb) << 20) / double(4 * sizeof(float)))));
+  }
+
+  bool load_metadata(ImageMetaData &metadata,
+                     const ImageLoaderParams & /*params*/,
+                     Progress & /*progress*/) override
+  {
+    metadata.width = side_;
+    metadata.height = side_;
+    metadata.channels = 4;
+    metadata.type = IMAGE_DATA_TYPE_FLOAT4;
+    metadata.is_compressible_as_srgb = false;
+    return true;
+  }
+
+  bool load_pixels(const ImageMetaData & /*metadata*/, void *pixels) override
+  {
+    float *p = static_cast<float *>(pixels);
+    const int64_t cell = std::max<int64_t>(1, side_ / 16);
+    for (int64_t y = 0; y < side_; y++) {
+      for (int64_t x = 0; x < side_; x++) {
+        const float f = ((x / cell + y / cell) % 2) ? 1.0f : 0.8f;
+        float *px = p + (y * side_ + x) * 4;
+        px[0] = 0.6f * f;
+        px[1] = 0.45f * f;
+        px[2] = 0.35f * f;
+        px[3] = 1.0f;
+      }
+    }
+    return true;
+  }
+
+  string name() const override
+  {
+    return string_printf("checker_%dmb", mb_);
+  }
+
+  bool equals(const ImageLoader &other) const override
+  {
+    return mb_ == static_cast<const CheckerLoader &>(other).mb_;
+  }
+
+ private:
+  int mb_;
+  int64_t side_ = 1;
+};
 
 static Shader *make_shader(Scene *scene,
                            const char *name,
@@ -428,6 +508,22 @@ int main(const int argc, const char **argv)
     n->set_color(make_float3(0.6f, 0.45f, 0.35f));
     return n;
   });
+  if (args.texture_mb > 0) {
+    /* The skin's colour from the texture, looked up at its object space
+     * position (the sphere has no UVs). */
+    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+    TextureCoordinateNode *coords = graph->create_node<TextureCoordinateNode>();
+    ImageTextureNode *image = graph->create_node<ImageTextureNode>();
+    image->set_colorspace(u_colorspace_scene_linear);
+    image->handle = scene->image_manager->add_image(make_unique<CheckerLoader>(args.texture_mb),
+                                                    image->image_params());
+    DiffuseBsdfNode *diffuse = graph->create_node<DiffuseBsdfNode>();
+    graph->connect(coords->output("Object"), image->input("Vector"));
+    graph->connect(image->output("Color"), diffuse->input("Color"));
+    graph->connect(diffuse->output("BSDF"), graph->output()->input("Surface"));
+    skin_shader->set_graph(std::move(graph));
+    skin_shader->tag_update(scene);
+  }
   Shader *fur_shader = make_shader(scene, "fur", "BSDF", [](ShaderGraph *g) -> ShaderNode * {
     return g->create_node<PrincipledHairBsdfNode>();
   });
@@ -589,6 +685,9 @@ int main(const int argc, const char **argv)
   buffer_params.full_width = args.width;
   buffer_params.full_height = args.height;
 
+  if (args.texture_mb > 0) {
+    printf("Skin texture %d MiB\n", args.texture_mb);
+  }
   printf("Strands %d, CVs per strand %d, motion %s, chunk %d, skin %s, %d instance(s), %s\n",
          args.strands,
          args.cvs,
@@ -600,34 +699,39 @@ int main(const int argc, const char **argv)
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 
   const double t0 = time_dt();
-  session->reset(session_params, buffer_params);
-  session->start();
+  /* Cancel from another thread, the way a host stops a render, unless the
+   * renders ended first; with --rerender, the second render too. A transient
+   * error the degradation ladder clears again does not end a render. */
+  std::atomic<bool> done{false};
+  std::atomic<bool> cancel_fired{false};
+  std::thread canceller;
   if (args.cancel_after > 0.0) {
-    /* Cancel from another thread, the way a host stops a render, unless the
-     * render ended first. A transient error the degradation ladder clears
-     * again does not end it. */
-    std::atomic<bool> done{false};
-    std::thread canceller([&]() {
+    canceller = std::thread([&]() {
       while (!done && time_dt() - t0 < args.cancel_after) {
         time_sleep(0.01);
       }
       if (!done) {
+        cancel_fired = true;
         session->progress.set_cancel("Cancelled by --cancel-after");
       }
     });
-    session->wait();
-    done = true;
-    canceller.join();
   }
-  else {
-    session->wait();
+  session->reset(session_params, buffer_params);
+  session->start();
+  session->wait();
+  if (!args.rerender) {
+    done = true;
   }
   double t1 = time_dt();
-  bool cancelled = session->progress.get_cancel();
+  bool cancelled = session->progress.get_cancel() || cancel_fired;
   string error = session->progress.get_error_message();
   /* The anonymous RAM the render holds once it is done: the device scene, the
    * BVH, the render buffers and, unless released, the fur's host data. */
   const size_t rss_after = memory_read_process_rss();
+  /* Large buffers in RAM that may move to disk (host vectors and device
+   * buffers, image textures among them), and those already on disk. */
+  const size_t movable_after = spill_movable_bytes();
+  const size_t spilled_after = MemoryGovernor::instance().spilled_bytes();
   size_t released = 0;
   for (const FurProcedural *f : furs) {
     released += f->host_bytes_released();
@@ -656,13 +760,43 @@ int main(const int argc, const char **argv)
       skin->tag_modified();
       skin->tag_update(scene, true);
     }
+    if (args.rerender_samples > 0) {
+      session_params.samples = args.rerender_samples;
+    }
     session->reset(session_params, buffer_params);
+    const double t_rerender = time_dt();
     session->start();
+    if (cancel_fired) {
+      /* The cancel came between the renders: it holds for this one too. */
+      session->progress.set_cancel("Cancelled by --cancel-after");
+    }
+    std::atomic<bool> rerender_done{false};
+    std::thread rerender_canceller;
+    if (args.rerender_cancel_after > 0.0) {
+      rerender_canceller = std::thread([&]() {
+        while (!rerender_done && time_dt() - t_rerender < args.rerender_cancel_after) {
+          time_sleep(0.01);
+        }
+        if (!rerender_done) {
+          cancel_fired = true;
+          session->progress.set_cancel("Cancelled by --rerender-cancel-after");
+        }
+      });
+    }
     session->wait();
+    rerender_done = true;
+    if (rerender_canceller.joinable()) {
+      rerender_canceller.join();
+    }
     t1 = time_dt();
-    cancelled = session->progress.get_cancel();
+    cancelled = session->progress.get_cancel() || cancel_fired;
     error = session->progress.get_error_message();
     printf("Rerender: %s\n", second.c_str());
+  }
+
+  done = true;
+  if (canceller.joinable()) {
+    canceller.join();
   }
 
   string status, substatus;
@@ -702,6 +836,9 @@ int main(const int argc, const char **argv)
          released_all ? "yes" : "no",
          double(released) / double(1 << 20));
   printf("Anonymous RSS after render %.1f MiB\n", double(rss_after) / double(1 << 20));
+  printf("Movable RAM after render %.1f MiB, on disk %.1f MiB\n",
+         double(movable_after) / double(1 << 20),
+         double(spilled_after) / double(1 << 20));
   printf("Time %.2f s\n", t1 - t0);
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 #ifndef _WIN32
