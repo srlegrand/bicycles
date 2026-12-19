@@ -338,13 +338,15 @@ for c in 1 5 10 17 18 19 20; do
     "$BIN" "${LIN[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
 
-# Embree reads linear curves' keys from Cycles' curve key table instead of
-# copying them into vertex buffers of its own (plan item 3;
+# Embree reads curves' keys from Cycles' curve key table instead of copying
+# them into vertex buffers of its own (plan item 3;
 # BICYCLES_EMBREE_SHARE_KEYS=0 turns it off). Linear curves, as the scene's
 # hair shape or the degradation ladder's rung, render the same picture shared
 # or copied: with and without motion blur (9 steps), in 10 chunks, as 3
 # instances sharing one fur (a BVH of its own), and in a render made again.
-# Catmull-Rom curves and ribbons are never shared. With a scratch directory the
+# Catmull-Rom curves and ribbons (slice 2) are shared from a table laid out
+# with Embree's extra control points: the same cases give the same picture to
+# the pixel as copied, and the wrong way the same as linear. With a scratch directory the
 # keys, no longer Embree's, can move to disk: 400,000 ribbon strands in chunks
 # of 20,000 render under a 0.7 GB cap after spill, 2 motion keys and linear
 # curves, the same picture as the keys copied render under 0.9 GB; copied,
@@ -359,7 +361,7 @@ for m in 0 1; do
     check "share_m${m}_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
       "$BIN" "${SHL[@]}" --motion $m --motion-steps 9 --output "$OUT/share_m${m}_$v.png" "${R[@]}"
   done
-  check_log "share_m${m}_1" "Embree reads the keys of 1 linear curve geometries from the curve key table instead of copying them"
+  check_log "share_m${m}_1" "Embree reads the keys of 1 curve geometries from the curve key table instead of copying them"
   check_no_log "share_m${m}_0" "Embree reads the keys"
   check_log "share_m${m}_1" "^Degradation: none$"
   if command -v oiiotool >/dev/null; then
@@ -374,10 +376,10 @@ for v in 1 0; do
   check "share_rerender_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
     "$BIN" "${SHL[@]}" --motion 1 --rerender 1 --output "$OUT/share_rerender_$v.png" "${R[@]}"
 done
-check_log share_chunks_1 "Embree reads the keys of 10 linear curve geometries"
-check_log share_instances_1 "Embree reads the keys of 1 linear curve geometries"
+check_log share_chunks_1 "Embree reads the keys of 10 curve geometries"
+check_log share_instances_1 "Embree reads the keys of 1 curve geometries"
 check_log share_instances_1 "^Fur placements: 3, fur Hair nodes: 1$"
-check_count share_rerender_1 "Embree reads the keys of 1 linear curve geometries" 2 2
+check_count share_rerender_1 "Embree reads the keys of 1 curve geometries" 2 2
 check_no_log share_instances_0 "Embree reads the keys"
 if command -v oiiotool >/dev/null; then
   for name in chunks instances rerender; do
@@ -386,14 +388,65 @@ if command -v oiiotool >/dev/null; then
   check share_rerender_same_twice 0 "${RUN[@]}" oiiotool "$OUT/share_rerender_1.png" "$OUT/share_rerender_1_rerender.png" --fail 0 --diff
   check share_rerender_same_copied 0 "${RUN[@]}" oiiotool "$OUT/share_rerender_1_rerender.png" "$OUT/share_rerender_0_rerender.png" --fail 0 --diff
 fi
-check share_thick 0 "$BIN" --strands 20000 --cvs 16 --motion 1 --output "$OUT/x.png" "${R[@]}"
-check_no_log share_thick "Embree reads the keys"
-check share_ribbon 0 "$BIN" --strands 20000 --cvs 16 --hair-shape ribbon --motion 1 --output "$OUT/x.png" "${R[@]}"
-check_no_log share_ribbon "Embree reads the keys"
+# Catmull-Rom curves and ribbons, shared and copied: the same picture.
+for shape in thick ribbon; do
+  SHC=(--strands 100000 --cvs 16 --hair-shape "$shape")
+  for v in 1 0; do
+    for m in 0 1; do
+      check "share_${shape}_m${m}_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+        "$BIN" "${SHC[@]}" --motion $m --motion-steps 9 --output "$OUT/share_${shape}_m${m}_$v.png" "${R[@]}"
+    done
+    check "share_${shape}_chunks_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" "${SHC[@]}" --motion 1 --chunk 10000 --output "$OUT/share_${shape}_chunks_$v.png" "${R[@]}"
+    check "share_${shape}_instances_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" --strands 20000 --cvs 16 --hair-shape "$shape" --motion 1 --instances 3 \
+      --output "$OUT/share_${shape}_instances_$v.png" "${R[@]}"
+    check "share_${shape}_rerender_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" "${SHC[@]}" --motion 1 --rerender 1 --output "$OUT/share_${shape}_rerender_$v.png" "${R[@]}"
+    check "share_${shape}_two_cv_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" --strands 5000 --cvs 2 --hair-shape "$shape" --motion 1 --output "$OUT/share_${shape}_two_cv_$v.png" "${R[@]}"
+    check "share_${shape}_lod_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" --strands 20000 --cvs 8 --hair-shape "$shape" --strand-lod 2 --motion 1 \
+      --output "$OUT/share_${shape}_lod_$v.png" "${R[@]}"
+    check "share_${shape}_subdiv_$v" 0 env BICYCLES_EMBREE_SHARE_KEYS=$v \
+      "$BIN" --strands 20000 --cvs 8 --hair-shape "$shape" --subdiv 1 --motion 1 \
+      --output "$OUT/share_${shape}_subdiv_$v.png" "${R[@]}"
+  done
+  for name in m0 m1 rerender two_cv lod subdiv; do
+    check_log "share_${shape}_${name}_1" "Embree reads the keys of 1 curve geometries from the curve key table instead of copying them"
+    check_no_log "share_${shape}_${name}_0" "Embree reads the keys"
+  done
+  check_log "share_${shape}_chunks_1" "Embree reads the keys of 10 curve geometries"
+  check_log "share_${shape}_instances_1" "Embree reads the keys of 1 curve geometries"
+  check_log "share_${shape}_instances_1" "^Fur placements: 3, fur Hair nodes: 1$"
+  check_count "share_${shape}_rerender_1" "Embree reads the keys of 1 curve geometries" 2 2
+  check_log "share_${shape}_lod_1" "^Fur: 5000 strands rendered"
+  if command -v oiiotool >/dev/null; then
+    for name in m0 m1 chunks instances rerender two_cv lod subdiv; do
+      check "share_${shape}_${name}_same_picture" 0 "${RUN[@]}" oiiotool "$OUT/share_${shape}_${name}_1.png" \
+        "$OUT/share_${shape}_${name}_0.png" --fail 0 --diff
+    done
+    check "share_${shape}_rerender_same_twice" 0 "${RUN[@]}" oiiotool "$OUT/share_${shape}_rerender_1.png" \
+      "$OUT/share_${shape}_rerender_1_rerender.png" --fail 0 --diff
+    check "share_${shape}_rerender_same_copied" 0 "${RUN[@]}" oiiotool "$OUT/share_${shape}_rerender_1_rerender.png" \
+      "$OUT/share_${shape}_rerender_0_rerender.png" --fail 0 --diff
+  fi
+  check "share_${shape}_tiny_cap" 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+    "$BIN" "${SHC[@]}" --motion 1 --output "$OUT/x.png" "${R[@]}"
+  check "share_${shape}_empty_groom" 0 "$BIN" --strands 0 --hair-shape "$shape" --output "$OUT/x.png" "${R[@]}"
+  check_log "share_${shape}_empty_groom" "^Fur: 0 strands rendered"
+  check "share_${shape}_no_skin" 0 "$BIN" --strands 5000 --hair-shape "$shape" --no-skin 1 --output "$OUT/x.png" "${R[@]}"
+  check_log "share_${shape}_no_skin" "^Fur: 0 strands rendered"
+  check "share_${shape}_one_cv" 2 "$BIN" --strands 100 --cvs 1 --hair-shape "$shape" --output "$OUT/x.png" "${R[@]}"
+  for c in 0.3 1; do
+    check "share_${shape}_cancelled_$c" 3 "$BIN" "${SHC[@]}" --motion 1 --samples 100000 --width 160 --height 120 \
+      --cancel-after "$c" --output "$OUT/x.png"
+  done
+done
 SCRATCHED=(env BICYCLES_SCRATCH="$OUT" BICYCLES_MEMORY_HEADROOM_GB=0.05)
 check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.7 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill.png" "${R[@]}"
-check_log share_ladder_spill "Embree reads the keys of 20 linear curve geometries"
+check_log share_ladder_spill "Embree reads the keys of 20 curve geometries"
 check_log share_ladder_spill "^Degradation: spill,motion_keys,linear_curves$"
 check_peak share_ladder_spill 0.7
 check share_ladder_spill_copied 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.7 BICYCLES_EMBREE_SHARE_KEYS=0 \
@@ -423,12 +476,12 @@ check share_no_skin 0 "$BIN" --strands 5000 --hair-shape linear --no-skin 1 --ou
 check_log share_no_skin "^Fur: 0 strands rendered"
 check share_one_cv 2 "$BIN" --strands 100 --cvs 1 --hair-shape linear --output "$OUT/x.png" "${R[@]}"
 check share_two_cv 0 "$BIN" --strands 5000 --cvs 2 --hair-shape linear --motion 1 --output "$OUT/x.png" "${R[@]}"
-check_log share_two_cv "Embree reads the keys of 1 linear curve geometries"
+check_log share_two_cv "Embree reads the keys of 1 curve geometries"
 check share_lod 0 "$BIN" --strands 20000 --cvs 8 --hair-shape linear --strand-lod 2 --motion 1 --output "$OUT/x.png" "${R[@]}"
 check_log share_lod "^Fur: 5000 strands rendered"
-check_log share_lod "Embree reads the keys of 1 linear curve geometries"
+check_log share_lod "Embree reads the keys of 1 curve geometries"
 check share_subdiv 0 "$BIN" --strands 20000 --cvs 8 --hair-shape linear --subdiv 1 --motion 1 --output "$OUT/x.png" "${R[@]}"
-check_log share_subdiv "Embree reads the keys of 1 linear curve geometries"
+check_log share_subdiv "Embree reads the keys of 1 curve geometries"
 for c in 0.3 0.6 1 2; do
   check "share_cancelled_$c" 3 "$BIN" "${SHL[@]}" --motion 1 --samples 100000 --width 160 --height 120 \
     --cancel-after "$c" --output "$OUT/x.png"
@@ -507,14 +560,14 @@ VBCAP=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB
 VBSHARED=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05)
 check vertex_buffer_shared 2 env "${VBSHARED[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log vertex_buffer_shared "the memory budget refused Embree a curve vertex buffer of .* \(motion step 1 of 2\)"
-check_log vertex_buffer_shared "Embree reads the keys of 1 linear curve geometries"
+check_log vertex_buffer_shared "Embree reads the keys of 1 curve geometries"
 check_no_log vertex_buffer_shared "stride of vertex buffers"
 check_log vertex_buffer_shared "^Error: Embree BVH build failed"
 check_log vertex_buffer_shared "^Degradation: motion_keys,linear_curves$"
 check_peak vertex_buffer_shared 0.45
 check vertex_buffer_shared_lod 0 env "${VBSHARED[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
   --output "$OUT/vertex_buffer_shared_lod.png" "${R[@]}"
-check_log vertex_buffer_shared_lod "Embree reads the keys of 1 linear curve geometries"
+check_log vertex_buffer_shared_lod "Embree reads the keys of 1 curve geometries"
 check_log vertex_buffer_shared_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
 check_log vertex_buffer_shared_lod "^Fur: 7500 strands rendered"
 check_peak vertex_buffer_shared_lod 0.45
