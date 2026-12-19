@@ -359,6 +359,38 @@ check ladder_lod_early_off 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.35 B
 check_log ladder_lod_early_off "^Error: Fur fur: its strands need .* at 2 motion key\(s\), more than the memory budget leaves"
 check_log ladder_lod_early_off "^Strand LOD: level 0, 0 strands left out$"
 check_peak ladder_lod_early_off 0.35
+
+# A refused Embree vertex buffer. 30,000 strands of 96 points at 33 motion
+# steps under a 0.45 GB cap without a scratch directory: 2 motion keys before
+# the keys are made, then the BVH build fails, the fur goes linear, and the
+# budget refuses Embree the linear curves' vertex buffer at the second motion
+# key. The attempt must fail before the geometry is committed. Before
+# 19/12/2026 the geometry was committed without that motion key's vertices
+# (Embree warned "stride of vertex buffers have to be identical for each time
+# step", 5 of 5 runs; Blender could crash there).
+VB=(--strands 30000 --cvs 96 --motion-steps 33)
+VBCAP=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05)
+check vertex_buffer_refused 2 env "${VBCAP[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log vertex_buffer_refused "the memory budget refused Embree a curve vertex buffer of .* \(motion step 2 of 2\); this BVH build attempt fails before its geometry is committed"
+check_no_log vertex_buffer_refused "stride of vertex buffers"
+check_log vertex_buffer_refused "^Error: Embree BVH build failed"
+check_log vertex_buffer_refused "^Degradation: motion_keys,linear_curves$"
+check_peak vertex_buffer_refused 0.45
+# Strand LOD allowed: the ladder steps down past the refusal and renders.
+check vertex_buffer_refused_lod 0 env "${VBCAP[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
+  --output "$OUT/vertex_buffer_refused_lod.png" "${R[@]}"
+check_log vertex_buffer_refused_lod "the memory budget refused Embree a curve vertex buffer of .* \(motion step 2 of 2\)"
+check_no_log vertex_buffer_refused_lod "stride of vertex buffers"
+check_log vertex_buffer_refused_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
+check_log vertex_buffer_refused_lod "^Fur: 7500 strands rendered"
+check_log vertex_buffer_refused_lod "^Strand LOD: level 2, 22500 strands left out$"
+check_peak vertex_buffer_refused_lod 0.45
+# Cancelled before, at and after the refusal.
+for t in 0.5 1 1.5; do
+  check "vertex_buffer_refused_cancelled_$t" 3 env "${VBCAP[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
+    --cancel-after "$t" --output "$OUT/x.png" --samples 100000 --width 160 --height 120
+  check_no_log "vertex_buffer_refused_cancelled_$t" "stride of vertex buffers"
+done
 check ladder_lod_keep_one 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   BICYCLES_STRAND_LOD_KEEP=1 "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
 check_no_log ladder_lod_keep_one "BICYCLES_STRAND_LOD_KEEP"
