@@ -83,6 +83,16 @@ struct Args {
    * is (the same cage), as hosts give copies of a subdivision skin; 2 moves
    * one vertex of the last copy (wrong way: no fur there). */
   int instance_meshes = 0;
+  /* Added to the skin's X position (a single skin sits at the origin), so a
+   * static transform moves the fur's keys into world space. */
+  double skin_offset = 0.0;
+  /* Keep the fur's host data after the scene update instead of releasing it
+   * (plan item 4), to compare memory. */
+  bool keep_host_data = false;
+  /* After the render, tag the skin modified and render again into
+   * OUTPUT_rerender.EXT: the fur, released after the first update, must be
+   * made again, the same image. */
+  bool rerender = false;
   string output = "furtest.png";
 };
 
@@ -108,7 +118,8 @@ static void usage()
           "                        [--subdiv 0|1|2] [--cancel-after SECONDS]\n"
           "                        [--hair-shape thick|linear|ribbon] [--camera-distance D]\n"
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
-          "                        [--instance-meshes 0|1|2]\n"
+          "                        [--instance-meshes 0|1|2] [--skin-offset X]\n"
+          "                        [--keep-host-data 0|1] [--rerender 0|1]\n"
           "                        [--output FILE]\n");
 }
 
@@ -191,6 +202,21 @@ static bool parse(const int argc, const char **argv, Args &a)
       int b = 0;
       ok &= parse_int(v, b) && (b == 0 || b == 1);
       a.instance_mismatch = b != 0;
+    }
+    else if (k == "--skin-offset") {
+      char *end = nullptr;
+      a.skin_offset = strtod(v, &end);
+      ok &= end != v && *end == '\0' && a.skin_offset >= -100.0 && a.skin_offset <= 100.0;
+    }
+    else if (k == "--keep-host-data") {
+      int b = 0;
+      ok &= parse_int(v, b) && (b == 0 || b == 1);
+      a.keep_host_data = b != 0;
+    }
+    else if (k == "--rerender") {
+      int b = 0;
+      ok &= parse_int(v, b) && (b == 0 || b == 1);
+      a.rerender = b != 0;
     }
     else if (k == "--instance-meshes") {
       ok &= parse_int(v, a.instance_meshes) && a.instance_meshes >= 0 && a.instance_meshes <= 2;
@@ -487,7 +513,8 @@ int main(const int argc, const char **argv)
       finish_skin(mesh);
     }
     object->set_geometry(mesh);
-    const float x = (float(k) - 0.5f * float(args.instances - 1)) * 2.6f;
+    const float x = (float(k) - 0.5f * float(args.instances - 1)) * 2.6f +
+                    float(args.skin_offset);
     object->set_tfm(transform_translate(x, 0.0f, 0.0f));
     if (args.instances > 1 && args.motion) {
       array<Transform> motion(args.motion_steps);
@@ -532,6 +559,7 @@ int main(const int argc, const char **argv)
     }
     f->set_shader(fur_shader);
     f->set_strands_per_chunk(args.chunk);
+    f->set_keep_host_data(args.keep_host_data);
     if (k + 1 < num_furs) {
       FurGroom copy = groom;
       f->set_groom(std::move(copy));
@@ -586,12 +614,51 @@ int main(const int argc, const char **argv)
   else {
     session->wait();
   }
-  const double t1 = time_dt();
-  const bool cancelled = session->progress.get_cancel();
+  double t1 = time_dt();
+  bool cancelled = session->progress.get_cancel();
+  string error = session->progress.get_error_message();
+  /* The anonymous RAM the render holds once it is done: the device scene, the
+   * BVH, the render buffers and, unless released, the fur's host data. */
+  const size_t rss_after = memory_read_process_rss();
+  size_t released = 0;
+  for (const FurProcedural *f : furs) {
+    released += f->host_bytes_released();
+  }
+  bool released_all = !furs.empty();
+  for (const FurProcedural *f : furs) {
+    released_all &= f->host_data_released();
+  }
+
+  if (args.rerender && error.empty() && !cancelled) {
+    /* As a host editing the scene after a final render: the skin changes
+     * (here, to the same mesh), so geometry updates and the fur, released,
+     * must be made again before its chunks are packed. */
+    const string::size_type dot = args.output.rfind('.');
+    const string second = dot == string::npos ? args.output + "_rerender" :
+                                                args.output.substr(0, dot) + "_rerender" +
+                                                    args.output.substr(dot);
+    unique_ptr<OIIOOutputDriver> driver = make_unique<OIIOOutputDriver>(
+        second, "combined", [](const string &s) { printf("%s\n", s.c_str()); });
+    driver->set_metadata_function([scene]() {
+      return vector<std::pair<string, string>>{{"bicycles:degradation", scene->degradation()}};
+    });
+    {
+      thread_scoped_lock lock(scene->mutex);
+      session->set_output_driver(std::move(driver));
+      skin->tag_modified();
+      skin->tag_update(scene, true);
+    }
+    session->reset(session_params, buffer_params);
+    session->start();
+    session->wait();
+    t1 = time_dt();
+    cancelled = session->progress.get_cancel();
+    error = session->progress.get_error_message();
+    printf("Rerender: %s\n", second.c_str());
+  }
 
   string status, substatus;
   session->progress.get_status(status, substatus);
-  const string error = session->progress.get_error_message();
   printf("Status: %s %s\n", status.c_str(), substatus.c_str());
   if (!error.empty()) {
     printf("Error: %s\n", error.c_str());
@@ -620,6 +687,10 @@ int main(const int argc, const char **argv)
          fur->num_chunks(),
          fur->num_strands_linear());
   printf("Degradation: %s\n", scene->degradation().c_str());
+  printf("Fur host data released: %s, %.1f MiB\n",
+         released_all ? "yes" : "no",
+         double(released) / double(1 << 20));
+  printf("Anonymous RSS after render %.1f MiB\n", double(rss_after) / double(1 << 20));
   printf("Time %.2f s\n", t1 - t0);
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 #ifndef _WIN32

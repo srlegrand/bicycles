@@ -130,6 +130,20 @@ check compare_cancelled 3 "$BIN" --input "$OUT/moved_big.balb" --compare 1 --out
 check compare_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
   "$BIN" --input "$OUT/moved_big.balb" --compare 1 --output "$OUT/x.png" "${R[@]}"
 
+# Final renders release the fur's host data after the scene update (plan item
+# 4); --compare keeps it to read the fur back; the same picture either way.
+check release 0 "$BIN" --input "$OUT/big.balb" --chunk 7000 --output "$OUT/release.png" "${R[@]}"
+check_log release "^Fur host data released: yes, [1-9][0-9.]* MiB$"
+check release_kept 0 "$BIN" --input "$OUT/big.balb" --chunk 7000 --keep-host-data 1 --output "$OUT/release_kept.png" "${R[@]}"
+check_log release_kept "^Fur host data released: no, 0.0 MiB$"
+check release_compare 0 "$BIN" --input "$OUT/moved_big.balb" --chunk 7000 --max-error 1e-4 --output "$OUT/x.png" "${R[@]}"
+check_log release_compare "^Fur host data released: no, 0.0 MiB$"
+if command -v oiiotool >/dev/null; then
+  check release_same_picture 0 "${RUN[@]}" oiiotool "$OUT/release.png" "$OUT/release_kept.png" --fail 0 --diff
+fi
+check release_empty 0 "$BIN" --input "$OUT/empty.balb" --output "$OUT/x.png" "${R[@]}"
+check_log release_empty "^Fur host data released: no, 0.0 MiB$"
+
 if [ "$FAILED" = 0 ]; then
   echo "All alabtest cases passed."
 fi

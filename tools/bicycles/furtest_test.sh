@@ -406,6 +406,72 @@ check instances_many 0 "$BIN" --strands 2000 --cvs 8 --instances 64 --camera-dis
 check_log instances_many "^Fur: 128000 strands rendered"
 check_log instances_many "^Fur placements: 64, fur Hair nodes: 1$"
 
+# Final renders release the fur's host copy of its keys once the device scene
+# and the BVH hold theirs (plan item 4): the same picture as keeping it, less
+# memory held while rendering, and a scene edited after the render makes the
+# fur again (the same picture again).
+REL=(--strands 200000 --cvs 16 --motion-steps 5 --samples 4 --width 160 --height 120)
+check release 0 "$BIN" "${REL[@]}" --output "$OUT/release.png"
+check_log release "^Fur host data released: yes, [1-9][0-9.]* MiB$"
+check keep_host_data 0 "$BIN" "${REL[@]}" --keep-host-data 1 --output "$OUT/keep_host_data.png"
+check_log keep_host_data "^Fur host data released: no, 0.0 MiB$"
+if command -v oiiotool >/dev/null; then
+  check release_same_picture 0 "${RUN[@]}" oiiotool "$OUT/release.png" "$OUT/keep_host_data.png" --fail 0 --diff
+fi
+# The anonymous memory held after the render drops by at least 3/4 of what
+# was released (the allocator keeps some of it).
+rel_mib=$(sed -n 's/^Fur host data released: yes, \([0-9.]*\) MiB$/\1/p' "$OUT/release.log")
+rss_rel=$(sed -n 's/^Anonymous RSS after render \([0-9.]*\) MiB$/\1/p' "$OUT/release.log")
+rss_keep=$(sed -n 's/^Anonymous RSS after render \([0-9.]*\) MiB$/\1/p' "$OUT/keep_host_data.log")
+if [ -n "$rel_mib" ] && [ -n "$rss_rel" ] && [ -n "$rss_keep" ] &&
+  awk -v r="$rel_mib" -v a="$rss_rel" -v k="$rss_keep" 'BEGIN { exit !(k - a >= 0.75 * r) }'; then
+  echo "ok    release holds $rss_rel MiB after the render, keep_host_data $rss_keep MiB ($rel_mib MiB released)"
+else
+  echo "FAIL  release holds ${rss_rel:-unknown} MiB after the render, keep_host_data ${rss_keep:-unknown} MiB, ${rel_mib:-unknown} MiB released"
+  FAILED=1
+fi
+# Edited after the render: the skin is tagged modified and the scene renders
+# again. The fur, released, is made again first; without that its chunks would
+# be packed empty and the second picture would lose its fur. A skin off the
+# origin without motion has its transform applied to the keys (static BVH):
+# the fur made again must have it applied again. The subdivision case has no
+# motion: a subdivision skin with deformation blur renders a little
+# differently from run to run in this build, with or without fur (19/12/2026).
+for c in "rerender:" "rerender_static:--motion 0 --skin-offset 0.4" \
+  "rerender_subdiv:--subdiv 1 --motion 0" "rerender_instances:--instances 3 --camera-distance 9" \
+  "rerender_own:--instances 2 --share-fur 0 --camera-distance 7"; do
+  name=${c%%:*}
+  read -r -a extra <<< "${c#*:}"
+  check "$name" 0 "$BIN" --strands 20000 --cvs 8 "${extra[@]}" --rerender 1 --output "$OUT/$name.png" "${R[@]}"
+  check_log "$name" "^Rerender: "
+  check_log "$name" "^Fur host data released: yes"
+  if command -v oiiotool >/dev/null; then
+    check "${name}_same_picture" 0 "${RUN[@]}" oiiotool "$OUT/$name.png" "$OUT/${name}_rerender.png" --fail 0 --diff
+  fi
+done
+# The degradation ladder's rungs (cases above), then the release.
+check_log ladder_motion_keys "^Fur host data released: yes"
+check_log ladder_spill_and_keys "^Fur host data released: yes"
+check_log instances_linear "^Fur host data released: yes"
+# Wrong way: nothing to release, a render stopped or cancelled, bad options.
+check release_empty 0 "$BIN" --strands 0 --rerender 1 --output "$OUT/x.png" "${R[@]}"
+check_log release_empty "^Fur host data released: no, 0.0 MiB$"
+check release_no_skin 0 "$BIN" --strands 5000 --no-skin 1 --rerender 1 --output "$OUT/x.png" "${R[@]}"
+check_log release_no_skin "^Fur host data released: no, 0.0 MiB$"
+check release_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.02 BICYCLES_SCRATCH= "$BIN" --strands 20000 --rerender 1 \
+  --output "$OUT/x.png" "${R[@]}"
+check_log release_tiny_cap "over the memory budget"
+check release_tiny_cap_render 2 env BICYCLES_MEMORY_CAP_GB=0.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SCRATCH= \
+  "$BIN" "${L[@]}" --rerender 1 --output "$OUT/x.png" "${R[@]}"
+check_log release_tiny_cap_render "^Error: "
+check_log release_tiny_cap_render "^Fur host data released: no"
+check release_cancelled 3 "$BIN" --strands 20000 --cvs 8 --samples 100000 --width 160 --height 120 \
+  --rerender 1 --cancel-after 3 --output "$OUT/x.png"
+check keep_host_data_bad 1 "$BIN" --keep-host-data 2
+check rerender_bad 1 "$BIN" --rerender yes
+check skin_offset_bad 1 "$BIN" --skin-offset far
+check skin_offset_huge 1 "$BIN" --skin-offset 1e9
+
 if [ "$FAILED" = 0 ]; then
   echo "All furtest cases passed."
 fi

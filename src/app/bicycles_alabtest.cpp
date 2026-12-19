@@ -80,6 +80,9 @@ struct Args {
   float max_error = -1.0f;
   /* Render the file's reference fur (baked at the render frame) instead. */
   bool render_reference = false;
+  /* Keep the fur's host data after the scene update instead of releasing it
+   * (plan item 4), to compare memory. --compare keeps it to read it back. */
+  bool keep_host_data = false;
 };
 
 static void usage()
@@ -88,7 +91,8 @@ static void usage()
           "bicycles_alabtest --input FILE.balb [--output out.png] [--samples N] [--width N]\n"
           "                  [--chunk N] [--strand-step N] [--no-skin 1] [--no-fur 1] [--subdiv 1]\n"
           "                  [--cancel-after SECONDS] [--aim-skin ZOOM]\n"
-          "                  [--compare 1] [--max-error DISTANCE] [--render-reference 1]\n");
+          "                  [--compare 1] [--max-error DISTANCE] [--render-reference 1]\n"
+          "                  [--keep-host-data 1]\n");
 }
 
 static bool parse(const int argc, const char **argv, Args &a)
@@ -146,6 +150,9 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--render-reference") {
       a.render_reference = atoi(v) != 0;
+    }
+    else if (k == "--keep-host-data") {
+      a.keep_host_data = atoi(v) != 0;
     }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
@@ -507,6 +514,7 @@ int main(const int argc, const char **argv)
     }
     fur->set_shader(make_fur_shader(scene));
     fur->set_strands_per_chunk(args.chunk);
+    fur->set_keep_host_data(args.keep_host_data || args.compare);
     fur->set_groom(std::move(groom));
   }
 
@@ -553,6 +561,9 @@ int main(const int argc, const char **argv)
   }
   const double t1 = time_dt();
   const bool cancelled = session->progress.get_cancel();
+  /* The anonymous RAM the render holds once it is done: the device scene, the
+   * BVH, the render buffers and, unless released, the fur's host data. */
+  const size_t rss_after = memory_read_process_rss();
 
   string status, substatus;
   session->progress.get_status(status, substatus);
@@ -571,6 +582,12 @@ int main(const int argc, const char **argv)
            fur->num_strands_linear());
   }
   printf("Degradation: %s\n", scene->degradation().c_str());
+  if (fur) {
+    printf("Fur host data released: %s, %.1f MiB\n",
+           fur->host_data_released() ? "yes" : "no",
+           double(fur->host_bytes_released()) / double(1 << 20));
+  }
+  printf("Anonymous RSS after render %.1f MiB\n", double(rss_after) / double(1 << 20));
   printf("Time %.2f s\n", t1 - t0);
   printf("%s\n", MemoryGovernor::instance().describe().c_str());
 #ifndef _WIN32
