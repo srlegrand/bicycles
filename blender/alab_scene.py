@@ -100,6 +100,10 @@ def main():
                     help="with --instance: tints each stoat's fur through an Instancer attribute 'tint' (a custom "
                          "property, warm on the first stoat's body, cool on the second stoat's instancer), which "
                          "the fur material multiplies the groom's colour by; the two stoats still share one fur")
+    ap.add_argument("--fur-no-shadow", action="store_true",
+                    help="the Fur object's own Ray Visibility > Shadow off: the fur casts no shadow, the skin still "
+                         "does. With --instance --instance-unseen the two stoats' instancers differ too, and they "
+                         "still share one fur, the Fur object's settings given per placement")
     ap.add_argument("--chunk", type=int, default=0,
                     help="strands per chunk of the Fur object (each chunk its own Hair node and BVH; default the "
                          "Fur object's own, 500,000)")
@@ -433,6 +437,9 @@ def setup(a):
         vl.use_pass_cryptomatte_material = True
         vl.use_pass_cryptomatte_asset = True
         vl.pass_cryptomatte_depth = 6
+
+    if a.fur_no_shadow:
+        fur.visible_shadow = False
 
     if a.instance:
         # The stoat as a character: its meshes and Fur object in a collection,
