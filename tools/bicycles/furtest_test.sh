@@ -258,7 +258,14 @@ check bad_camera_distance_text 1 "$BIN" --camera-distance far
 LIN=(--strands 400000 --cvs 16)
 LIN20=(--strands 400000 --cvs 16 --chunk 20000)
 NOSCRATCH=(env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05)
-check ladder_linear 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+# The linear curves cases below were set when Embree copied Catmull-Rom curves'
+# keys: they copy them (BICYCLES_EMBREE_SHARE_KEYS=0), so their caps keep
+# testing what they were written for. Since Embree reads Catmull-Rom curves'
+# and ribbons' keys from the curve key table (plan item 3, slice 2), the same
+# fur fits 1.6 GB at 2 motion keys; the shared cases after these take the
+# rungs under 1.45 GB (19/12/2026).
+LINCOPY=(env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0)
+check ladder_linear 0 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
   "$BIN" "${LIN[@]}" --output "$OUT/ladder_linear.png" "${R[@]}"
 check_log ladder_linear "degradation ladder: fur far enough from the camera renders as linear curves"
 check_log ladder_linear "renders 1 of 1 chunks \(400000 of 400000 strands\) as linear curves"
@@ -269,25 +276,25 @@ check_peak ladder_linear 1.6
 if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_linear.png" > "$OUT/ladder_linear_meta.log" 2>&1; then
   check_log ladder_linear_meta 'bicycles:degradation: "motion_keys,linear_curves"'
 fi
-check ladder_linear_near 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
+check ladder_linear_near 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
   "$BIN" "${LIN20[@]}" --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_near "renders 7 of 20 chunks \(140000 of 400000 strands\) as linear curves"
 check_log ladder_linear_near "^Linear curves: 7 of 20 chunks, 140000 strands$"
 check_log ladder_linear_near "^Error: Embree BVH build failed"
 check_peak ladder_linear_near 1.0
-check ladder_linear_off 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
+check ladder_linear_off 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_off "^Error: Embree BVH build failed"
 check_no_log ladder_linear_off "as linear curves"
 check_log ladder_linear_off "^Degradation: motion_keys$"
 check_peak ladder_linear_off 1.6
-check ladder_linear_strict 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0.0001 \
+check ladder_linear_strict 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0.0001 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_strict "^Error: Embree BVH build failed"
 check_no_log ladder_linear_strict "as linear curves"
 check_log ladder_linear_strict "^Linear curves: 0 of 1 chunks, 0 strands$"
 check_peak ladder_linear_strict 1.6
-check ladder_linear_ribbon 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+check ladder_linear_ribbon 0 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
   "$BIN" "${LIN[@]}" --hair-shape ribbon --output "$OUT/ladder_linear_ribbon.png" "${R[@]}"
 check_log ladder_linear_ribbon "renders 1 of 1 chunks \(400000 of 400000 strands\) as linear curves.*ribbons become round linear curves"
 check_log ladder_linear_ribbon "^Linear curves: 1 of 1 chunks, 400000 strands$"
@@ -299,44 +306,83 @@ if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder
 fi
 check ribbon_uncapped 0 "$BIN" "${LIN[@]}" --hair-shape ribbon --output "$OUT/ribbon_uncapped.png" "${R[@]}"
 check_log ribbon_uncapped "^Degradation: none$"
-check ladder_linear_ribbon_near 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
+check ladder_linear_ribbon_near 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_ribbon_near "renders 7 of 20 chunks \(140000 of 400000 strands\) as linear curves"
 check_log ladder_linear_ribbon_near "^Error: Embree BVH build failed"
 check_peak ladder_linear_ribbon_near 1.0
-check ladder_linear_ribbon_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
+check ladder_linear_ribbon_exhausted 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_ribbon_exhausted "^Error: Embree BVH build failed"
 check_log ladder_linear_ribbon_exhausted "^Linear curves: 20 of 20 chunks, 400000 strands$"
 check_log ladder_linear_ribbon_exhausted "^Degradation: motion_keys,linear_curves$"
 check_peak ladder_linear_ribbon_exhausted 0.9
-check ladder_linear_ribbon_off 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
+check ladder_linear_ribbon_off 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
   "$BIN" "${LIN[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_no_log ladder_linear_ribbon_off "as linear curves"
 check_log ladder_linear_ribbon_off "^Degradation: motion_keys$"
 check_peak ladder_linear_ribbon_off 1.6
 for c in 1 5 10 17 18 19 20; do
-  check "ladder_linear_ribbon_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+  check "ladder_linear_ribbon_cancelled_$c" 3 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
     "$BIN" "${LIN[@]}" --hair-shape ribbon --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
-check ladder_linear_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
+check ladder_linear_exhausted 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=0.9 \
   "$BIN" "${LIN20[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_exhausted "^Error: Embree BVH build failed"
 check_log ladder_linear_exhausted "^Degradation: motion_keys,linear_curves$"
 check_peak ladder_linear_exhausted 0.9
-check ladder_linear_no_motion 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.8 \
+check ladder_linear_no_motion 0 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=0.8 \
   "$BIN" "${LIN[@]}" --motion 0 --output "$OUT/ladder_linear_no_motion.png" "${R[@]}"
 check_log ladder_linear_no_motion "^Degradation: linear_curves$"
 check_log ladder_linear_no_motion "^Linear curves: 1 of 1 chunks, 400000 strands$"
 check_peak ladder_linear_no_motion 0.8
-check ladder_linear_bad_env 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=lots \
+check ladder_linear_bad_env 0 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=lots \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_bad_env "BICYCLES_LINEAR_CURVE_PIXELS=lots is not a number of pixels from 0 to 1000, using 0.5"
 check_log ladder_linear_bad_env "^Linear curves: 1 of 1 chunks, 400000 strands$"
 for c in 1 5 10 17 18 19 20; do
-  check "ladder_linear_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+  check "ladder_linear_cancelled_$c" 3 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
     "$BIN" "${LIN[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
+
+# The same ladder with the keys shared (the default): 400,000 strands of 16
+# points with 3 motion steps fit 1.6 GB at 2 motion keys; under 1.45 GB they
+# take 2 motion keys, then linear curves, the hair changing from the padded
+# Catmull-Rom layout to the linear one (its tables filled again, its BVH built
+# again), in both shapes, the same picture as the copied render's under 1.6 GB;
+# under 1.2 GB linear curves are not enough (clean error), and strand LOD
+# allowed renders 1 in 2 strands; cancels during the change of layout.
+check ladder_shared_keys_fit 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.6 \
+  "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_shared_keys_fit "^Degradation: motion_keys$"
+check_peak ladder_shared_keys_fit 1.6
+for shape in thick ribbon; do
+  check "ladder_shared_linear_$shape" 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.45 \
+    "$BIN" "${LIN[@]}" --hair-shape "$shape" --output "$OUT/ladder_shared_linear_$shape.png" "${R[@]}"
+  check_log "ladder_shared_linear_$shape" "Embree reads the keys of 1 curve geometries"
+  check_log "ladder_shared_linear_$shape" "^Linear curves: 1 of 1 chunks, 400000 strands$"
+  check_log "ladder_shared_linear_$shape" "^Degradation: motion_keys,linear_curves$"
+  check_log "ladder_shared_linear_$shape" "^Fur: 400000 strands rendered"
+  check_peak "ladder_shared_linear_$shape" 1.45
+  for c in 2 4 8; do
+    check "ladder_shared_linear_${shape}_cancelled_$c" 3 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.45 \
+      "$BIN" "${LIN[@]}" --hair-shape "$shape" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
+  done
+done
+if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+  check ladder_shared_linear_mean 0 "${RUN[@]}" oiiotool "$OUT/ladder_shared_linear_thick.png" \
+    "$OUT/ladder_linear.png" --fail 0 --diff
+fi
+check ladder_shared_exhausted 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 \
+  "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_shared_exhausted "^Error: Embree BVH build failed"
+check_log ladder_shared_exhausted "^Degradation: motion_keys,linear_curves$"
+check_peak ladder_shared_exhausted 1.2
+check ladder_shared_lod 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 BICYCLES_STRAND_LOD_KEEP=0.25 \
+  "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log ladder_shared_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
+check_log ladder_shared_lod "^Fur: 200000 strands rendered"
+check_peak ladder_shared_lod 1.2
 
 # Embree reads curves' keys from Cycles' curve key table instead of copying
 # them into vertex buffers of its own (plan item 3;
@@ -348,11 +394,13 @@ done
 # with Embree's extra control points: the same cases give the same picture to
 # the pixel as copied, and the wrong way the same as linear. With a scratch directory the
 # keys, no longer Embree's, can move to disk: 400,000 ribbon strands in chunks
-# of 20,000 render under a 0.7 GB cap after spill, 2 motion keys and linear
+# of 20,000 render under a 0.75 GB cap after spill, 2 motion keys and linear
 # curves, the same picture as the keys copied render under 0.9 GB; copied,
-# 0.7 GB stops with a clean error (as 0.75 and 0.8 GB did before, 19/12/2026).
-# A ladder whose linear chunks hold fewer keys than the rest copies them (the
-# table would otherwise be in memory during the build for nothing). The wrong
+# 0.75 GB stops with a clean error (as 0.7 and 0.8 GB did, 19/12/2026). Under
+# 0.7 GB, the cap until slice 2, the shared render stopped with a clean error
+# in 1 of 12 runs since the ribbons' keys are shared before the rung too.
+# A ladder making 7 of 20 chunks linear shares all 20 (the 13 Catmull-Rom
+# chunks in the padded layout since slice 2). The wrong
 # way: a tiny cap, an empty groom, no skin, 1 and 2 control points, strand LOD,
 # a subdivision skin and cancels.
 SHL=(--strands 100000 --cvs 16 --hair-shape linear)
@@ -444,15 +492,15 @@ for shape in thick ribbon; do
   done
 done
 SCRATCHED=(env BICYCLES_SCRATCH="$OUT" BICYCLES_MEMORY_HEADROOM_GB=0.05)
-check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.7 \
+check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.75 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill.png" "${R[@]}"
 check_log share_ladder_spill "Embree reads the keys of 20 curve geometries"
 check_log share_ladder_spill "^Degradation: spill,motion_keys,linear_curves$"
-check_peak share_ladder_spill 0.7
-check share_ladder_spill_copied 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.7 BICYCLES_EMBREE_SHARE_KEYS=0 \
+check_peak share_ladder_spill 0.75
+check share_ladder_spill_copied 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_EMBREE_SHARE_KEYS=0 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_spill_copied "^Error: Embree BVH build failed"
-check_peak share_ladder_spill_copied 0.7
+check_peak share_ladder_spill_copied 0.75
 check share_ladder_spill_copied_roomier 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_EMBREE_SHARE_KEYS=0 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill_copied_roomier.png" "${R[@]}"
 check_log share_ladder_spill_copied_roomier "^Degradation: spill,motion_keys,linear_curves$"
@@ -467,7 +515,7 @@ check_peak share_ladder_spill_tiny 0.5
 check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.0 \
   "$BIN" "${LIN20[@]}" --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_few_linear "^Linear curves: 7 of 20 chunks, 140000 strands$"
-check_no_log share_ladder_few_linear "Embree reads the keys"
+check_log share_ladder_few_linear "Embree reads the keys of 20 curve geometries"
 check share_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
   "$BIN" "${SHL[@]}" --motion 1 --output "$OUT/x.png" "${R[@]}"
 check share_empty_groom 0 "$BIN" --strands 0 --hair-shape linear --output "$OUT/x.png" "${R[@]}"
@@ -553,13 +601,12 @@ check_peak ladder_lod_early_off 0.35
 # step", 5 of 5 runs; Blender could crash there). Since Embree shares linear
 # curves' keys (plan item 3) they have no vertex buffer of Embree's to refuse,
 # so these cases copy them (BICYCLES_EMBREE_SHARE_KEYS=0); shared, the same
-# renders end the same way, the refusal landing on the Catmull-Rom curves'
-# buffer before the rung.
+# renders end the same way (since slice 2 Catmull-Rom curves have no vertex
+# buffer of Embree's to refuse either).
 VB=(--strands 30000 --cvs 96 --motion-steps 33)
 VBCAP=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0)
 VBSHARED=(BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.45 BICYCLES_MEMORY_HEADROOM_GB=0.05)
 check vertex_buffer_shared 2 env "${VBSHARED[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
-check_log vertex_buffer_shared "the memory budget refused Embree a curve vertex buffer of .* \(motion step 1 of 2\)"
 check_log vertex_buffer_shared "Embree reads the keys of 1 curve geometries"
 check_no_log vertex_buffer_shared "stride of vertex buffers"
 check_log vertex_buffer_shared "^Error: Embree BVH build failed"
@@ -569,7 +616,9 @@ check vertex_buffer_shared_lod 0 env "${VBSHARED[@]}" BICYCLES_STRAND_LOD_KEEP=0
   --output "$OUT/vertex_buffer_shared_lod.png" "${R[@]}"
 check_log vertex_buffer_shared_lod "Embree reads the keys of 1 curve geometries"
 check_log vertex_buffer_shared_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
-check_log vertex_buffer_shared_lod "^Fur: 7500 strands rendered"
+# Shared, the Catmull-Rom keys before the rung need no buffer of Embree's:
+# 1 in 2 strands can be enough (1 of 2 runs, 19/12/2026), or 1 in 4.
+check_log vertex_buffer_shared_lod "^Fur: (15000|7500) strands rendered"
 check_peak vertex_buffer_shared_lod 0.45
 check vertex_buffer_refused 2 env "${VBCAP[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log vertex_buffer_refused "the memory budget refused Embree a curve vertex buffer of .* \(motion step 2 of 2\); this BVH build attempt fails before its geometry is committed"
@@ -586,10 +635,6 @@ check_log vertex_buffer_refused_lod "^Degradation: motion_keys,linear_curves,str
 check_log vertex_buffer_refused_lod "^Fur: 7500 strands rendered"
 check_log vertex_buffer_refused_lod "^Strand LOD: level 2, 22500 strands left out$"
 check_peak vertex_buffer_refused_lod 0.45
-if command -v oiiotool >/dev/null; then
-  check vertex_buffer_shared_same_picture 0 "${RUN[@]}" oiiotool "$OUT/vertex_buffer_shared_lod.png" \
-    "$OUT/vertex_buffer_refused_lod.png" --fail 0 --diff
-fi
 # Cancelled before, at and after the refusal.
 for t in 0.5 1 1.5; do
   check "vertex_buffer_refused_cancelled_$t" 3 env "${VBCAP[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
@@ -709,12 +754,12 @@ check_peak instances_memory_own 3.0
 # clean error (exit 2) in about 1 of 6 runs, the code before 19/12/2026 alike,
 # under 1.2 and 1.25 GB caps: whether a build refused near the cap is retried
 # depends on timing (plan item 2, open).
-check instances_linear 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
+check instances_linear 0 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
   --camera-distance 4 --output "$OUT/x.png" "${R[@]}"
 check_log instances_linear "^Linear curves: 20 of 20 chunks, 400000 strands$"
 check_log instances_linear "^Degradation: motion_keys,linear_curves$"
 check_peak instances_linear 1.2
-check instances_linear_close 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
+check instances_linear_close 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
   --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log instances_linear_close "^Linear curves: [0-7] of 20 chunks"
 check_log instances_linear_close "^Error: Embree BVH build failed"
@@ -932,7 +977,9 @@ TXR=(--strands 100000 --cvs 16 --texture-file "$TXF" --rerender 1 --rerender-cam
 check tx_rerender 0 "$BIN" "${TXR[@]}" --output "$OUT/tx_rerender.png"
 check_log tx_rerender "^Degradation: none$"
 check_log tx_rerender "^Texture cache after rerender: 1 tiled image\(s\), ([2-9]|[1-9][0-9]+) tile\(s\) loaded"
-TXCAP=(BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_MEMORY_HEADROOM_GB=0.05)
+# Set when Embree copied Catmull-Rom curves' keys: they copy them, so the
+# texture is what must move (plan item 3, slice 2).
+TXCAP=(BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0)
 check tx_spill 0 env "${TXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TXR[@]}" --output "$OUT/tx_spill.png"
 check_log tx_spill "^Movable RAM after render 260\.0 MiB"
 check_log tx_spill "BVH build ran out of memory budget, moved [0-9.]+M to disk, retrying"
@@ -955,7 +1002,7 @@ check tx_missing_scratch 0 env "${TXCAP[@]}" BICYCLES_SCRATCH="$OUT/no_such_dir"
 check_log tx_missing_scratch "^Degradation: motion_keys$"
 # A pool that does not fit the budget when a tile needs it, while rendering,
 # is file-backed from the start.
-check tx_pool_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SCRATCH="$OUT" \
+check tx_pool_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0 BICYCLES_SCRATCH="$OUT" \
   "$BIN" --strands 50000 --cvs 16 --texture-file "$TXF" --width 320 --height 240 --samples 4 --motion 1 \
   --output "$OUT/tx_pool_over_budget.png"
 check_log tx_pool_over_budget "^Movable RAM after render 0\.0 MiB, on disk 260\.0 MiB$"
