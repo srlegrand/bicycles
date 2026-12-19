@@ -96,8 +96,10 @@ class MemoryGovernor {
   void reset_spilled_peak();
 
   /* Returns memory the allocator holds freed but not given back to the system,
-   * so RSS counts only what is in use: glibc's malloc_trim, or jemalloc's purge
-   * of every arena when the process runs on jemalloc (Gaffer preloads it). A
+   * so RSS counts only what is in use: glibc's malloc_trim, jemalloc's purge of
+   * every arena when the process runs on jemalloc (Gaffer preloads it), or the
+   * cleaning of TBB's caches when TBB's malloc proxy is the process's malloc
+   * (Blender links it). A
    * scene update that frees many mid-sized buffers (fur dropping motion keys)
    * otherwise keeps them in this process's RSS. Returns how much the RSS
    * dropped. */
@@ -199,11 +201,18 @@ size_t memory_read_process_rss();
 size_t memory_read_mem_available();
 size_t memory_read_cgroup_limit();
 size_t memory_read_cgroup_usage();
+/* The allocator behind this process's malloc: jemalloc when Gaffer's
+ * launcher preloads it, TBB's scalable allocator when TBB's malloc proxy
+ * replaces malloc (stock Blender 5.2.0 links libtbbmalloc_proxy), else glibc's
+ * malloc. */
+enum class HeapAllocator { GLIBC, JEMALLOC, TBB, OTHER };
+HeapAllocator memory_heap_allocator();
+const char *memory_heap_allocator_name(HeapAllocator allocator);
 /* Bytes the process's allocator has handed out and not freed: jemalloc's
- * stats.allocated when the process runs on jemalloc (Gaffer preloads it,
- * Blender links it), else glibc's mallinfo2 (in use in the arenas plus mmapped
- * chunks). Unlike the RSS it grows when freed memory the allocator still holds
- * is used again. 0 when unknown. */
+ * stats.allocated when the process runs on jemalloc, glibc's mallinfo2 (in use
+ * in the arenas plus mmapped chunks) when on glibc's malloc. Unlike the RSS it
+ * grows when freed memory the allocator still holds is used again. 0 when
+ * unknown: TBB's scalable allocator keeps no such count. */
 size_t memory_read_heap_in_use();
 
 CCL_NAMESPACE_END

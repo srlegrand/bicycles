@@ -208,7 +208,11 @@ void BVHEmbree::build(Progress &progress,
           LOG_WARNING << "Bicycles: the failed BVH build grew this process by "
                       << string_human_readable_size(grew) << " (RSS "
                       << string_human_readable_size(rss_grew) << ", heap in use "
-                      << string_human_readable_size(heap_grew) << ", Embree "
+                      << ((heap_before > 0) ?
+                              string_human_readable_size(heap_grew) :
+                              string("unknown on ") +
+                                  memory_heap_allocator_name(memory_heap_allocator()))
+                      << ", Embree "
                       << string_human_readable_size(embree_grew)
                       << ") before it was refused; building it again needs "
                       << string_human_readable_size(shortfall) << " more room. "

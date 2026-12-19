@@ -230,8 +230,8 @@ size_t memory_read_cgroup_usage()
 }
 
 /* jemalloc's mallctl, when this process runs on jemalloc: Gaffer preloads it
- * (`gaffer execute`, `gaffer gui`, `gaffer test`), and Blender links it. Then
- * glibc's malloc_trim and mallinfo2 see none of the heap. */
+ * (`gaffer execute`, `gaffer gui`, `gaffer test`). Then glibc's malloc_trim
+ * and mallinfo2 see none of the heap. */
 using MallctlFunc = int (*)(const char *, void *, size_t *, void *, size_t);
 
 static MallctlFunc find_mallctl()
@@ -244,9 +244,76 @@ static MallctlFunc find_mallctl()
 #endif
 }
 
+/* oneTBB's scalable_allocation_command, when this process's malloc is TBB's
+ * scalable allocator through its malloc proxy: stock Blender 5.2.0 links
+ * libtbbmalloc_proxy, which replaces malloc, free and the rest for the whole
+ * process. TBB keeps freed blocks in caches of its own, large ones (32 MB and
+ * up) too, which glibc's malloc_trim does not see, and it has no count of the
+ * bytes in use (glibc's mallinfo2 reads 0 there). */
+using ScalableAllocationCommandFunc = int (*)(int, void *);
+
+static ScalableAllocationCommandFunc find_tbb_allocation_command()
+{
+#ifndef _WIN32
+  static const ScalableAllocationCommandFunc func = []() -> ScalableAllocationCommandFunc {
+    /* The proxy is what makes TBB the process's malloc: libtbbmalloc alone
+     * (loaded by a library that uses scalable_malloc itself) is not. The
+     * malloc this process calls is the proxy's when it comes first in the
+     * lookup order, as it does in Blender. */
+    if (dlsym(RTLD_DEFAULT, "__TBB_malloc_proxy") == nullptr) {
+      return nullptr;
+    }
+    void *malloc_symbol = dlsym(RTLD_DEFAULT, "malloc");
+    Dl_info info;
+    if (malloc_symbol == nullptr || dladdr(malloc_symbol, &info) == 0 ||
+        info.dli_fname == nullptr || strstr(info.dli_fname, "tbbmalloc_proxy") == nullptr)
+    {
+      return nullptr;
+    }
+    return reinterpret_cast<ScalableAllocationCommandFunc>(
+        dlsym(RTLD_DEFAULT, "scalable_allocation_command"));
+  }();
+  return func;
+#else
+  return nullptr;
+#endif
+}
+
+HeapAllocator memory_heap_allocator()
+{
+  if (find_tbb_allocation_command()) {
+    return HeapAllocator::TBB;
+  }
+  if (find_mallctl()) {
+    return HeapAllocator::JEMALLOC;
+  }
+#ifdef __GLIBC__
+  return HeapAllocator::GLIBC;
+#else
+  return HeapAllocator::OTHER;
+#endif
+}
+
+const char *memory_heap_allocator_name(const HeapAllocator allocator)
+{
+  switch (allocator) {
+    case HeapAllocator::GLIBC:
+      return "glibc's malloc";
+    case HeapAllocator::JEMALLOC:
+      return "jemalloc";
+    case HeapAllocator::TBB:
+      return "TBB's scalable allocator";
+    case HeapAllocator::OTHER:
+      break;
+  }
+  return "the system's malloc";
+}
+
 size_t memory_read_heap_in_use()
 {
-  if (const MallctlFunc mallctl = find_mallctl()) {
+  const HeapAllocator allocator = memory_heap_allocator();
+  if (allocator == HeapAllocator::JEMALLOC) {
+    const MallctlFunc mallctl = find_mallctl();
     /* jemalloc's statistics are a snapshot taken when the epoch moves on. */
     uint64_t epoch = 1;
     size_t length = sizeof(epoch);
@@ -256,6 +323,10 @@ size_t memory_read_heap_in_use()
     if (mallctl("stats.allocated", &allocated, &length, nullptr, 0) == 0) {
       return allocated;
     }
+    return 0;
+  }
+  if (allocator != HeapAllocator::GLIBC) {
+    /* TBB's scalable allocator counts nothing it hands out. */
     return 0;
   }
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
@@ -384,14 +455,27 @@ void MemoryGovernor::refresh() const
 size_t MemoryGovernor::release_free_heap()
 {
   const size_t before = snapshot(true).process_rss;
-  if (const MallctlFunc mallctl = find_mallctl()) {
-    jemalloc_purge(mallctl);
-  }
+  switch (memory_heap_allocator()) {
+    case HeapAllocator::JEMALLOC:
+      jemalloc_purge(find_mallctl());
+      break;
+    case HeapAllocator::TBB:
+      /* TBBMALLOC_CLEAN_ALL_BUFFERS: every thread's caches and the large
+       * block cache. Blocks glibc handed out before TBB took over (or to
+       * code calling __libc_malloc) are glibc's, so trim those too. */
+      find_tbb_allocation_command()(0, nullptr);
 #ifdef __GLIBC__
-  else {
-    malloc_trim(0);
-  }
+      malloc_trim(0);
 #endif
+      break;
+    case HeapAllocator::GLIBC:
+#ifdef __GLIBC__
+      malloc_trim(0);
+#endif
+      break;
+    case HeapAllocator::OTHER:
+      break;
+  }
   const size_t after = snapshot(true).process_rss;
   return (before > after) ? before - after : 0;
 }
