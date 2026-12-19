@@ -15,6 +15,8 @@
 #include "session/tile.h"
 
 #include "util/progress.h"
+
+#include <atomic>
 #include "util/stats.h"
 #include "util/thread.h"
 #include "util/unique_ptr.h"
@@ -140,6 +142,18 @@ class Session {
   bool ready_to_reset();
   void reset(const SessionParams &session_params, const BufferParams &buffer_params);
 
+  /* Bicycles: resets asked for so far, and the last of them whose render has
+   * finished. In an interactive session, equal numbers mean the picture handed
+   * to the output driver is the finished one for the latest reset. */
+  uint64_t get_resets_requested() const
+  {
+    return resets_requested_;
+  }
+  uint64_t get_resets_finished() const
+  {
+    return resets_finished_;
+  }
+
   void set_pause(bool pause);
   void set_navigating(bool navigating);
 
@@ -173,7 +187,16 @@ class Session {
     bool do_reset;
     SessionParams session_params;
     BufferParams buffer_params;
+    /* Bicycles: which reset this is (resets_requested_ when it was asked). */
+    uint64_t number = 0;
   } delayed_reset_;
+
+  /* Bicycles: resets asked for, the last one taken by the session thread, and
+   * the last one whose render finished (an interactive session waiting with no
+   * work left), for get_resets_requested and get_resets_finished. */
+  std::atomic<uint64_t> resets_requested_ = 0;
+  std::atomic<uint64_t> resets_taken_ = 0;
+  std::atomic<uint64_t> resets_finished_ = 0;
 
   void thread_run();
   void thread_render();

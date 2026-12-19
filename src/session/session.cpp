@@ -454,6 +454,10 @@ bool Session::run_wait_for_work(const RenderWork &render_work)
 
   const bool no_work = !render_work;
   update_status_time(pause_, no_work);
+  if (no_work && !delayed_reset_.do_reset) {
+    /* Bicycles: the render of the last reset taken is finished. */
+    resets_finished_ = resets_taken_.load();
+  }
 
   /* Only leave the loop when rendering is not paused. But even if the current render is
    * un-paused but there is nothing to render keep waiting until new work is added. */
@@ -535,6 +539,7 @@ bool Session::delayed_reset_buffer_params()
 
   const thread_scoped_lock buffers_lock(buffers_mutex_);
   delayed_reset_.do_reset = false;
+  resets_taken_ = delayed_reset_.number;
 
   params = delayed_reset_.session_params;
   buffer_params_ = delayed_reset_.buffer_params;
@@ -592,6 +597,7 @@ void Session::reset(const SessionParams &session_params, const BufferParams &buf
     delayed_reset_.do_reset = true;
     delayed_reset_.session_params = session_params;
     delayed_reset_.buffer_params = buffer_params;
+    delayed_reset_.number = ++resets_requested_;
 
     scene->scene_updated_while_loading_kernels = true;
 
