@@ -513,6 +513,11 @@ class AttributeTableBuilder {
     }
     table.offset += total_size;
 
+    /* Bicycles: where this hair's keys sit in the table, for Embree to share. */
+    if (geom->is_hair()) {
+      static_cast<Hair *>(geom)->device_keys = table.data.data() + offset;
+    }
+
     /* Pointcloud uses global primitive index. */
     if (geom->is_pointcloud()) {
       offset -= geom->prim_offset;

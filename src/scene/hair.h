@@ -76,6 +76,16 @@ class Hair : public Geometry {
   size_t curve_segment_offset;
   CurveShapeType curve_shape;
 
+  /* Bicycles (plan item 3): this hair's keys (position and radius, every
+   * motion step one after the other, the centre step first) in the device's
+   * curve key table, when the scene update filled that table before building
+   * the BVHs; null otherwise. Embree shares them for linear curves instead of
+   * copying them into vertex buffers of its own. `embree_shared_keys` is what
+   * the last BVH built over this hair shares (null when it copied), so the
+   * geometry manager can rebuild a BVH whose table moved. */
+  const float4 *device_keys = nullptr;
+  const float4 *embree_shared_keys = nullptr;
+
   /* Constructor/Destructor */
   Hair();
   ~Hair() override;

@@ -35,6 +35,98 @@
 
 CCL_NAMESPACE_BEGIN
 
+/* Bicycles (plan item 3): Embree sharing the device's curve key table for
+ * linear curves. `BICYCLES_EMBREE_SHARE_KEYS=0` turns it off. */
+static bool embree_share_curve_keys_enabled()
+{
+  static const bool enabled = [] {
+    const char *v = getenv("BICYCLES_EMBREE_SHARE_KEYS");
+    return !(v && string(v) == "0");
+  }();
+  return enabled;
+}
+
+/* Bytes of the device tables an attribute fills, roughly: its host data. */
+static size_t attribute_bytes(const Attribute &attr)
+{
+  return size_t(attr.size) * attr.data_sizeof() * size_t(attr.num_motion_steps());
+}
+
+/* Whether this scene update fills the attribute tables before building the
+ * BVHs, so that Embree reads linear curves' keys from the curve key table
+ * instead of copying them. Filling the tables first means they are in memory
+ * while the BVHs build, so it is done only when the keys Embree no longer
+ * copies are at least as large as the rest of the attribute tables, or when a
+ * BVH kept from an earlier update still reads the table (it is then checked,
+ * and rebuilt when the table moved). */
+static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
+                                                  const BVHLayout bvh_layout,
+                                                  size_t &r_shared_bytes,
+                                                  size_t &r_shared_hairs)
+{
+  r_shared_bytes = 0;
+  r_shared_hairs = 0;
+  if (bvh_layout != BVH_LAYOUT_EMBREE) {
+    return false;
+  }
+  bool still_shared = false;
+  size_t other_bytes = 0;
+  for (const Geometry *geom : scene->geometry) {
+    const bool linear = geom->is_hair() &&
+                        static_cast<const Hair *>(geom)->curve_shape == CURVE_THICK_LINEAR &&
+                        static_cast<const Hair *>(geom)->is_traceable();
+    /* A BVH of its own (instanced geometry) that this update keeps as it is.
+     * The scene's BVH is always built again. */
+    if (geom->is_hair() && static_cast<const Hair *>(geom)->embree_shared_keys != nullptr &&
+        geom->is_instanced() && !geom->is_modified() && !geom->need_update_bvh_for_offset)
+    {
+      still_shared = true;
+    }
+    for (const Attribute &attr : geom->attributes.attributes) {
+      const size_t bytes = attribute_bytes(attr);
+      if (linear && (attr.std == ATTR_STD_POSITION || attr.std == ATTR_STD_RADIUS)) {
+        if (attr.std == ATTR_STD_POSITION) {
+          /* Packed as float4, position and radius together. */
+          r_shared_bytes += size_t(attr.size) * sizeof(float4) * size_t(attr.num_motion_steps());
+          r_shared_hairs++;
+        }
+      }
+      else {
+        other_bytes += bytes;
+      }
+    }
+  }
+  if (!embree_share_curve_keys_enabled()) {
+    r_shared_bytes = 0;
+    r_shared_hairs = 0;
+    return still_shared;
+  }
+  if (r_shared_bytes == 0 || r_shared_bytes < other_bytes) {
+    r_shared_bytes = 0;
+    r_shared_hairs = 0;
+    return still_shared;
+  }
+  return true;
+}
+
+/* Hairs whose kept BVH shares keys the table no longer holds at that address:
+ * their BVH is built again. Returns how many. */
+static size_t tag_moved_shared_curve_keys(Scene *scene)
+{
+  size_t num_moved = 0;
+  for (Geometry *geom : scene->geometry) {
+    if (!geom->is_hair()) {
+      continue;
+    }
+    Hair *hair = static_cast<Hair *>(geom);
+    if (hair->embree_shared_keys != nullptr && hair->embree_shared_keys != hair->device_keys) {
+      hair->need_update_bvh_for_offset = true;
+      num_moved++;
+    }
+  }
+  return num_moved;
+}
+
 /* Geometry */
 
 NODE_ABSTRACT_DEFINE(Geometry)
@@ -1081,6 +1173,43 @@ void GeometryManager::device_update(Device *device,
   bool need_update_scene_bvh = (scene->bvh == nullptr ||
                                 (update_flags & (TRANSFORM_MODIFIED | VISIBILITY_MODIFIED)) != 0);
 
+  /* Bicycles (plan item 3): fill the attribute tables now when Embree is to
+   * read linear curves' keys from the curve key table. Done after displacement
+   * and hair shadow transparency, which may free the tables again. */
+  bool attributes_before_bvh = false;
+  {
+    for (Geometry *geom : scene->geometry) {
+      if (geom->is_hair()) {
+        static_cast<Hair *>(geom)->device_keys = nullptr;
+      }
+    }
+    size_t shared_bytes = 0;
+    size_t shared_hairs = 0;
+    if (fill_attributes_before_bvh_for_embree(scene, bvh_layout, shared_bytes, shared_hairs)) {
+      const scoped_callback_timer timer([scene](double time) {
+        if (scene->update_stats) {
+          scene->update_stats->geometry.times.add_entry(
+              {"device_update (attributes before BVH)", time});
+        }
+      });
+      device_update_attributes(device, dscene, scene, progress);
+      if (progress.get_cancel()) {
+        return;
+      }
+      attributes_before_bvh = true;
+      if (shared_hairs > 0) {
+        LOG_INFO_IMPORTANT << "Bicycles: Embree reads the keys of " << shared_hairs
+                 << " linear curve geometries from the curve key table instead of copying them ("
+                 << string_human_readable_size(shared_bytes) << ").";
+      }
+      const size_t num_moved = tag_moved_shared_curve_keys(scene);
+      if (num_moved > 0) {
+        LOG_INFO_IMPORTANT << "Bicycles: " << num_moved
+                 << " BVHs reading curve keys the table moved are built again.";
+      }
+    }
+  }
+
   /* Bicycles: while the BVHs build, geometry buffers are only read, so a build
    * that runs out of memory budget may move them to disk and retry. */
   unique_ptr<SpillMigrationWindow> migration_window = make_unique<SpillMigrationWindow>();
@@ -1172,6 +1301,37 @@ void GeometryManager::device_update(Device *device,
     device_update_attributes(device, dscene, scene, progress);
     if (progress.get_cancel()) {
       return;
+    }
+  }
+
+  /* Bicycles (plan item 3): filling the tables again keeps them where they
+   * were (same sizes), so what Embree shares stays valid. Should a table have
+   * moved all the same, the BVHs reading it are built again rather than left
+   * reading freed memory. */
+  {
+    if (!attributes_before_bvh) {
+      for (Geometry *geom : scene->geometry) {
+        if (geom->is_hair()) {
+          static_cast<Hair *>(geom)->device_keys = nullptr;
+        }
+      }
+    }
+    const size_t num_moved = tag_moved_shared_curve_keys(scene);
+    if (num_moved > 0) {
+      LOG_WARNING << "Bicycles: the curve key table moved after " << num_moved
+                  << " BVHs started reading it; building them again.";
+      for (Geometry *geom : scene->geometry) {
+        if (geom->need_update_bvh_for_offset) {
+          geom->compute_bvh(device, dscene, &scene->params, &progress, 0, 1);
+        }
+      }
+      if (progress.get_cancel()) {
+        return;
+      }
+      device_update_bvh(device, dscene, scene, progress);
+      if (progress.get_cancel()) {
+        return;
+      }
     }
   }
 

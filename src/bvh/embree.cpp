@@ -686,10 +686,40 @@ bool BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
     num_keys_embree += num_curves * 2;
   }
 
+  /* Bicycles (plan item 3): linear curves need exactly the keys of the
+   * device's curve key table (position and radius, no extra CVs), so when the
+   * scene update filled that table before the BVH build, Embree reads them
+   * there instead of holding a copy of every key at every motion step. */
+  const float4 *shared_keys = (hair->curve_shape == CURVE_THICK_LINEAR && !rtc_device_is_sycl) ?
+                                  hair->device_keys :
+                                  nullptr;
+  if (shared_keys != nullptr) {
+    for (int t = 0; t < num_motion_steps; ++t) {
+      const int attr_step = attr_P->time_step_to_attr_step(t, num_motion_steps);
+      rtcSetSharedGeometryBuffer(geom_id,
+                                 RTC_BUFFER_TYPE_VERTEX,
+                                 t,
+                                 RTC_FORMAT_FLOAT4,
+                                 shared_keys + size_t(attr_step) * num_keys,
+                                 0,
+                                 sizeof(float4),
+                                 num_keys);
+      if (update) {
+        rtcUpdateGeometryBuffer(geom_id, RTC_BUFFER_TYPE_VERTEX, t);
+      }
+    }
+    const_cast<Hair *>(hair)->embree_shared_keys = shared_keys;
+    return true;
+  }
+  /* A buffer shared before is the device's: never write into it, take one of
+   * Embree's own. */
+  const bool reuse_buffers = update && hair->embree_shared_keys == nullptr;
+  const_cast<Hair *>(hair)->embree_shared_keys = nullptr;
+
   /* Copy the CV data to Embree */
   for (int t = 0; t < num_motion_steps; ++t) {
     float4 *rtc_verts = nullptr;
-    if (update) {
+    if (reuse_buffers) {
       rtc_verts = (float4 *)rtcGetGeometryBufferData(geom_id, RTC_BUFFER_TYPE_VERTEX, t);
     }
     else {
