@@ -97,6 +97,11 @@ struct Args {
    * is (the same cage), as hosts give copies of a subdivision skin; 2 moves
    * one vertex of the last copy (wrong way: no fur there). */
   int instance_meshes = 0;
+  /* The fur's own ray visibility and holdout on each instance after the
+   * first (FurProcedural's instance_visibility and instance_holdout), as
+   * given, any length; empty leaves the fur's own. */
+  vector<int> instance_fur_visibility;
+  vector<int> instance_fur_holdout;
   /* Added to the skin's X position (a single skin sits at the origin), so a
    * static transform moves the fur's keys into world space. */
   double skin_offset = 0.0;
@@ -142,6 +147,27 @@ static bool parse_int(const char *v, int &r_value)
   return true;
 }
 
+/* A comma separated list of whole numbers, at most 64. */
+static bool parse_int_list(const char *v, vector<int> &r_values)
+{
+  r_values.clear();
+  string text(v);
+  size_t start = 0;
+  while (true) {
+    const size_t comma = text.find(',', start);
+    const string item = text.substr(start, comma == string::npos ? string::npos : comma - start);
+    int value = 0;
+    if (!parse_int(item.c_str(), value) || r_values.size() >= 64) {
+      return false;
+    }
+    r_values.push_back(value);
+    if (comma == string::npos) {
+      return true;
+    }
+    start = comma + 1;
+  }
+}
+
 static void usage()
 {
   fprintf(stderr,
@@ -151,6 +177,7 @@ static void usage()
           "                        [--hair-shape thick|linear|ribbon] [--camera-distance D]\n"
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
           "                        [--instance-meshes 0|1|2] [--skin-offset X]\n"
+          "                        [--instance-fur-visibility V,...] [--instance-fur-holdout H,...]\n"
           "                        [--keep-host-data 0|1] [--rerender 0|1] [--strand-lod N]\n"
           "                        [--texture-mb N] [--texture-file FILE] [--texture-cache 0|1]\n"
           "                        [--make-texture SIZE,TILE] [--rerender-camera-distance D]\n"
@@ -247,6 +274,12 @@ static bool parse(const int argc, const char **argv, Args &a)
       int b = 0;
       ok &= parse_int(v, b) && (b == 0 || b == 1);
       a.instance_mismatch = b != 0;
+    }
+    else if (k == "--instance-fur-visibility") {
+      ok &= parse_int_list(v, a.instance_fur_visibility);
+    }
+    else if (k == "--instance-fur-holdout") {
+      ok &= parse_int_list(v, a.instance_fur_holdout);
     }
     else if (k == "--skin-offset") {
       char *end = nullptr;
@@ -767,6 +800,16 @@ int main(const int argc, const char **argv)
           others.push_back_slow(o);
         }
         f->set_instance_objects(others);
+        array<int> visibility;
+        for (const int value : args.instance_fur_visibility) {
+          visibility.push_back_slow(value);
+        }
+        f->set_instance_visibility(visibility);
+        array<int> holdout;
+        for (const int value : args.instance_fur_holdout) {
+          holdout.push_back_slow(value);
+        }
+        f->set_instance_holdout(holdout);
       }
     }
     f->set_shader(fur_shader);

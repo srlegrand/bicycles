@@ -750,6 +750,27 @@ if command -v oiiotool >/dev/null; then
   check instances_same_picture 0 "${RUN[@]}" oiiotool "$OUT/instances_shared.png" "$OUT/instances_own.png" \
     --fail 0.02 --failpercent 0.5 --diff
 fi
+# The fur's own settings per instance (instance_visibility, instance_holdout),
+# as GafferBicycles gives copies whose fur locations set their own: an
+# instance whose fur no ray sees is no placement, the rest still share one fur.
+# The wrong way: a list longer than the instances, values out of range (below
+# 0 takes the object's, extra bits are left out), bad lists refused.
+check instances_fur_hidden 0 "$BIN" "${I[@]}" --instance-fur-visibility 0 --output "$OUT/instances_fur_hidden.png"
+check_log instances_fur_hidden "^Fur placements: 2, fur Hair nodes: 1$"
+check_log instances_fur_hidden "^Fur: 40000 strands rendered, 0 dropped$"
+check instances_fur_holdout 0 "$BIN" "${I[@]}" --instance-fur-holdout 1,1 --output "$OUT/instances_fur_holdout.png"
+check_log instances_fur_holdout "^Fur placements: 3, fur Hair nodes: 1$"
+check instances_fur_wrong_lists 0 "$BIN" "${I[@]}" --instance-fur-visibility -5,0,7,2147483647,-1 \
+  --instance-fur-holdout 9,-3,0,1 --output "$OUT/instances_fur_wrong_lists.png"
+check_log instances_fur_wrong_lists "^Fur placements: 2, fur Hair nodes: 1$"
+check instances_fur_bad_empty 1 "$BIN" --instance-fur-visibility ""
+check instances_fur_bad_comma 1 "$BIN" --instance-fur-visibility 1,,2
+check instances_fur_bad_text 1 "$BIN" --instance-fur-holdout on
+check instances_fur_bad_long 1 "$BIN" --instance-fur-holdout "$(seq -s, 1 65)"
+# Not shared, the lists place nothing: a fur per instance, as before.
+check instances_fur_own_unshared 0 "$BIN" "${I[@]}" --share-fur 0 --instance-fur-visibility 0 \
+  --output "$OUT/instances_fur_own_unshared.png"
+check_log instances_fur_own_unshared "^Fur placements: 3, fur Hair nodes: 3$"
 # Memory: 3 instances of 100,000 strands of 16 points at 9 motion steps under
 # a 3 GB cap without a scratch disk. Shared, the fur's keys and BVH are made
 # once and it renders with no rung taken; one fur per instance needs about 3
