@@ -597,6 +597,62 @@ check_log release_tiny_cap_render "^Error: "
 check_log release_tiny_cap_render "^Fur host data released: no"
 check release_cancelled 3 "$BIN" --strands 20000 --cvs 8 --samples 100000 --width 160 --height 120 \
   --rerender 1 --cancel-after 3 --output "$OUT/x.png"
+# Device buffers (image textures, the scene's tables) are movable: a BVH build
+# refused for want of room moves an idle texture to the scratch disk before the
+# degradation ladder takes a rung (plan item 1). The second render after an
+# edit builds its BVH with the first render's 512 MiB texture in RAM; under a
+# 1.15 GB cap it fits only once the texture moves. Before 19/12/2026 textures
+# could not move and the fur stepped down to 2 motion keys (`spill,motion_keys`
+# with a scratch disk, `motion_keys` without).
+check texture_movable 0 "$BIN" --strands 5000 --texture-mb 64 --output "$OUT/texture_movable.png" "${R[@]}"
+check_log texture_movable "^Movable RAM after render (6[4-9]|[7-9][0-9]|[1-9][0-9]{2,})\.[0-9] MiB"
+TEX=(--strands 100000 --cvs 16 --texture-mb 512 --rerender 1)
+check texture_rerender 0 "$BIN" "${TEX[@]}" --output "$OUT/texture_rerender.png" "${R[@]}"
+check_log texture_rerender "^Degradation: none$"
+TEXCAP=(BICYCLES_MEMORY_CAP_GB=1.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8)
+check texture_spill 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" \
+  --output "$OUT/texture_spill.png" "${R[@]}"
+check_log texture_spill "BVH build fitted after moving (5[0-9][0-9]\.[0-9]+M|[0-9.]+G) to disk"
+check_log texture_spill "^Degradation: spill$"
+check_peak texture_spill 1.15
+if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+  check texture_spill_same_picture 0 "${RUN[@]}" oiiotool "$OUT/texture_rerender_rerender.png" \
+    "$OUT/texture_spill_rerender.png" --fail 0 --diff
+fi
+# Wrong way: no scratch disk, or one that does not exist. The texture cannot
+# move, so the ladder takes 2 motion keys, as before.
+check texture_no_scratch 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH= "$BIN" "${TEX[@]}" \
+  --output "$OUT/texture_no_scratch.png" "${R[@]}"
+check_log texture_no_scratch "^Degradation: motion_keys$"
+check_peak texture_no_scratch 1.15
+check texture_missing_scratch 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT/no_such_dir" "$BIN" "${TEX[@]}" \
+  --output "$OUT/texture_missing_scratch.png" "${R[@]}"
+check_log texture_missing_scratch "^Degradation: motion_keys$"
+check_peak texture_missing_scratch 1.15
+# A cap the fur's keys do not fit even with the texture moved and 2 keys: a
+# clean error. A texture larger than the budget is file-backed from the start.
+check texture_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.25 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 \
+  BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log texture_tiny_cap "^Error: "
+check texture_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.4 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 \
+  BICYCLES_SCRATCH="$OUT" "$BIN" --strands 5000 --texture-mb 512 --output "$OUT/texture_over_budget.png" "${R[@]}"
+check_log texture_over_budget "^Movable RAM after render 0\.0 MiB, on disk 51[0-9]\.[0-9] MiB$"
+check_peak texture_over_budget 0.4
+# Cancelled while the first render loads the texture, and while the second
+# moves it and builds, at several points.
+check texture_cancelled 3 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" --cancel-after 2 \
+  --output "$OUT/x.png" --samples 100000 --width 160 --height 120
+for t in 0.5 1.5 3 5; do
+  check "texture_rerender_cancelled_$t" 3 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" \
+    --rerender-cancel-after "$t" --rerender-samples 100000 --output "$OUT/x.png" "${R[@]}"
+  check_log "texture_rerender_cancelled_$t" "^Status: Cancelled by --rerender-cancel-after"
+done
+check rerender_cancel_bad 1 "$BIN" --rerender-cancel-after soon
+check rerender_samples_bad 1 "$BIN" --rerender-samples 0
+check texture_mb_negative 1 "$BIN" --texture-mb -1
+check texture_mb_text 1 "$BIN" --texture-mb big
+check texture_mb_huge 1 "$BIN" --texture-mb 70000
+
 check keep_host_data_bad 1 "$BIN" --keep-host-data 2
 check rerender_bad 1 "$BIN" --rerender yes
 check skin_offset_bad 1 "$BIN" --skin-offset far
