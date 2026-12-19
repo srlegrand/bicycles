@@ -36,6 +36,7 @@ run basic
 run motion_blur
 run fur
 run fur_deforming
+run fur_deforming_kept BICYCLES_KEEP_FUR_HOST_DATA=1
 run fur_no_skin
 run fur_skin_hidden
 run fur_empty

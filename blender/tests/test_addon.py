@@ -202,6 +202,43 @@ def main():
         res["diff"] = float(np.abs(pa - pb).mean())
         ok = not res["error"] and not sharp["error"] and res["diff"] > 0.002
         note = "mean abs difference with and without blur %.4f" % res["diff"]
+    elif case == "fur_deforming_kept":
+        # Run with BICYCLES_KEEP_FUR_HOST_DATA=1, after fur_deforming: the
+        # fur keeps its host copy of its keys through the render (renders
+        # free it by default once the scene is updated, plan item 4). The
+        # same image as fur_deforming's: run to run, that case itself differs
+        # on 1 or 2 of its 19,200 pixels by 1 to 5 of 255 (seen 19/12/2026,
+        # both freeing the copy), so up to 0.2 % of pixels may differ and
+        # 0.1 % by more than 0.05; the fur changes 3.4 % by more than 0.05.
+        scene = setup(samples=8)
+        skin, world, tris = skin_sphere(scene)
+        n = write_groom(groom, world, tris, 400)
+        add_fur(scene, groom, skin)
+        skin.shape_key_add(name="basis")
+        key = skin.shape_key_add(name="puff")
+        for v in key.data:
+            v.co = v.co * 1.3
+        key.value = 0.0
+        key.keyframe_insert("value", frame=1)
+        key.value = 1.0
+        key.keyframe_insert("value", frame=3)
+        scene.frame_set(2)
+        scene.render.use_motion_blur = True
+        scene.render.dither_intensity = 0.0
+        res = render(scene, img)
+        fur = res.get("fur") or [{}]
+        released = os.path.join(out, "fur_deforming.png")
+        diff, apart, far = None, None, None
+        if res.get("image") and os.path.exists(released):
+            a = np.array(bpy.data.images.load(res["image"]).pixels[:]).reshape(-1, 4)
+            b = np.array(bpy.data.images.load(released).pixels[:]).reshape(-1, 4)
+            if a.shape == b.shape:
+                d = np.abs(a - b).max(1)
+                diff, apart, far = float(d.max()), float((d > 1e-6).mean()), float((d > 0.05).mean())
+        ok = os.environ.get("BICYCLES_KEEP_FUR_HOST_DATA") == "1" and not res["error"] and \
+            fur[0].get("rendered") == n and diff is not None and apart <= 0.002 and far <= 0.001
+        note = "%s strands rendered of %d, against fur_deforming: largest difference %s, %s of pixels" % (
+            fur[0].get("rendered"), n, diff, apart)
     elif case in ("fur", "fur_deforming"):
         scene = setup(samples=8)
         skin, world, tris = skin_sphere(scene)
@@ -220,6 +257,9 @@ def main():
             key.keyframe_insert("value", frame=3)
             scene.frame_set(2)
             scene.render.use_motion_blur = True
+            # No dither noise in the PNG, so fur_deforming_kept can compare
+            # its image with this one bit for bit.
+            scene.render.dither_intensity = 0.0
         res = render(scene, img)
         scene.objects["fur"].bicycles_fur.enabled = False
         bald = render(scene, os.path.join(out, case + "_bald.png"))
