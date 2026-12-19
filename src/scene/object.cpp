@@ -554,7 +554,7 @@ static float object_volume_density(const Transform &tfm, Geometry *geom)
 static int object_num_motion_verts(Geometry *geom)
 {
   return (geom->is_mesh() || geom->is_volume()) ? static_cast<Mesh *>(geom)->num_verts() :
-         geom->is_hair()                        ? static_cast<Hair *>(geom)->num_keys() :
+         geom->is_hair()                        ? static_cast<Hair *>(geom)->num_device_keys() :
          geom->is_pointcloud()                  ? static_cast<PointCloud *>(geom)->num_points() :
                                                   0;
 }

@@ -418,6 +418,17 @@ void Hair::apply_transform(const Transform &tfm, const bool apply_to_motion)
   }
 }
 
+/* Bicycles (plan item 3): Embree sharing the device's curve key table instead
+ * of copying curves' keys. `BICYCLES_EMBREE_SHARE_KEYS=0` turns it off. */
+bool embree_share_curve_keys_enabled()
+{
+  static const bool enabled = [] {
+    const char *v = getenv("BICYCLES_EMBREE_SHARE_KEYS");
+    return !(v && string(v) == "0");
+  }();
+  return enabled;
+}
+
 void Hair::pack_curves(Scene *scene, KernelCurve *curves, KernelCurveSegment *curve_segments)
 {
   /* pack curve segments */
@@ -435,7 +446,7 @@ void Hair::pack_curves(Scene *scene, KernelCurve *curves, KernelCurveSegment *cu
     shader_id = scene->shader_manager->get_shader_id(shader, false);
 
     curves[i].shader_id = shader_id;
-    curves[i].first_key = curve.first_key;
+    curves[i].first_key = device_first_key(i);
     curves[i].num_keys = curve.num_keys;
     curves[i].type = type;
 

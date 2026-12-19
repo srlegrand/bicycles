@@ -686,13 +686,17 @@ bool BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
     num_keys_embree += num_curves * 2;
   }
 
-  /* Bicycles (plan item 3): linear curves need exactly the keys of the
-   * device's curve key table (position and radius, no extra CVs), so when the
-   * scene update filled that table before the BVH build, Embree reads them
-   * there instead of holding a copy of every key at every motion step. */
-  const float4 *shared_keys = (hair->curve_shape == CURVE_THICK_LINEAR && !rtc_device_is_sycl) ?
-                                  hair->device_keys :
-                                  nullptr;
+  /* Bicycles (plan item 3): when the scene update filled the device's curve
+   * key table before the BVH build, Embree reads the keys there instead of
+   * holding a copy of every key at every motion step. Linear curves need
+   * exactly the table's keys (position and radius, no extra CVs); Catmull-Rom
+   * curves and ribbons need their extra CVs, which a padded hair's table holds
+   * in the same layout as Embree's own copy below (`Hair::pad_device_keys`). */
+  const bool layout_shareable = hair->curve_shape == CURVE_THICK_LINEAR ||
+                                (hair->pad_device_keys &&
+                                 hair->num_device_keys() == num_keys_embree);
+  const float4 *shared_keys = (layout_shareable && !rtc_device_is_sycl) ? hair->device_keys :
+                                                                          nullptr;
   if (shared_keys != nullptr) {
     for (int t = 0; t < num_motion_steps; ++t) {
       const int attr_step = attr_P->time_step_to_attr_step(t, num_motion_steps);
@@ -700,10 +704,10 @@ bool BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
                                  RTC_BUFFER_TYPE_VERTEX,
                                  t,
                                  RTC_FORMAT_FLOAT4,
-                                 shared_keys + size_t(attr_step) * num_keys,
+                                 shared_keys + size_t(attr_step) * num_keys_embree,
                                  0,
                                  sizeof(float4),
-                                 num_keys);
+                                 num_keys_embree);
       if (update) {
         rtcUpdateGeometryBuffer(geom_id, RTC_BUFFER_TYPE_VERTEX, t);
       }

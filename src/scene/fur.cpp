@@ -969,7 +969,12 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
     const int held_steps = (same_size && attr_P != nullptr) ? attr_P->num_motion_steps() : 0;
     const size_t step_bytes = in_ram(chunk.num_cvs * sizeof(packed_float3) + 4);
     total += size_t(std::max(attr_steps - held_steps, 0)) * step_bytes;
-    table_bytes += size_t(std::max(attr_steps - held_steps, 0)) * chunk.num_cvs * sizeof(float4);
+    /* Catmull-Rom curves and ribbons take 2 more keys per strand in the table
+     * when Embree shares it (`Hair::pad_device_keys`). */
+    const bool padded = embree_share_curve_keys_enabled() &&
+                        hair->curve_shape != CURVE_THICK_LINEAR;
+    const size_t table_keys = chunk.num_cvs + (padded ? 2 * chunk.count : 0);
+    table_bytes += size_t(std::max(attr_steps - held_steps, 0)) * table_keys * sizeof(float4);
     if (!same_size) {
       total += in_ram(chunk.num_cvs * sizeof(float));       /* radius */
       total += 2 * in_ram(chunk.count * sizeof(int));       /* first key, shader */
@@ -1024,8 +1029,8 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
       continue;
     }
     const Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
-    table_bytes_freed_ += hair->num_keys() * size_t(attr_P ? attr_P->num_motion_steps() : 1) *
-                          sizeof(float4);
+    table_bytes_freed_ += hair->num_device_keys() *
+                          size_t(attr_P ? attr_P->num_motion_steps() : 1) * sizeof(float4);
     hair->clear(true);
     /* The chunk's own BVH (one per instanced Hair) is built again from the
      * new keys, as the scene's is: free it now too. */

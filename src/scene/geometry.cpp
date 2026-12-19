@@ -35,15 +35,13 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* Bicycles (plan item 3): Embree sharing the device's curve key table for
- * linear curves. `BICYCLES_EMBREE_SHARE_KEYS=0` turns it off. */
-static bool embree_share_curve_keys_enabled()
+/* Bicycles (plan item 3): whether a hair lays out its keys in the device
+ * tables with Embree's extra control points, so Embree can share them
+ * (`Hair::pad_device_keys`). Linear curves need none. */
+static bool pad_curve_keys_for_embree(const Hair *hair, const BVHLayout bvh_layout)
 {
-  static const bool enabled = [] {
-    const char *v = getenv("BICYCLES_EMBREE_SHARE_KEYS");
-    return !(v && string(v) == "0");
-  }();
-  return enabled;
+  return bvh_layout == BVH_LAYOUT_EMBREE && embree_share_curve_keys_enabled() &&
+         hair->curve_shape != CURVE_THICK_LINEAR && hair->is_traceable();
 }
 
 /* Bytes of the device tables an attribute fills, roughly: its host data. */
@@ -53,8 +51,9 @@ static size_t attribute_bytes(const Attribute &attr)
 }
 
 /* Whether this scene update fills the attribute tables before building the
- * BVHs, so that Embree reads linear curves' keys from the curve key table
- * instead of copying them. Filling the tables first means they are in memory
+ * BVHs, so that Embree reads curves' keys from the curve key table instead of
+ * copying them: linear curves as they are, Catmull-Rom curves and ribbons in
+ * the padded layout (`Hair::pad_device_keys`). Filling the tables first means they are in memory
  * while the BVHs build, so it is done only when the keys Embree no longer
  * copies are at least as large as the rest of the attribute tables, or when a
  * BVH kept from an earlier update still reads the table (it is then checked,
@@ -72,9 +71,9 @@ static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
   bool still_shared = false;
   size_t other_bytes = 0;
   for (const Geometry *geom : scene->geometry) {
-    const bool linear = geom->is_hair() &&
-                        static_cast<const Hair *>(geom)->curve_shape == CURVE_THICK_LINEAR &&
-                        static_cast<const Hair *>(geom)->is_traceable();
+    const Hair *hair = geom->is_hair() ? static_cast<const Hair *>(geom) : nullptr;
+    const bool shareable = hair && hair->is_traceable() &&
+                           (hair->curve_shape == CURVE_THICK_LINEAR || hair->pad_device_keys);
     /* A BVH of its own (instanced geometry) that this update keeps as it is.
      * The scene's BVH is always built again. */
     if (geom->is_hair() && static_cast<const Hair *>(geom)->embree_shared_keys != nullptr &&
@@ -84,10 +83,11 @@ static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
     }
     for (const Attribute &attr : geom->attributes.attributes) {
       const size_t bytes = attribute_bytes(attr);
-      if (linear && (attr.std == ATTR_STD_POSITION || attr.std == ATTR_STD_RADIUS)) {
+      if (shareable && (attr.std == ATTR_STD_POSITION || attr.std == ATTR_STD_RADIUS)) {
         if (attr.std == ATTR_STD_POSITION) {
           /* Packed as float4, position and radius together. */
-          r_shared_bytes += size_t(attr.size) * sizeof(float4) * size_t(attr.num_motion_steps());
+          r_shared_bytes += hair->num_device_keys() * sizeof(float4) *
+                            size_t(attr.num_motion_steps());
           r_shared_hairs++;
         }
       }
@@ -104,7 +104,7 @@ static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
   if (r_shared_bytes == 0 || r_shared_bytes < other_bytes) {
     if (r_shared_bytes > 0) {
       LOG_INFO_IMPORTANT << "Bicycles: Embree copies the keys of " << r_shared_hairs
-                         << " linear curve geometries ("
+                         << " curve geometries ("
                          << string_human_readable_size(r_shared_bytes)
                          << "): the rest of the attribute tables ("
                          << string_human_readable_size(other_bytes)
@@ -544,6 +544,10 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
 
   progress.set_status("Updating Meshes Flags");
 
+  /* Bicycles (plan item 3): the layout of curve keys in the device tables. */
+  const BVHLayout bvh_layout = BVHParams::best_bvh_layout(
+      scene->params.bvh_layout, device->get_bvh_layout_mask(scene->dscene.data.kernel_features));
+
   /* Update flags. */
   bool volume_images_updated = false;
 
@@ -657,6 +661,17 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
 
     if (geom->is_hair()) {
       Hair *hair = static_cast<Hair *>(geom);
+
+      /* Bicycles (plan item 3): a hair whose keys change layout (its shape
+       * changed between Catmull-Rom and linear, say) has every table indexed
+       * by curve key filled again, its curves packed again and its BVH built
+       * again. */
+      const bool pad = pad_curve_keys_for_embree(hair, bvh_layout);
+      if (hair->pad_device_keys != pad) {
+        hair->pad_device_keys = pad;
+        device_update_flags |= ATTRS_NEED_REALLOC | DEVICE_CURVE_DATA_NEEDS_REALLOC;
+        hair->need_update_bvh_for_offset = true;
+      }
 
       if (hair->need_update_rebuild) {
         device_update_flags |= DEVICE_CURVE_DATA_NEEDS_REALLOC;
@@ -1205,7 +1220,7 @@ void GeometryManager::device_update(Device *device,
       }
       if (shared_hairs > 0) {
         LOG_INFO_IMPORTANT << "Bicycles: Embree reads the keys of " << shared_hairs
-                           << " linear curve geometries from the curve key table instead of copying them ("
+                           << " curve geometries from the curve key table instead of copying them ("
                            << string_human_readable_size(shared_bytes) << ").";
       }
       const size_t num_moved = tag_moved_shared_curve_keys(scene);

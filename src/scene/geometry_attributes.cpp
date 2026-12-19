@@ -290,11 +290,67 @@ template<typename T> struct AttributeTableEntry {
     return start_offset;
   }
 
+  /* Bicycles (plan item 3): as add(), one motion step of a padded hair's
+   * per-key data, each curve's first and last value written twice, as
+   * Embree's extra control points (`Hair::pad_device_keys`). */
+  template<typename U>
+  size_t add_padded(const U *attr_data, const Hair *hair, const bool modified)
+  {
+    const size_t attr_size = hair->num_device_keys();
+    assert(data.size() >= offset + attr_size);
+    const size_t start_offset = offset;
+    if (modified) {
+      T *dst = data.data() + offset;
+      const size_t num_curves = hair->num_curves();
+      parallel_for(blocked_range<size_t>(0, num_curves, 4096), [&](const blocked_range<size_t> &r) {
+        for (size_t i = r.begin(); i < r.end(); i++) {
+          const Hair::Curve c = hair->get_curve(i);
+          if (c.num_keys <= 0) {
+            continue;
+          }
+          T *d = dst + c.first_key + 2 * i;
+          d[0] = attr_data[c.first_key];
+          for (int k = 0; k < c.num_keys; k++) {
+            d[k + 1] = attr_data[c.first_key + k];
+          }
+          d[c.num_keys + 1] = attr_data[c.first_key + c.num_keys - 1];
+        }
+      });
+      data.tag_modified();
+    }
+    offset += attr_size;
+    return start_offset;
+  }
+
+  /* add() or add_padded(), as the hair's layout asks; `padded_hair` null for
+   * every other element. */
+  template<typename U>
+  size_t add_elements(const U *attr_data,
+                      const size_t attr_size,
+                      const bool modified,
+                      const Hair *padded_hair)
+  {
+    return padded_hair ? add_padded(attr_data, padded_hair, modified) :
+                         add(attr_data, attr_size, modified);
+  }
+
   void alloc()
   {
     data.alloc(size);
   }
 };
+
+/* The padded hair whose per-key data this attribute is, or null when the
+ * attribute keeps the host's layout. */
+static const Hair *padded_curve_key_hair(const Geometry *geom, const AttributeElement element)
+{
+  if (geom->is_hair() && (element & ATTR_ELEMENT_CURVE_KEY) &&
+      static_cast<const Hair *>(geom)->pad_device_keys)
+  {
+    return static_cast<const Hair *>(geom);
+  }
+  return nullptr;
+}
 
 class AttributeTableBuilder {
  public:
@@ -353,6 +409,7 @@ class AttributeTableBuilder {
 
     /* Store attribute data in arrays, including possible motion steps. */
     const size_t per_step = Attribute::element_size(geom, mattr->element, prim);
+    const Hair *padded = padded_curve_key_hair(geom, mattr->element);
     const int num_motion = mattr->motion.size();
 
     const AttributeElement &element = desc.element;
@@ -364,27 +421,27 @@ class AttributeTableBuilder {
       offset = handle.kernel_id();
     }
     else if (mattr->element & ATTR_ELEMENT_IS_BYTE) {
-      offset = attr_uchar4.add(mattr->data<uchar4>(), per_step, mattr->modified);
+      offset = attr_uchar4.add_elements(mattr->data<uchar4>(), per_step, mattr->modified, padded);
       for (int step = 1; step <= num_motion; step++) {
-        attr_uchar4.add(mattr->data<uchar4>(step), per_step, mattr->modified);
+        attr_uchar4.add_elements(mattr->data<uchar4>(step), per_step, mattr->modified, padded);
       }
     }
     else if (mattr->element & ATTR_ELEMENT_IS_NORMAL) {
-      offset = attr_normal.add(mattr->data<packed_normal>(), per_step, mattr->modified);
+      offset = attr_normal.add_elements(mattr->data<packed_normal>(), per_step, mattr->modified, padded);
       for (int step = 1; step <= num_motion; step++) {
-        attr_normal.add(mattr->data<packed_normal>(step), per_step, mattr->modified);
+        attr_normal.add_elements(mattr->data<packed_normal>(step), per_step, mattr->modified, padded);
       }
     }
     else if (mattr->type == TypeFloat) {
-      offset = attr_float.add(mattr->data<float>(), per_step, mattr->modified);
+      offset = attr_float.add_elements(mattr->data<float>(), per_step, mattr->modified, padded);
       for (int step = 1; step <= num_motion; step++) {
-        attr_float.add(mattr->data<float>(step), per_step, mattr->modified);
+        attr_float.add_elements(mattr->data<float>(step), per_step, mattr->modified, padded);
       }
     }
     else if (mattr->type == TypeFloat2) {
-      offset = attr_float2.add(mattr->data<float2>(), per_step, mattr->modified);
+      offset = attr_float2.add_elements(mattr->data<float2>(), per_step, mattr->modified, padded);
       for (int step = 1; step <= num_motion; step++) {
-        attr_float2.add(mattr->data<float2>(step), per_step, mattr->modified);
+        attr_float2.add_elements(mattr->data<float2>(step), per_step, mattr->modified, padded);
       }
     }
     else if (mattr->type == TypeMatrix) {
@@ -396,17 +453,17 @@ class AttributeTableBuilder {
       }
     }
     else if (mattr->type == TypeFloat4 || mattr->type == TypeRGBA) {
-      offset = attr_float4.add(mattr->data<float4>(), per_step, mattr->modified);
+      offset = attr_float4.add_elements(mattr->data<float4>(), per_step, mattr->modified, padded);
       for (int step = 1; step <= num_motion; step++) {
-        attr_float4.add(mattr->data<float4>(step), per_step, mattr->modified);
+        attr_float4.add_elements(mattr->data<float4>(step), per_step, mattr->modified, padded);
       }
     }
     else {
       AttributeTableEntry<packed_float3> &table = (mattr->std == ATTR_STD_POSITION) ? tri_verts :
                                                                                       attr_float3;
-      offset = table.add(mattr->data<packed_float3>(), per_step, mattr->modified);
+      offset = table.add_elements(mattr->data<packed_float3>(), per_step, mattr->modified, padded);
       for (int step = 1; step <= num_motion; step++) {
-        table.add(mattr->data<packed_float3>(step), per_step, mattr->modified);
+        table.add_elements(mattr->data<packed_float3>(step), per_step, mattr->modified, padded);
       }
     }
 
@@ -443,7 +500,10 @@ class AttributeTableBuilder {
     /* Must match the number of steps written by add(), which is derived from
      * the attribute's own stored motion steps rather than geom->get_motion_steps(). */
     const int steps = mattr->num_motion_steps();
-    const size_t size = Attribute::element_size(geom, mattr->element, prim) * steps;
+    const Hair *padded = padded_curve_key_hair(geom, mattr->element);
+    const size_t size = (padded ? padded->num_device_keys() :
+                                  Attribute::element_size(geom, mattr->element, prim)) *
+                        steps;
 
     if (mattr->element & ATTR_ELEMENT_VOXEL) {
       /* pass */
@@ -480,7 +540,8 @@ class AttributeTableBuilder {
                            AttributeDescriptor &desc)
   {
     Attribute *attr_R = geom->attributes.find(ATTR_STD_RADIUS);
-    const size_t base_size = attr_P->size;
+    const Hair *padded = padded_curve_key_hair(geom, attr_P->element);
+    const size_t base_size = padded ? padded->num_device_keys() : attr_P->size;
     const int steps = attr_P->has_motion() ? geom->get_motion_steps() : 1;
     const size_t total_size = base_size * steps;
 
@@ -502,6 +563,26 @@ class AttributeTableBuilder {
         const packed_float3 *P = attr_P->data<packed_float3>(step);
         const float *R = attr_R->data<float>(step);
         float4 *dst_step = dst + size_t(step) * base_size;
+        if (padded) {
+          /* Each curve's first and last key twice, as Embree's Catmull-Rom
+           * curves read them (`Hair::pad_device_keys`). */
+          parallel_for(blocked_range<size_t>(0, padded->num_curves(), 4096),
+                       [&](const blocked_range<size_t> &range) {
+                         for (size_t i = range.begin(); i < range.end(); i++) {
+                           const Hair::Curve c = padded->get_curve(i);
+                           if (c.num_keys <= 0) {
+                             continue;
+                           }
+                           float4 *d = dst_step + c.first_key + 2 * i;
+                           for (int k = 0; k < c.num_keys; k++) {
+                             d[k + 1] = make_float4(P[c.first_key + k], R[c.first_key + k]);
+                           }
+                           d[0] = d[1];
+                           d[c.num_keys + 1] = d[c.num_keys];
+                         }
+                       });
+          continue;
+        }
         parallel_for(blocked_range<size_t>(0, base_size, 65536),
                      [&](const blocked_range<size_t> &range) {
                        for (size_t i = range.begin(); i < range.end(); i++) {
@@ -527,7 +608,8 @@ class AttributeTableBuilder {
   void reserve_position_radius(Geometry *geom, Attribute *attr_P)
   {
     const int steps = attr_P->has_motion() ? geom->get_motion_steps() : 1;
-    const size_t total_size = attr_P->size * steps;
+    const Hair *padded = padded_curve_key_hair(geom, attr_P->element);
+    const size_t total_size = (padded ? padded->num_device_keys() : attr_P->size) * steps;
     AttributeTableEntry<float4> &table = geom->is_hair() ? curve_keys : points;
     table.reserve(total_size);
   }

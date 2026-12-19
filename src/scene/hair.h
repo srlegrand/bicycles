@@ -79,12 +79,37 @@ class Hair : public Geometry {
   /* Bicycles (plan item 3): this hair's keys (position and radius, every
    * motion step one after the other, the centre step first) in the device's
    * curve key table, when the scene update filled that table before building
-   * the BVHs; null otherwise. Embree shares them for linear curves instead of
-   * copying them into vertex buffers of its own. `embree_shared_keys` is what
+   * the BVHs; null otherwise. Embree shares them instead of copying them into
+   * vertex buffers of its own (Catmull-Rom curves and ribbons padded, see
+   * `pad_device_keys`). `embree_shared_keys` is what
    * the last BVH built over this hair shares (null when it copied), so the
    * geometry manager can rebuild a BVH whose table moved. */
   const float4 *device_keys = nullptr;
   const float4 *embree_shared_keys = nullptr;
+
+  /* Bicycles (plan item 3): Catmull-Rom curves and ribbons lay out their keys
+   * in the device tables as Embree reads them, with each curve's first and
+   * last key written twice (Embree's extra control points), so Embree can
+   * share the curve key table for them too. Every table indexed by curve key
+   * (the keys at every motion step, and per-key attributes) takes this layout,
+   * and the kernel's curves, which index them all through their first key and
+   * the object's key count, point past each curve's first extra key: the
+   * kernel never reads the extra keys and needs no change. Set by the
+   * geometry manager when the BVH is Embree's and sharing is on. */
+  bool pad_device_keys = false;
+
+  /* Keys of one motion step in the device tables: with the extra keys when
+   * padded. */
+  size_t num_device_keys() const
+  {
+    return pad_device_keys ? num_keys() + 2 * num_curves() : num_keys();
+  }
+
+  /* Where curve `i`'s first key sits in the device tables. */
+  int device_first_key(const size_t i) const
+  {
+    return pad_device_keys ? curve_first_key[i] + int(2 * i + 1) : curve_first_key[i];
+  }
 
   /* Constructor/Destructor */
   Hair();
@@ -147,5 +172,9 @@ class Hair : public Geometry {
  private:
   void add_builtin_attributes();
 };
+
+/* Bicycles (plan item 3): whether Embree may read curves' keys from the
+ * device's curve key table (`BICYCLES_EMBREE_SHARE_KEYS`, on unless 0). */
+bool embree_share_curve_keys_enabled();
 
 CCL_NAMESPACE_END
