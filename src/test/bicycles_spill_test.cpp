@@ -398,6 +398,64 @@ static void test_ladder()
   printf("Degradation ladder checks done\n");
 }
 
+/* The heap in use grows as freed memory the allocator holds is used again,
+ * which the RSS does not, and release_free_heap gives freed memory back to the
+ * system with glibc's malloc and with jemalloc (Gaffer preloads it: run this
+ * test with LD_PRELOAD naming Gaffer's libjemalloc.so to try that one). */
+static void test_heap_in_use()
+{
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  /* 2,000 blocks of 64 KiB: under the mmap threshold of both allocators, so
+   * they stay in the heap when freed. */
+  constexpr int count = 2000;
+  constexpr size_t block = 64 * 1024;
+  const size_t heap_start = memory_read_heap_in_use();
+  printf("heap in use at start: %zu bytes\n", heap_start);
+  SPILL_CHECK(heap_start > 0);
+  std::vector<char *> blocks(count);
+  for (int i = 0; i < count; i++) {
+    blocks[i] = static_cast<char *>(malloc(block));
+    memset(blocks[i], i & 0xff, block);
+  }
+  const size_t heap_full = memory_read_heap_in_use();
+  printf("heap in use with %d blocks: %zu bytes\n", count, heap_full);
+  SPILL_CHECK(heap_full >= heap_start + size_t(count) * block * 9 / 10);
+  /* Free every block but the last, so the heap's top stays in use. */
+  for (int i = 0; i < count - 1; i++) {
+    free(blocks[i]);
+  }
+  const size_t heap_freed = memory_read_heap_in_use();
+  const size_t rss_freed = governor.snapshot(true).process_rss;
+  SPILL_CHECK(heap_freed + size_t(count - 1) * block * 9 / 10 <= heap_full);
+  /* Used again: the heap in use grows, the RSS hardly does. */
+  for (int i = 0; i < count - 1; i++) {
+    blocks[i] = static_cast<char *>(malloc(block));
+    memset(blocks[i], 1, block);
+  }
+  const size_t heap_again = memory_read_heap_in_use();
+  const size_t rss_again = governor.snapshot(true).process_rss;
+  printf("used again: heap in use grew %zu bytes, RSS %lld bytes\n",
+         heap_again - heap_freed,
+         (long long)rss_again - (long long)rss_freed);
+  SPILL_CHECK(heap_again >= heap_freed + size_t(count - 1) * block * 9 / 10);
+  /* jemalloc gives freed pages back by itself past an eighth of the memory in
+   * use (its default lg_dirty_mult); then there is nothing left to release. */
+  const bool kept_freed = rss_again < rss_freed + size_t(count - 1) * block / 2;
+  for (int i = 0; i < count - 1; i++) {
+    free(blocks[i]);
+  }
+  /* Freed memory goes back to the system. */
+  const size_t released = governor.release_free_heap();
+  printf("release_free_heap: RSS dropped %zu bytes\n", released);
+  if (kept_freed) {
+    SPILL_CHECK(released >= size_t(count - 1) * block / 2);
+  }
+  else {
+    printf("  the allocator gave freed memory back by itself: release not checked\n");
+  }
+  free(blocks[count - 1]);
+}
+
 int main(int argc, const char **argv)
 {
   log_init(nullptr);
@@ -421,6 +479,7 @@ int main(int argc, const char **argv)
   test_guarded_allocator(scratch);
   test_concurrent(scratch);
   test_ladder();
+  test_heap_in_use();
 
   if (failures) {
     printf("%d checks failed\n", failures);

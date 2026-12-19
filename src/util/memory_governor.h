@@ -83,6 +83,9 @@ class MemoryGovernor {
   size_t embree_refused_at_rss() const;
   /* Bytes Embree held (embree_bytes()) when the monitor refused its last allocation. */
   size_t embree_held_at_refusal() const;
+  /* Heap in use (memory_read_heap_in_use()) when the monitor refused its last
+   * allocation, 0 when unknown. */
+  size_t embree_heap_at_refusal() const;
 
   /* Bytes currently placed in file-backed spill. */
   size_t spilled_bytes() const;
@@ -92,10 +95,12 @@ class MemoryGovernor {
   size_t spilled_peak() const;
   void reset_spilled_peak();
 
-  /* Returns memory the C library holds freed but not given back to the system
-   * (glibc's malloc_trim), so RSS counts only what is in use. A scene update
-   * that frees many mid-sized buffers (fur dropping motion keys) otherwise keeps
-   * them in this process's RSS. Returns how much the RSS dropped. */
+  /* Returns memory the allocator holds freed but not given back to the system,
+   * so RSS counts only what is in use: glibc's malloc_trim, or jemalloc's purge
+   * of every arena when the process runs on jemalloc (Gaffer preloads it). A
+   * scene update that frees many mid-sized buffers (fur dropping motion keys)
+   * otherwise keeps them in this process's RSS. Returns how much the RSS
+   * dropped. */
   size_t release_free_heap();
 
   /* One line for logs and render metadata. */
@@ -121,6 +126,7 @@ class MemoryGovernor {
   std::atomic<int64_t> embree_last_refused_{0};
   std::atomic<int64_t> embree_refused_at_rss_{0};
   std::atomic<int64_t> embree_held_at_refusal_{0};
+  std::atomic<int64_t> embree_heap_at_refusal_{0};
   std::atomic<int64_t> spilled_bytes_{0};
   std::atomic<int64_t> spilled_peak_{0};
 };
@@ -193,5 +199,11 @@ size_t memory_read_process_rss();
 size_t memory_read_mem_available();
 size_t memory_read_cgroup_limit();
 size_t memory_read_cgroup_usage();
+/* Bytes the process's allocator has handed out and not freed: jemalloc's
+ * stats.allocated when the process runs on jemalloc (Gaffer preloads it,
+ * Blender links it), else glibc's mallinfo2 (in use in the arenas plus mmapped
+ * chunks). Unlike the RSS it grows when freed memory the allocator still holds
+ * is used again. 0 when unknown. */
+size_t memory_read_heap_in_use();
 
 CCL_NAMESPACE_END

@@ -19,6 +19,7 @@
 #include <thread>
 
 #ifndef _WIN32
+#  include <dlfcn.h>
 #  include <unistd.h>
 #endif
 
@@ -228,6 +229,59 @@ size_t memory_read_cgroup_usage()
   return 0;
 }
 
+/* jemalloc's mallctl, when this process runs on jemalloc: Gaffer preloads it
+ * (`gaffer execute`, `gaffer gui`, `gaffer test`), and Blender links it. Then
+ * glibc's malloc_trim and mallinfo2 see none of the heap. */
+using MallctlFunc = int (*)(const char *, void *, size_t *, void *, size_t);
+
+static MallctlFunc find_mallctl()
+{
+#ifndef _WIN32
+  static const MallctlFunc func = reinterpret_cast<MallctlFunc>(dlsym(RTLD_DEFAULT, "mallctl"));
+  return func;
+#else
+  return nullptr;
+#endif
+}
+
+size_t memory_read_heap_in_use()
+{
+  if (const MallctlFunc mallctl = find_mallctl()) {
+    /* jemalloc's statistics are a snapshot taken when the epoch moves on. */
+    uint64_t epoch = 1;
+    size_t length = sizeof(epoch);
+    mallctl("epoch", &epoch, &length, &epoch, length);
+    size_t allocated = 0;
+    length = sizeof(allocated);
+    if (mallctl("stats.allocated", &allocated, &length, nullptr, 0) == 0) {
+      return allocated;
+    }
+    return 0;
+  }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+  const struct mallinfo2 info = mallinfo2();
+  return info.uordblks + info.hblkhd;
+#else
+  return 0;
+#endif
+}
+
+/* Gives jemalloc's freed pages back to the system: every arena's dirty pages. */
+static void jemalloc_purge(const MallctlFunc mallctl)
+{
+  /* Before jemalloc 5, the arena index arenas.narenas stands for every arena;
+   * from jemalloc 5 on, MALLCTL_ARENAS_ALL (4096) does. */
+  unsigned narenas = 0;
+  size_t length = sizeof(narenas);
+  if (mallctl("arenas.narenas", &narenas, &length, nullptr, 0) == 0) {
+    const std::string name = "arena." + std::to_string(narenas) + ".purge";
+    if (mallctl(name.c_str(), nullptr, nullptr, nullptr, 0) == 0) {
+      return;
+    }
+  }
+  mallctl("arena.4096.purge", nullptr, nullptr, nullptr, 0);
+}
+
 MemoryGovernor &MemoryGovernor::instance()
 {
   static MemoryGovernor governor;
@@ -330,8 +384,13 @@ void MemoryGovernor::refresh() const
 size_t MemoryGovernor::release_free_heap()
 {
   const size_t before = snapshot(true).process_rss;
+  if (const MallctlFunc mallctl = find_mallctl()) {
+    jemalloc_purge(mallctl);
+  }
 #ifdef __GLIBC__
-  malloc_trim(0);
+  else {
+    malloc_trim(0);
+  }
 #endif
   const size_t after = snapshot(true).process_rss;
   return (before > after) ? before - after : 0;
@@ -416,6 +475,7 @@ bool MemoryGovernor::embree_monitor(const int64_t bytes)
     embree_held_at_refusal_ = embree_bytes_.load();
     embree_refused_at_rss_ = int64_t(snapshot().process_rss) +
                              std::max<int64_t>(0, embree_since_refresh_.load());
+    embree_heap_at_refusal_ = int64_t(memory_read_heap_in_use());
     if (!embree_refused_.exchange(true)) {
       LOG_WARNING << "Bicycles: refused Embree allocation of "
                   << string_human_readable_size(size_t(bytes)) << ". " << describe();
@@ -455,6 +515,11 @@ size_t MemoryGovernor::embree_refused_at_rss() const
 size_t MemoryGovernor::embree_held_at_refusal() const
 {
   return size_t(std::max<int64_t>(0, embree_held_at_refusal_.load()));
+}
+
+size_t MemoryGovernor::embree_heap_at_refusal() const
+{
+  return size_t(std::max<int64_t>(0, embree_heap_at_refusal_.load()));
 }
 
 size_t MemoryGovernor::spilled_peak() const
