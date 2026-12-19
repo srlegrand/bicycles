@@ -36,7 +36,7 @@ Open:
 
 ### 3. Embree buffer sharing and 64-bit offsets
 Lay out `curve_keys` with Embree's phantom CVs and share it with `rtcSetSharedGeometryBuffer`; widen key offsets past 2.1 billion keys.
-Status: open.
+Status: slice 1 in progress 19/12/2026 10:27 UTC: linear curves (the degradation ladder's rung, Gaffer's linear hair shape) share Cycles' curve key table with Embree instead of copying their keys into Embree's vertex buffers.
 
 ### 4. Release host Hair attributes
 Free `Hair` host attributes after upload and BVH build in final renders.
