@@ -15,7 +15,7 @@ Open: Embree's own BVH memory cannot spill, so a BVH larger than the whole budge
 ### 2. Degradation ladder
 Rungs in order: chunked fur builds, spill, 2 motion keys, linear curves beyond a camera distance, strand LOD (off unless allowed).
 Each rung used is written to the render log and EXR metadata.
-Status: slice 5 done 18/12/2026 (see Done): Bicycles metadata and Cryptomatte in images sent to Gaffer's Catalogue. Slice 4 done 18/12/2026 (see Done): linear curves beyond a camera distance. Slice 3 done 18/12/2026 (see Done): 2 motion keys chosen before the fur's keys are made. Slice 2 done 18/12/2026 (see Done): Bicycles metadata in GafferBicycles file outputs. Slice 1 done 18/12/2026 (see Done): the 2 motion keys rung after spill, in the render log and image metadata (standalone tests and Blender).
+Status: slice 6 in progress 19/12/2026 00:26 UTC: `ladder_linear_exhausted` peak RSS over its cap. Slice 5 done 18/12/2026 (see Done): Bicycles metadata and Cryptomatte in images sent to Gaffer's Catalogue. Slice 4 done 18/12/2026 (see Done): linear curves beyond a camera distance. Slice 3 done 18/12/2026 (see Done): 2 motion keys chosen before the fur's keys are made. Slice 2 done 18/12/2026 (see Done): Bicycles metadata in GafferBicycles file outputs. Slice 1 done 18/12/2026 (see Done): the 2 motion keys rung after spill, in the render log and image metadata (standalone tests and Blender).
 Open:
 - Strand LOD (off unless allowed).
 - `furtest_test.sh` case `ladder_linear_exhausted` (clean error, exit 2) peaks 0.1 to 0.5 % over its 0.9 GB cap in about half the runs on the 6 GB box (888.9 to 925.9 MiB against 921.6, 18/12/2026, with and without that day's item 7 slice 10 changes): the step down leaves a few MB of slack unchecked.
