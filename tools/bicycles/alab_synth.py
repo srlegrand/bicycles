@@ -10,6 +10,10 @@ skin at a render frame where the whole sphere has turned and moved (a rigid
 motion), and the fur moved the same way as the reference. FurProcedural must
 then match the reference to float precision.
 
+With --motion-steps, writes version 3: the camera and the skin at each motion
+step, the skin turning about Y over the shutter (--motion-steps and --shutter
+are written as given, so broken values can be tried).
+
 Python standard library only.
 """
 
@@ -71,6 +75,11 @@ def main():
                     help="with --moved, shift the reference fur by this much along x")
     ap.add_argument("--rest-verts", type=int, default=-1,
                     help="with --moved, write this many rest skin vertices instead of the skin's")
+    ap.add_argument("--motion-steps", type=int, default=None,
+                    help="version 3: this many motion steps (written as given, even when invalid)")
+    ap.add_argument("--shutter", type=float, default=0.5, help="version 3: shutter in frames")
+    ap.add_argument("--turn", type=float, default=20.0,
+                    help="version 3: degrees the skin turns about Y over the shutter")
     a = ap.parse_args()
 
     verts, tris = sphere()
@@ -103,7 +112,8 @@ def main():
 
     with open(a.output, "wb") as f:
         f.write(b"BALB")
-        f.write(struct.pack("<II", 2 if a.moved else 1, 2 if a.moved else 1))
+        version = 3 if a.motion_steps is not None else (2 if a.moved else 1)
+        f.write(struct.pack("<II", version, 2 if a.moved else 1))
         # Camera 4 units back on +Z looking down -Z (USD convention).
         f.write(struct.pack("<16d", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 4, 1))
         f.write(struct.pack("<5f", 35.0, 36.0, 24.0, 0.1, 1000.0))
@@ -136,6 +146,21 @@ def main():
             f.write(struct.pack("<Q", len(reference)))
             for p in reference:
                 f.write(struct.pack("<3f", *p))
+        elif version >= 2:
+            f.write(struct.pack("<IIQ", 1, 0, 0))
+        if version >= 3:
+            m = a.motion_steps
+            f.write(struct.pack("<If", m, a.shutter))
+            if m > 0:
+                for k in range(m):
+                    # The camera slides a little along X over the shutter.
+                    x = 0.05 * (k / max(m - 1, 1) - 0.5)
+                    f.write(struct.pack("<16d", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 4, 1))
+                for k in range(m):
+                    ang = math.radians(a.turn * (k / max(m - 1, 1) - 0.5))
+                    c, sn = math.cos(ang), math.sin(ang)
+                    for p in verts:
+                        f.write(struct.pack("<3f", c * p[0] + sn * p[2], p[1], -sn * p[0] + c * p[2]))
 
 
 if __name__ == "__main__":

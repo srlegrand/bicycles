@@ -66,6 +66,22 @@ head -c 1000 "$OUT/good.balb" > "$OUT/truncated.balb"
 head -c "$(($(stat -c %s "$OUT/good.balb") - 4))" "$OUT/good.balb" > "$OUT/short_tail.balb"
 { cat "$OUT/good.balb"; printf 'xxxx'; } > "$OUT/long_tail.balb"
 printf 'not a bicycles file at all' > "$OUT/garbage.balb"
+# Version 3: motion steps for motion blur, the right way and the wrong way.
+synth motion --motion-steps 3
+synth motion_moved --moved --motion-steps 5
+synth motion_big --strands 60000 --cvs 8 --motion-steps 9
+synth motion_none --motion-steps 0
+synth motion_empty --strands 0 --motion-steps 3
+synth motion_no_skin_flag --no-skin-flag --motion-steps 3
+synth motion_zero_cv --cvs 0 --motion-steps 3
+synth motion_one_cv --cvs 1 --motion-steps 3
+synth motion_steps_even --motion-steps 4
+synth motion_steps_one --motion-steps 1
+synth motion_steps_many --motion-steps 131
+synth motion_shutter_zero --motion-steps 3 --shutter 0
+synth motion_shutter_nan --motion-steps 3 --shutter nan
+head -c "$(($(stat -c %s "$OUT/motion.balb") - 4))" "$OUT/motion.balb" > "$OUT/motion_short_tail.balb"
+head -c "$(($(stat -c %s "$OUT/motion.balb") - 3000))" "$OUT/motion.balb" > "$OUT/motion_truncated.balb"
 : > "$OUT/empty_file.balb"
 
 R=(--samples 4 --width 160)
@@ -129,6 +145,51 @@ check compare_cancelled 3 "$BIN" --input "$OUT/moved_big.balb" --compare 1 --out
   --cancel-after 0.05 --samples 4096 --width 640
 check compare_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
   "$BIN" --input "$OUT/moved_big.balb" --compare 1 --output "$OUT/x.png" "${R[@]}"
+
+# Motion blur from version 3 files: the skin turns over the shutter and its fur
+# with it, the camera slides. The fur at the render frame still matches the
+# reference; a broken motion block is a clean error.
+check motion 0 "$BIN" --input "$OUT/motion.balb" --output "$OUT/motion.png" "${R[@]}"
+check_log motion "^Motion blur: 3 motion steps over a shutter of 0.5 frames"
+check motion_off 0 "$BIN" --input "$OUT/motion.balb" --motion 0 --output "$OUT/motion_off.png" "${R[@]}"
+check_log motion_off "^Motion blur: off \(--motion 0\)"
+if command -v oiiotool >/dev/null; then
+  # oiiotool --diff exits 0 only when the images match: motion blur must change the picture.
+  check motion_blurs 1 "${RUN[@]}" oiiotool "$OUT/motion.png" "$OUT/motion_off.png" --fail 0.02 --diff
+fi
+check motion_moved_compare 0 "$BIN" --input "$OUT/motion_moved.balb" --max-error 1e-4 \
+  --output "$OUT/motion_moved.png" "${R[@]}"
+check_log motion_moved_compare "^Motion blur: 5 motion steps"
+check motion_moved_compare_subdiv 0 "$BIN" --input "$OUT/motion_moved.balb" --subdiv 1 --max-error 1e-4 \
+  --output "$OUT/motion_moved_subdiv.png" "${R[@]}"
+check motion_moved_reference 0 "$BIN" --input "$OUT/motion_moved.balb" --render-reference 1 --max-error 1e-5 \
+  --output "$OUT/x.png" "${R[@]}"
+check motion_big 0 "$BIN" --input "$OUT/motion_big.balb" --chunk 7000 --output "$OUT/motion_big.png" "${R[@]}"
+check_log motion_big "^Motion blur: 9 motion steps"
+check motion_none 0 "$BIN" --input "$OUT/motion_none.balb" --output "$OUT/x.png" "${R[@]}"
+check_log motion_none "^Motion blur: off \(no motion steps in the file\)"
+check motion_empty 0 "$BIN" --input "$OUT/motion_empty.balb" --output "$OUT/x.png" "${R[@]}"
+check_log motion_empty "WARNING.*the groom has no strands, rendering without fur"
+check motion_no_skin_mesh 0 "$BIN" --input "$OUT/motion_no_skin_flag.balb" --output "$OUT/x.png" "${R[@]}"
+check_log motion_no_skin_mesh "WARNING.*no skin mesh to bind the groom to, rendering without fur"
+check motion_zero_cv 2 "$BIN" --input "$OUT/motion_zero_cv.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_one_cv 2 "$BIN" --input "$OUT/motion_one_cv.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_steps_even 2 "$BIN" --input "$OUT/motion_steps_even.balb" --output "$OUT/x.png" "${R[@]}"
+check_log motion_steps_even "4 motion steps \(0, or odd from 3 to 129\)"
+check motion_steps_one 2 "$BIN" --input "$OUT/motion_steps_one.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_steps_many 2 "$BIN" --input "$OUT/motion_steps_many.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_shutter_zero 2 "$BIN" --input "$OUT/motion_shutter_zero.balb" --output "$OUT/x.png" "${R[@]}"
+check_log motion_shutter_zero "shutter of 0 frames"
+check motion_shutter_nan 2 "$BIN" --input "$OUT/motion_shutter_nan.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_short_tail 2 "$BIN" --input "$OUT/motion_short_tail.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_truncated 2 "$BIN" --input "$OUT/motion_truncated.balb" --output "$OUT/x.png" "${R[@]}"
+check_log motion_truncated "file ends early|larger than the rest of the file"
+check motion_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+  "$BIN" --input "$OUT/motion_big.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_scratch_missing 0 env BICYCLES_SCRATCH="$OUT/no/such/dir" \
+  "$BIN" --input "$OUT/motion_big.balb" --output "$OUT/x.png" "${R[@]}"
+check motion_cancelled 3 "$BIN" --input "$OUT/motion_big.balb" --output "$OUT/x.png" \
+  --cancel-after 0.05 --samples 4096 --width 640
 
 # Final renders release the fur's host data after the scene update (plan item
 # 4); --compare keeps it to read the fur back; the same picture either way.
