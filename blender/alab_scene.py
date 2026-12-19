@@ -96,6 +96,10 @@ def main():
                     help="with --instance: the second stoat's instancer is hidden from camera rays (Object > "
                          "Visibility > Ray Visibility > Camera off), so only its light and shadows show; its fur "
                          "still shares the first stoat's fur, taking the instancer's Visibility at that placement")
+    ap.add_argument("--tint", action="store_true",
+                    help="with --instance: tints each stoat's fur through an Instancer attribute 'tint' (a custom "
+                         "property, warm on the first stoat's body, cool on the second stoat's instancer), which "
+                         "the fur material multiplies the groom's colour by; the two stoats still share one fur")
     ap.add_argument("--chunk", type=int, default=0,
                     help="strands per chunk of the Fur object (each chunk its own Hair node and BVH; default the "
                          "Fur object's own, 500,000)")
@@ -108,6 +112,8 @@ def main():
         fail("--chunk takes 1000 strands or more")
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
+    if a.tint and not a.instance:
+        fail("--tint needs --instance")
     if a.viewport and a.render:
         fail("--viewport is for the UI; --render renders without it")
 
@@ -287,6 +293,23 @@ def setup(a):
         nt.links.new(curves.outputs["Color"], mul.inputs[6])
         nt.links.new(ramp.outputs["Value"], mul.inputs[7])
         color = mul.outputs[2]
+    if a.tint:
+        # Attribute of type Instancer: the instancer's custom property for an
+        # instance, else the object's (for the fur: its skin's, at each
+        # placement), as Blender's Cycles looks it up.
+        tint = nt.nodes.new("ShaderNodeAttribute")
+        tint.attribute_type = 'INSTANCER'
+        tint.attribute_name = "tint"
+        tint.location = (-900, 40)
+        strand.location = (strand.location.x - 450, strand.location.y)
+        mul = nt.nodes.new("ShaderNodeMix")
+        mul.data_type = 'RGBA'
+        mul.blend_type = 'MULTIPLY'
+        mul.inputs["Factor"].default_value = 1.0
+        mul.location = (-500, 300)
+        nt.links.new(color, mul.inputs[6])
+        nt.links.new(tint.outputs["Color"], mul.inputs[7])
+        color = mul.outputs[2]
     if a.fur_shader == "hair":
         for n in [n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED']:
             nt.nodes.remove(n)
@@ -432,6 +455,9 @@ def setup(a):
         copy.location = right * width * 0.9
         copy.visible_camera = not a.instance_unseen
         scene.collection.objects.link(copy)
+        if a.tint:
+            skin["tint"] = (1.0, 0.72, 0.5)
+            copy["tint"] = (0.55, 0.75, 1.0)
         if cam.name == "fur_closeup":
             centre = sum(corners, mathutils.Vector()) / 8.0 + right * width * 0.45
             cam.rotation_quaternion = (centre - cam.matrix_world.translation).to_track_quat('-Z', 'Y')
