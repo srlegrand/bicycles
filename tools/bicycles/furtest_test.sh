@@ -846,6 +846,59 @@ else
   echo "FAIL  release holds ${rss_rel:-unknown} MiB after the render, keep_host_data ${rss_keep:-unknown} MiB, ${rel_mib:-unknown} MiB released"
   FAILED=1
 fi
+# On TBB's scalable allocator, stock Blender 5.2.0's malloc (Blender links TBB's
+# malloc proxy), freed blocks stay in TBB's own caches, large ones too, which
+# glibc's malloc_trim (all a release did before 19/12/2026) does not empty:
+# with chunks of 20,000 strands every buffer is under BICYCLES_SPILL_MIN_MB and
+# goes through TBB, and the release held as much as keeping the data. Now the
+# release cleans TBB's caches. TBB's proxy is preloaded as Blender loads it;
+# TBB_PROXY names it (Ubuntu's libtbbmalloc2 by default; skipped when missing).
+TBB_PROXY=${TBB_PROXY:-/usr/lib/x86_64-linux-gnu/libtbbmalloc_proxy.so.2}
+if "${RUN[@]}" test -f "$TBB_PROXY"; then
+  check release_tbb 0 env LD_PRELOAD="$TBB_PROXY" "$BIN" "${REL[@]}" --chunk 20000 --output "$OUT/release_tbb.png"
+  check_log release_tbb "^Heap allocator: TBB's scalable allocator$"
+  check_log release_tbb "^Fur host data released: yes, [1-9][0-9.]* MiB$"
+  check keep_host_data_tbb 0 env LD_PRELOAD="$TBB_PROXY" "$BIN" "${REL[@]}" --chunk 20000 --keep-host-data 1 \
+    --output "$OUT/keep_host_data_tbb.png"
+  if command -v oiiotool >/dev/null; then
+    check release_tbb_same_picture 0 "${RUN[@]}" oiiotool "$OUT/release_tbb.png" "$OUT/keep_host_data_tbb.png" \
+      --fail 0 --diff
+  fi
+  rel_mib=$(sed -n 's/^Fur host data released: yes, \([0-9.]*\) MiB$/\1/p' "$OUT/release_tbb.log")
+  rss_rel=$(sed -n 's/^Anonymous RSS after render \([0-9.]*\) MiB$/\1/p' "$OUT/release_tbb.log")
+  rss_keep=$(sed -n 's/^Anonymous RSS after render \([0-9.]*\) MiB$/\1/p' "$OUT/keep_host_data_tbb.log")
+  if [ -n "$rel_mib" ] && [ -n "$rss_rel" ] && [ -n "$rss_keep" ] &&
+    awk -v r="$rel_mib" -v a="$rss_rel" -v k="$rss_keep" 'BEGIN { exit !(k - a >= 0.75 * r) }'; then
+    echo "ok    release_tbb holds $rss_rel MiB after the render, keep_host_data_tbb $rss_keep MiB ($rel_mib MiB released)"
+  else
+    echo "FAIL  release_tbb holds ${rss_rel:-unknown} MiB after the render, keep_host_data_tbb ${rss_keep:-unknown} MiB, ${rel_mib:-unknown} MiB released"
+    FAILED=1
+  fi
+  # The degradation ladder on TBB: the heap in use is unknown there (TBB counts
+  # nothing it hands out), so a refused BVH build's estimate takes the RSS and
+  # Embree's count, and the log says so.
+  check ladder_spill_and_keys_tbb 0 env LD_PRELOAD="$TBB_PROXY" BICYCLES_SCRATCH="$OUT" BICYCLES_SPILL_MIN_MB=8 \
+    BICYCLES_MEMORY_CAP_GB=0.6 BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${L[@]}" \
+    --output "$OUT/ladder_spill_and_keys_tbb.png" "${R[@]}"
+  check_log ladder_spill_and_keys_tbb "^Heap allocator: TBB's scalable allocator$"
+  check_log ladder_spill_and_keys_tbb "^Degradation: (spill,)?motion_keys$"
+  check_log ladder_spill_and_keys_tbb "^Fur: 50000 strands rendered"
+  check_no_log ladder_spill_and_keys_tbb "heap in use [0-9]"
+  check_peak ladder_spill_and_keys_tbb 0.6
+  # Wrong way on TBB: a cap far too small, a cancel.
+  check release_tbb_tiny_cap 2 env LD_PRELOAD="$TBB_PROXY" BICYCLES_MEMORY_CAP_GB=0.02 BICYCLES_SCRATCH= \
+    "$BIN" --strands 20000 --rerender 1 --output "$OUT/x.png" "${R[@]}"
+  check_log release_tbb_tiny_cap "over the memory budget"
+  check release_tbb_cancelled 3 env LD_PRELOAD="$TBB_PROXY" "$BIN" --strands 20000 --cvs 8 --samples 100000 \
+    --width 160 --height 120 --chunk 4000 --rerender 1 --cancel-after 3 --output "$OUT/x.png"
+  # The spill test's heap checks on TBB: the heap in use reads 0 (unknown) and
+  # freed blocks, 32 MiB ones too, leave the RSS once released.
+  check spilltest_tbb 0 env LD_PRELOAD="$TBB_PROXY" "$(dirname "$BIN")/bicycles_spilltest" "$OUT/spilltest_tbb"
+  check_log spilltest_tbb "^heap allocator: TBB's scalable allocator$"
+  check_log spilltest_tbb "^20 blocks of 32768 KiB: "
+else
+  echo "skip  release_tbb and the other TBB cases: $TBB_PROXY not found (set TBB_PROXY)"
+fi
 # Edited after the render: the skin is tagged modified and the scene renders
 # again. The fur, released, is made again first; without that its chunks would
 # be packed empty and the second picture would lose its fur. A skin off the
@@ -1001,12 +1054,16 @@ check tx_missing_scratch 0 env "${TXCAP[@]}" BICYCLES_SCRATCH="$OUT/no_such_dir"
   --output "$OUT/tx_missing_scratch.png"
 check_log tx_missing_scratch "^Degradation: motion_keys$"
 # A pool that does not fit the budget when a tile needs it, while rendering,
-# is file-backed from the start.
-check tx_pool_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0 BICYCLES_SCRATCH="$OUT" \
+# is file-backed from the start. Under 0.5 GB: under 0.55 GB, the pool's
+# 260 MiB fit beside the 248 MiB the process holds once the fur's host data is
+# released, and since 19/12/2026 the governor reads the process's memory again
+# after that release (before, it read it from before, 31 MiB more, and the pool
+# went to disk).
+check tx_pool_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_EMBREE_SHARE_KEYS=0 BICYCLES_SCRATCH="$OUT" \
   "$BIN" --strands 50000 --cvs 16 --texture-file "$TXF" --width 320 --height 240 --samples 4 --motion 1 \
   --output "$OUT/tx_pool_over_budget.png"
 check_log tx_pool_over_budget "^Movable RAM after render 0\.0 MiB, on disk 260\.0 MiB$"
-check_peak tx_pool_over_budget 0.55
+check_peak tx_pool_over_budget 0.5
 # A cap too small for the fur even with the pool on disk: a clean error.
 check tx_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SCRATCH="$OUT" \
   "$BIN" "${TXR[@]}" --output "$OUT/x.png"

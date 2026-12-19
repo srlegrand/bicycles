@@ -398,13 +398,58 @@ static void test_ladder()
   printf("Degradation ladder checks done\n");
 }
 
+/* TBB's scalable allocator (stock Blender 5.2.0's malloc, through TBB's malloc
+ * proxy) keeps freed blocks in caches of its own, large ones too: 20 freed
+ * blocks of 32 MiB stay in this process's RSS until release_free_heap cleans
+ * the caches (glibc's malloc_trim, all it did before, gave back none of them).
+ * It counts nothing it hands out, so the heap in use reads 0 (unknown). */
+static void test_heap_on_tbb()
+{
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  printf("heap in use on TBB's scalable allocator: %zu bytes\n", memory_read_heap_in_use());
+  SPILL_CHECK(memory_read_heap_in_use() == 0);
+  for (const size_t block : {size_t(64) << 10, size_t(32) << 20}) {
+    const int count = int((size_t(640) << 20) / block);
+    std::vector<char *> blocks(count);
+    for (int i = 0; i < count; i++) {
+      blocks[i] = static_cast<char *>(malloc(block));
+      memset(blocks[i], i & 0xff, block);
+    }
+    const size_t rss_full = governor.snapshot(true).process_rss;
+    for (int i = 0; i < count; i++) {
+      free(blocks[i]);
+    }
+    const size_t rss_freed = governor.snapshot(true).process_rss;
+    const size_t released = governor.release_free_heap();
+    const size_t rss_released = governor.snapshot(true).process_rss;
+    printf("%d blocks of %zu KiB: RSS %zu MiB in use, %zu MiB freed, %zu MiB released "
+           "(release_free_heap: RSS dropped %zu MiB)\n",
+           count,
+           block >> 10,
+           rss_full >> 20,
+           rss_freed >> 20,
+           rss_released >> 20,
+           released >> 20);
+    /* Whatever TBB gave back by itself, the freed blocks are no longer in the
+     * RSS once released. */
+    SPILL_CHECK(rss_released + (size_t(640) << 20) * 9 / 10 <= rss_full);
+  }
+}
+
 /* The heap in use grows as freed memory the allocator holds is used again,
  * which the RSS does not, and release_free_heap gives freed memory back to the
- * system with glibc's malloc and with jemalloc (Gaffer preloads it: run this
- * test with LD_PRELOAD naming Gaffer's libjemalloc.so to try that one). */
+ * system with glibc's malloc, with jemalloc (Gaffer preloads it: run this test
+ * with LD_PRELOAD naming Gaffer's libjemalloc.so to try that one) and with
+ * TBB's scalable allocator (LD_PRELOAD naming libtbbmalloc_proxy.so.2, as
+ * Blender links it). */
 static void test_heap_in_use()
 {
   MemoryGovernor &governor = MemoryGovernor::instance();
+  printf("heap allocator: %s\n", memory_heap_allocator_name(memory_heap_allocator()));
+  if (memory_heap_allocator() == HeapAllocator::TBB) {
+    test_heap_on_tbb();
+    return;
+  }
   /* 2,000 blocks of 64 KiB: under the mmap threshold of both allocators, so
    * they stay in the heap when freed. */
   constexpr int count = 2000;

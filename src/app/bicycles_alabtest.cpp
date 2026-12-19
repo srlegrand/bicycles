@@ -643,6 +643,7 @@ int main(const int argc, const char **argv)
            fur->num_strands_lod());
   }
   printf("Degradation: %s\n", scene->degradation().c_str());
+  printf("Heap allocator: %s\n", memory_heap_allocator_name(memory_heap_allocator()));
   if (fur) {
     printf("Fur host data released: %s, %.1f MiB\n",
            fur->host_data_released() ? "yes" : "no",

@@ -961,6 +961,7 @@ int main(const int argc, const char **argv)
          fur->strand_lod_level(),
          fur->num_strands_lod());
   printf("Degradation: %s\n", scene->degradation().c_str());
+  printf("Heap allocator: %s\n", memory_heap_allocator_name(memory_heap_allocator()));
   printf("Fur host data released: %s, %.1f MiB\n",
          released_all ? "yes" : "no",
          double(released) / double(1 << 20));
