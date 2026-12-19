@@ -17,7 +17,11 @@
 #include <new>
 #include <random>
 #include <atomic>
+#include <sstream>
 #include <thread>
+
+#include <OpenImageIO/imagebuf.h>
+#include <OpenImageIO/imagebufalgo.h>
 
 #ifndef _WIN32
 #  include <sys/resource.h>
@@ -38,6 +42,7 @@
 #include "scene/shader.h"
 #include "scene/shader_graph.h"
 #include "scene/shader_nodes.h"
+#include "scene/stats.h"
 #include "session/buffers.h"
 #include "session/session.h"
 
@@ -107,6 +112,19 @@ struct Args {
   /* An image texture of this many MiB on the skin (float RGBA, made in
    * memory), so the device holds a large texture, 0 for none. */
   int texture_mb = 0;
+  /* An image file for the skin's colour instead, read by Cycles' image
+   * loader: a tiled, mipmapped file (a .tx) goes through Cycles' texture
+   * cache, its tiles loaded while rendering, unless --texture-cache 0. */
+  string texture_file;
+  bool texture_cache = true;
+  /* Write --texture-file as a tiled, MIP-mapped float checker of this many
+   * pixels a side, in tiles of make_texture_tile pixels, and exit without
+   * rendering: a texture for the texture cache, made without any tool. */
+  int make_texture_size = 0;
+  /* With --rerender: the camera's distance for the render made again, 0 to
+   * keep it (a closer camera reads textures at finer MIP levels). */
+  double rerender_camera_distance = 0.0;
+  int make_texture_tile = 0;
   string output = "furtest.png";
 };
 
@@ -134,7 +152,9 @@ static void usage()
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
           "                        [--instance-meshes 0|1|2] [--skin-offset X]\n"
           "                        [--keep-host-data 0|1] [--rerender 0|1] [--strand-lod N]\n"
-          "                        [--texture-mb N] [--rerender-samples N]\n"
+          "                        [--texture-mb N] [--texture-file FILE] [--texture-cache 0|1]\n"
+          "                        [--make-texture SIZE,TILE] [--rerender-camera-distance D]\n"
+          "                        [--rerender-samples N]\n"
           "                        [--rerender-cancel-after SECONDS]\n"
           "                        [--output FILE]\n");
 }
@@ -249,6 +269,32 @@ static bool parse(const int argc, const char **argv, Args &a)
     else if (k == "--texture-mb") {
       ok &= parse_int(v, a.texture_mb) && a.texture_mb >= 0 && a.texture_mb <= 65536;
     }
+    else if (k == "--texture-file") {
+      a.texture_file = v;
+      ok &= !a.texture_file.empty();
+    }
+    else if (k == "--rerender-camera-distance") {
+      char *end = nullptr;
+      a.rerender_camera_distance = strtod(v, &end);
+      ok &= end != v && *end == '\0' && a.rerender_camera_distance >= 1.5 &&
+            a.rerender_camera_distance <= 1e5;
+    }
+    else if (k == "--make-texture") {
+      /* SIZE,TILE: a power of two tile from 16 to 4096, a size from 16 to 16384. */
+      const string spec = v;
+      const string::size_type comma = spec.find(',');
+      ok &= comma != string::npos &&
+            parse_int(spec.substr(0, comma).c_str(), a.make_texture_size) &&
+            parse_int(spec.substr(comma + 1).c_str(), a.make_texture_tile) &&
+            a.make_texture_size >= 16 && a.make_texture_size <= 16384 &&
+            a.make_texture_tile >= 16 && a.make_texture_tile <= 4096 &&
+            (a.make_texture_tile & (a.make_texture_tile - 1)) == 0;
+    }
+    else if (k == "--texture-cache") {
+      int b = 0;
+      ok &= parse_int(v, b) && (b == 0 || b == 1);
+      a.texture_cache = b != 0;
+    }
     else if (k == "--instance-meshes") {
       ok &= parse_int(v, a.instance_meshes) && a.instance_meshes >= 0 && a.instance_meshes <= 2;
     }
@@ -262,7 +308,9 @@ static bool parse(const int argc, const char **argv, Args &a)
    * control points per strand reach FurProcedural, which refuses the groom. */
   if (!ok || a.strands < 0 || a.cvs < 0 || a.cvs > 1024 || a.samples < 1 || a.width < 1 ||
       a.width > 16384 || a.height < 1 || a.height > 16384 || a.chunk < 1 ||
-      !(a.cancel_after >= 0.0 && a.cancel_after < 1e9))
+      !(a.cancel_after >= 0.0 && a.cancel_after < 1e9) ||
+      (a.texture_mb > 0 && !a.texture_file.empty()) ||
+      (a.make_texture_size > 0 && a.texture_file.empty()))
   {
     usage();
     return false;
@@ -446,6 +494,57 @@ static FurGroom build_groom(const Mesh *mesh, const int strands, const int cvs)
   return g;
 }
 
+/* A tiled, MIP-mapped float RGBA checker of `size` pixels a side, in tiles of
+ * `tile` pixels, at `path` (its format from the extension: .exr or .tx): the
+ * kind of file Cycles' texture cache reads tile by tile while rendering. A
+ * 512 pixel tile makes the cache's tile pools 260 MiB each, large enough to
+ * move to the scratch disk. */
+static bool make_texture_file(const string &path, const int size, const int tile)
+{
+  OIIO::ImageBuf checker(OIIO::ImageSpec(size, size, 4, OIIO::TypeDesc::FLOAT));
+  const float c1[4] = {0.6f, 0.45f, 0.35f, 1.0f};
+  const float c2[4] = {0.3f, 0.5f, 0.25f, 1.0f};
+  const int cell = std::max(1, size / 32);
+  if (!OIIO::ImageBufAlgo::checker(checker, cell, cell, 1, c1, c2)) {
+    fprintf(stderr, "Could not make the checker: %s\n", checker.geterror().c_str());
+    return false;
+  }
+  OIIO::ImageSpec config;
+  config.tile_width = tile;
+  config.tile_height = tile;
+  config.tile_depth = 1;
+  config.attribute("compression", "zip");
+  std::stringstream messages;
+  if (!OIIO::ImageBufAlgo::make_texture(
+          OIIO::ImageBufAlgo::MakeTxTexture, checker, path, config, &messages))
+  {
+    fprintf(stderr,
+            "Could not write the texture %s: %s %s\n",
+            path.c_str(),
+            OIIO::geterror().c_str(),
+            messages.str().c_str());
+    return false;
+  }
+  printf("Wrote %s: %d x %d, tiles of %d\n", path.c_str(), size, size, tile);
+  return true;
+}
+
+/* What Cycles' texture cache holds once a render is done: images read
+ * tile by tile while rendering, and images loaded whole. */
+static void print_texture_stats(Scene *scene, const char *which)
+{
+  RenderStats stats;
+  thread_scoped_lock lock(scene->mutex);
+  scene->image_manager->collect_statistics(&stats, scene);
+  printf("Texture cache after %s: %zu tiled image(s), %lld tile(s) loaded, %.1f MiB of tiles at "
+         "the peak, %zu image(s) loaded whole\n",
+         which,
+         stats.image.tiled_images.size(),
+         (long long)stats.image.eviction.tiles_loaded,
+         double(stats.image.tiled_images_peak_size) / double(1 << 20),
+         stats.image.full_images.entries.size());
+}
+
 int main(const int argc, const char **argv)
 {
   log_init(nullptr);
@@ -453,6 +552,11 @@ int main(const int argc, const char **argv)
   Args args;
   if (!parse(argc, argv, args)) {
     return 1;
+  }
+  if (args.make_texture_size > 0) {
+    const bool written = make_texture_file(
+        args.texture_file, args.make_texture_size, args.make_texture_tile);
+    return written ? 0 : 2;
   }
   /* The anonymous RAM the memory governor keeps under its budget, at its
    * peak: "Peak anonymous RSS" below. */
@@ -470,6 +574,7 @@ int main(const int argc, const char **argv)
 
   SceneParams scene_params;
   scene_params.hair_shape = args.hair_shape;
+  scene_params.use_texture_cache = args.texture_cache;
 
   unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
   unique_ptr<OIIOOutputDriver> output_driver = make_unique<OIIOOutputDriver>(
@@ -508,15 +613,21 @@ int main(const int argc, const char **argv)
     n->set_color(make_float3(0.6f, 0.45f, 0.35f));
     return n;
   });
-  if (args.texture_mb > 0) {
+  if (args.texture_mb > 0 || !args.texture_file.empty()) {
     /* The skin's colour from the texture, looked up at its object space
      * position (the sphere has no UVs). */
     unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
     TextureCoordinateNode *coords = graph->create_node<TextureCoordinateNode>();
     ImageTextureNode *image = graph->create_node<ImageTextureNode>();
     image->set_colorspace(u_colorspace_scene_linear);
-    image->handle = scene->image_manager->add_image(make_unique<CheckerLoader>(args.texture_mb),
-                                                    image->image_params());
+    if (args.texture_file.empty()) {
+      image->handle = scene->image_manager->add_image(make_unique<CheckerLoader>(args.texture_mb),
+                                                      image->image_params());
+    }
+    else {
+      /* Read by Cycles' own loader, as hosts' image textures are. */
+      image->set_filename(ustring(args.texture_file));
+    }
     DiffuseBsdfNode *diffuse = graph->create_node<DiffuseBsdfNode>();
     graph->connect(coords->output("Object"), image->input("Vector"));
     graph->connect(image->output("Color"), diffuse->input("Color"));
@@ -688,6 +799,11 @@ int main(const int argc, const char **argv)
   if (args.texture_mb > 0) {
     printf("Skin texture %d MiB\n", args.texture_mb);
   }
+  if (!args.texture_file.empty()) {
+    printf("Skin texture file %s, texture cache %s\n",
+           args.texture_file.c_str(),
+           args.texture_cache ? "on" : "off");
+  }
   printf("Strands %d, CVs per strand %d, motion %s, chunk %d, skin %s, %d instance(s), %s\n",
          args.strands,
          args.cvs,
@@ -736,6 +852,9 @@ int main(const int argc, const char **argv)
   for (const FurProcedural *f : furs) {
     released += f->host_bytes_released();
   }
+  if (!args.texture_file.empty()) {
+    print_texture_stats(scene, "render");
+  }
   bool released_all = !furs.empty();
   for (const FurProcedural *f : furs) {
     released_all &= f->host_data_released();
@@ -759,6 +878,10 @@ int main(const int argc, const char **argv)
       session->set_output_driver(std::move(driver));
       skin->tag_modified();
       skin->tag_update(scene, true);
+      if (args.rerender_camera_distance > 0.0) {
+        camera->set_matrix(transform_translate(0.0f, 0.0f, -float(args.rerender_camera_distance)));
+        camera->compute_auto_viewplane();
+      }
     }
     if (args.rerender_samples > 0) {
       session_params.samples = args.rerender_samples;
@@ -792,6 +915,12 @@ int main(const int argc, const char **argv)
     cancelled = session->progress.get_cancel() || cancel_fired;
     error = session->progress.get_error_message();
     printf("Rerender: %s\n", second.c_str());
+    if (!args.texture_file.empty()) {
+      print_texture_stats(scene, "rerender");
+    }
+    printf("Movable RAM after rerender %.1f MiB, on disk %.1f MiB\n",
+           double(spill_movable_bytes()) / double(1 << 20),
+           double(MemoryGovernor::instance().spilled_bytes()) / double(1 << 20));
   }
 
   done = true;

@@ -685,6 +685,140 @@ check texture_mb_negative 1 "$BIN" --texture-mb -1
 check texture_mb_text 1 "$BIN" --texture-mb big
 check texture_mb_huge 1 "$BIN" --texture-mb 70000
 
+# Tiled, MIP-mapped textures go through Cycles' texture cache: their tiles
+# are read while rendering into tile pools, one image of 64 tiles each, that
+# are device buffers like any other, so they move to the scratch disk too
+# (plan item 1, slice 3). bicycles_furtest writes the textures itself
+# (--make-texture), so no tool is needed. A tile of 512 pixels makes 260 MiB
+# pools.
+TXF="$OUT/checker_512.exr"
+check tx_make 0 "$BIN" --make-texture 4096,512 --texture-file "$TXF"
+check tx_make_tiff 0 "$BIN" --make-texture 1024,64 --texture-file "$OUT/checker_64.tx"
+check_log tx_make "^Wrote .*checker_512.exr: 4096 x 4096, tiles of 512$"
+check tx_make_small 0 "$BIN" --make-texture 1024,64 --texture-file "$OUT/checker_64.exr"
+# The right way: the texture is read tile by tile, and only the tiles the
+# render needs (a few of the 4096 x 4096 pixels); with the cache off it is read
+# whole, and both give the same picture within a few 8-bit levels on average
+# (the cache filters across MIP levels, the whole image does not).
+TXS=(--strands 2000 --cvs 8 --samples 16 --width 320 --height 240 --motion 1)
+check tx_cache 0 "$BIN" "${TXS[@]}" --texture-file "$TXF" --output "$OUT/tx_cache.png"
+check_log tx_cache "^Texture cache after render: 1 tiled image\(s\), [1-9][0-9]* tile\(s\) loaded, 260\.0 MiB of tiles at the peak, 0 image\(s\) loaded whole$"
+check_log tx_cache "^Movable RAM after render 260\.0 MiB"
+check tx_whole 0 "$BIN" "${TXS[@]}" --texture-file "$TXF" --texture-cache 0 --output "$OUT/tx_whole.png"
+check_log tx_whole "^Texture cache after render: 0 tiled image\(s\), 0 tile\(s\) loaded, 0\.0 MiB of tiles at the peak, 1 image\(s\) loaded whole$"
+check_log tx_whole "^Movable RAM after render 256\.0 MiB"
+if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+  "${RUN[@]}" oiiotool "$OUT/tx_cache.png" "$OUT/tx_whole.png" --diff > "$OUT/tx_cache_same_picture.log" 2>&1
+  check_log tx_cache_same_picture "Mean error = 0\.00[0-9]"
+fi
+# A render made again after an edit, its camera closer so it reads tiles the
+# first render did not: under a 0.75 GB cap its BVH fits only once buffers move
+# to disk, the 260 MiB tile pool among them, and the new tiles are read into
+# the moved pool. The picture is the same as without a cap. The pool holds a
+# single 4 MiB tile when it moves, and counts as the RAM it holds: before
+# 19/12/2026 it counted as 260 MiB, so the build was tried again after moving
+# it alone, in vain, and 260 MiB were written to disk to free 4 MiB.
+TXR=(--strands 100000 --cvs 16 --texture-file "$TXF" --rerender 1 --rerender-camera-distance 1.6
+  --width 320 --height 240 --samples 4 --motion 1)
+check tx_rerender 0 "$BIN" "${TXR[@]}" --output "$OUT/tx_rerender.png"
+check_log tx_rerender "^Degradation: none$"
+check_log tx_rerender "^Texture cache after rerender: 1 tiled image\(s\), ([2-9]|[1-9][0-9]+) tile\(s\) loaded"
+TXCAP=(BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_MEMORY_HEADROOM_GB=0.05)
+check tx_spill 0 env "${TXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TXR[@]}" --output "$OUT/tx_spill.png"
+check_log tx_spill "^Movable RAM after render 260\.0 MiB"
+check_log tx_spill "BVH build ran out of memory budget, moved [0-9.]+M to disk, retrying"
+check_no_log tx_spill "moved 2[5-6][0-9]\.[0-9]+M to disk"
+check_log tx_spill "^Movable RAM after rerender 0\.0 MiB, on disk 333\.[0-9] MiB$"
+check_log tx_spill "^Texture cache after rerender: 1 tiled image\(s\), ([2-9]|[1-9][0-9]+) tile\(s\) loaded"
+check_log tx_spill "^Degradation: spill$"
+check_peak tx_spill 0.75
+if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+  check tx_spill_same_picture 0 "${RUN[@]}" oiiotool "$OUT/tx_rerender_rerender.png" \
+    "$OUT/tx_spill_rerender.png" --fail 0 --diff
+fi
+# Wrong way: no scratch disk, or one that does not exist. The pool cannot
+# move, so the ladder takes 2 motion keys.
+check tx_no_scratch 0 env "${TXCAP[@]}" BICYCLES_SCRATCH= "$BIN" "${TXR[@]}" --output "$OUT/tx_no_scratch.png"
+check_log tx_no_scratch "^Degradation: motion_keys$"
+check_peak tx_no_scratch 0.75
+check tx_missing_scratch 0 env "${TXCAP[@]}" BICYCLES_SCRATCH="$OUT/no_such_dir" "$BIN" "${TXR[@]}" \
+  --output "$OUT/tx_missing_scratch.png"
+check_log tx_missing_scratch "^Degradation: motion_keys$"
+# A pool that does not fit the budget when a tile needs it, while rendering,
+# is file-backed from the start.
+check tx_pool_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.55 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SCRATCH="$OUT" \
+  "$BIN" --strands 50000 --cvs 16 --texture-file "$TXF" --width 320 --height 240 --samples 4 --motion 1 \
+  --output "$OUT/tx_pool_over_budget.png"
+check_log tx_pool_over_budget "^Movable RAM after render 0\.0 MiB, on disk 260\.0 MiB$"
+check_peak tx_pool_over_budget 0.55
+# A cap too small for the fur even with the pool on disk: a clean error.
+check tx_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SCRATCH="$OUT" \
+  "$BIN" "${TXR[@]}" --output "$OUT/x.png"
+check_log tx_tiny_cap "^Error: "
+# The texture cache's statistics read after that error: the scene update
+# stopped before images were loaded. Before 19/12/2026 Cycles' own
+# ImageManager::collect_statistics read past the end of the device's image
+# table there and crashed (exit 245 here, a segfault under gdb).
+check_log tx_tiny_cap "^Texture cache after render: 0 tiled image\(s\)"
+# Cancelled while tiles are read, in the first render and in the one made
+# again, before and after the pool moves.
+check tx_cancelled 3 "$BIN" "${TXS[@]}" --texture-file "$TXF" --samples 100000 --cancel-after 1 --output "$OUT/x.png"
+check tx_cancelled_at_once 3 "$BIN" --strands 100000 --cvs 16 --texture-file "$TXF" --cancel-after 0.01 --output "$OUT/x.png"
+check_log tx_cancelled_at_once "^Texture cache after render: "
+for t in 1 4 8; do
+  check "tx_rerender_cancelled_$t" 3 env "${TXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TXR[@]}" \
+    --rerender-cancel-after "$t" --rerender-samples 100000 --output "$OUT/x.png"
+done
+# Damaged textures render as missing images, warn, and never stop the render:
+# a missing file, a file whose header reads but is cut short (its pixels and
+# MIP levels past the end: before 19/12/2026 this rendered as a missing image
+# without a word), random bytes, and a tiled file damaged in its middle (the
+# texture cache warns for each tile it cannot read and renders the rest).
+check tx_missing_file 0 "$BIN" "${TXS[@]}" --texture-file "$OUT/no_such_texture.exr" --output "$OUT/x.png"
+check_log tx_missing_file "WARNING.*no_such_texture.exr does not exist"
+check_log tx_missing_file "^Fur: 2000 strands rendered"
+if command -v python3 >/dev/null; then
+  python3 - "$TXF" "$OUT" <<'PY'
+import random, sys
+src, out = sys.argv[1], sys.argv[2]
+d = open(src, "rb").read()
+open(out + "/cut_short.exr", "wb").write(d[:len(d) // 2])
+d = open(out + "/checker_64.tx", "rb").read()
+open(out + "/cut_short_tiff.tx", "wb").write(d[:len(d) // 2])
+open(out + "/header_only.exr", "wb").write(d[:4000])
+random.seed(1)
+open(out + "/random.exr", "wb").write(bytes(random.randrange(256) for _ in range(100000)))
+d = bytearray(open(out + "/checker_64.exr", "rb").read())
+for i in range(len(d) * 2 // 10, len(d) * 5 // 10):
+    d[i] = random.randrange(256)
+open(out + "/damaged_tiles.exr", "wb").write(d)
+PY
+  for f in cut_short header_only random; do
+    check "tx_$f" 0 "$BIN" "${TXS[@]}" --texture-file "$OUT/$f.exr" --rerender 1 --output "$OUT/x.png"
+    check_log "tx_$f" "WARNING.*$f.exr"
+    check_log "tx_$f" "^Fur: 2000 strands rendered"
+  done
+  # An OpenEXR file keeps its tile offsets at its start: the tiles past the
+  # end fail one by one. A TIFF .tx keeps each MIP level's directory after
+  # the level, so cut short it reads as an image without MIP levels whose
+  # pixels cannot be read.
+  check_log tx_cut_short "WARNING: Failed to load image tile: cut_short.exr"
+  check tx_cut_short_tiff 0 "$BIN" "${TXS[@]}" --texture-file "$OUT/cut_short_tiff.tx" --rerender 1 --output "$OUT/x.png"
+  check_log tx_cut_short_tiff "WARNING: Image cut_short_tiff.tx: its pixels could not be read"
+  check_log tx_cut_short_tiff "^Fur: 2000 strands rendered"
+  check tx_damaged_tiles 0 "$BIN" "${TXS[@]}" --texture-file "$OUT/damaged_tiles.exr" --camera-distance 1.6 \
+    --output "$OUT/tx_damaged_tiles.png"
+  check_count tx_damaged_tiles "WARNING: Failed to load image tile: damaged_tiles.exr" 1 1000
+  check_log tx_damaged_tiles "^Texture cache after render: 1 tiled image"
+fi
+check make_texture_bad_tile 1 "$BIN" --make-texture 1024,100 --texture-file "$OUT/x.exr"
+check make_texture_no_file 1 "$BIN" --make-texture 1024,64
+check make_texture_bad 1 "$BIN" --make-texture big --texture-file "$OUT/x.exr"
+check make_texture_unwritable 2 "$BIN" --make-texture 64,16 --texture-file "$OUT/no_such_dir/x.exr"
+check texture_cache_bad 1 "$BIN" --texture-cache 2
+check texture_file_and_mb 1 "$BIN" --texture-mb 8 --texture-file "$TXF"
+check rerender_camera_bad 1 "$BIN" --rerender-camera-distance 0.1
+
 check keep_host_data_bad 1 "$BIN" --keep-host-data 2
 check rerender_bad 1 "$BIN" --rerender yes
 check skin_offset_bad 1 "$BIN" --skin-offset far
