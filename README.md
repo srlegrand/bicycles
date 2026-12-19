@@ -197,6 +197,16 @@ The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Anim
 
 `./blender.sh --fur-grade --strand-step 2 --samples 16`, then F12, on 18/12/2026: the fur material in the Shader Editor (Attribute `strand_color` through RGB Curves, Curves Info Intercept through a Float Curve, multiplied into the Principled BSDF) beside the finished render, every second strand (1,968,221), 16 samples, 68 s in the UI on the 2-core test box. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### The Rendered viewport through Blender 5.2.0
+
+![Stock Blender 5.2.0's 3D viewport in Rendered shading, Bicycles rendering the ALab stoat and its fur through the shot camera](docs/blender_alab_ui_viewport.png)
+
+`./blender.sh --viewport` on 19/12/2026 under Xvfb: the 3D viewport in Rendered shading, looking through the camera, rendered by Bicycles with all 3,936,441 strands, as Blender's Cycles renders its viewport (no motion blur in a viewport, as in Cycles; F12 renders with it). The fur is bound at frame 1024: the viewport reads the skin at that frame between redraws, once, then renders frame 1030. 32 samples at 1311 x 786 pixels, 116 s for the first picture on the 2-core test box (groom read and bound, BVHs built, sampled), Blender's peak RSS 3.4 GB. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The same viewport orbited around the stoat, the same Bicycles scene rendered from the new view](docs/blender_alab_ui_viewport_orbit.png)
+
+The view orbited 35 degrees around the stoat: the session keeps its scene (fur, BVHs) and only the camera changes, 37 s to the finished picture. Checked against final renders on the test sphere: inside the camera frame, zoomed and panned in camera view, and in free perspective and orthographic views, the viewport's picture matches a final render of the same view (mean absolute difference 0.0015 to 0.0026, the sphere's centre within 0.17 pixel). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### Render passes through Blender 5.2.0
 
 ![Nine render passes of the ALab stoat at frame 1030 from one multilayer EXR rendered by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_passes.png)
