@@ -214,6 +214,10 @@ def main():
         import test_instances
         ok, note, res = test_instances.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
                                            has_warning)
+    elif case.startswith("info_"):
+        import test_objectinfo
+        ok, note, res = test_objectinfo.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
+                                            has_warning)
     elif case.startswith("viewport_"):
         import test_viewport
         ok, note, res = test_viewport.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,

@@ -159,6 +159,13 @@ run inst_visibility_split
 run inst_visibility_shared
 run inst_visibility_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run inst_bad_desc
+run info_cycles
+run info_fur
+run info_fur_instances
+run info_fur_own_split
+run info_bad_desc
+run info_cancel
+run info_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run ladder_motion_keys
 run ladder_strand_lod
 run ladder_strand_lod_off
