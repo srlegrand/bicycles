@@ -136,9 +136,10 @@ void BVHEmbree::build(Progress &progress,
    *
    * Building the same scene again grows the process by at least as much as the
    * failed attempt did before it was refused, plus the refused block: the
-   * larger of its RSS growth and the Embree memory it took (freed heap the
-   * process held when the attempt started is reused without growing the RSS,
-   * so the RSS alone can say too little). A retry without
+   * largest of its RSS growth, the Embree memory it took and the growth of the
+   * heap in use (freed heap the process held when the attempt started is
+   * reused without growing the RSS, so the RSS alone can say too little, and
+   * the heap also holds what the build takes besides Embree's blocks). A retry without
    * moving anything is only made when that now fits: memory freed since the
    * failed attempt started (given back by the C library, or freed by the
    * degradation ladder) or a larger budget. Before, a failed build was tried
@@ -155,6 +156,7 @@ void BVHEmbree::build(Progress &progress,
     governor.reset_embree_refused();
     const size_t rss_before = governor.snapshot(true).process_rss;
     const size_t embree_before = governor.embree_bytes();
+    const size_t heap_before = memory_read_heap_in_use();
     const RTCError error_code = build_scene(progress);
     if (progress.get_cancel()) {
       return;
@@ -189,17 +191,26 @@ void BVHEmbree::build(Progress &progress,
          * when the next build starts) does not make room for the next one. */
         const size_t rss_now = governor.snapshot(true).process_rss;
         const size_t embree_held = governor.embree_held_at_refusal();
-        const size_t grew = std::max(
-            std::max(governor.embree_refused_at_rss(), rss_before) - rss_before,
-            (embree_held > embree_before) ? embree_held - embree_before : size_t(0));
+        const size_t heap_held = governor.embree_heap_at_refusal();
+        const size_t rss_grew = std::max(governor.embree_refused_at_rss(), rss_before) -
+                                rss_before;
+        const size_t embree_grew = (embree_held > embree_before) ? embree_held - embree_before :
+                                                                   size_t(0);
+        const size_t heap_grew = (heap_before > 0 && heap_held > heap_before) ?
+                                     heap_held - heap_before :
+                                     size_t(0);
+        const size_t grew = std::max({rss_grew, embree_grew, heap_grew});
         const size_t still_held = (rss_now > rss_before) ? rss_now - rss_before : 0;
         const size_t needed = grew + refused;
         shortfall = governor.ram_shortfall(needed > still_held ? needed - still_held : 0);
         retry_as_is = shortfall == 0;
         if (!retry_as_is) {
           LOG_WARNING << "Bicycles: the failed BVH build grew this process by "
-                      << string_human_readable_size(grew)
-                      << " before it was refused; building it again needs "
+                      << string_human_readable_size(grew) << " (RSS "
+                      << string_human_readable_size(rss_grew) << ", heap in use "
+                      << string_human_readable_size(heap_grew) << ", Embree "
+                      << string_human_readable_size(embree_grew)
+                      << ") before it was refused; building it again needs "
                       << string_human_readable_size(shortfall) << " more room. "
                       << governor.describe();
         }
