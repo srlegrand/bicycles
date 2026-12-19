@@ -67,15 +67,24 @@ check_count() {
   fi
 }
 
-# The peak RSS of case NAME (bicycles_furtest's "Peak RSS" line) stayed at or
-# under CAP_GB: the render never held more than its memory budget.
+# The peak anonymous RSS of case NAME (bicycles_furtest's "Peak anonymous RSS"
+# line) stayed at or under CAP_GB: the render never held more than its memory
+# budget. Anonymous memory is what the memory governor keeps under the budget
+# (BICYCLES.md, "Memory settings"); the kernel's own peak ("Peak RSS") also
+# counts file-backed pages, the program's and its libraries' code among them
+# (66 MB for bicycles_furtest against Ubuntu 24.04's libraries, more against
+# Gaffer's), which the kernel can drop. Checked against that peak, cases whose
+# budget runs out stood a few MB over their cap in about half the runs, and up
+# to 7 % in the Gaffer build, while their anonymous memory stayed under it
+# (19/12/2026). Both peaks are printed.
 check_peak() {
-  local name="$1" cap_gb="$2" peak
-  peak=$(sed -n 's/^Peak RSS \([0-9.]*\) MiB$/\1/p' "$OUT/$name.log" | tail -1)
+  local name="$1" cap_gb="$2" peak total
+  peak=$(sed -n 's/^Peak anonymous RSS \([0-9.]*\) MiB$/\1/p' "$OUT/$name.log" | tail -1)
+  total=$(sed -n 's/^Peak RSS \([0-9.]*\) MiB$/\1/p' "$OUT/$name.log" | tail -1)
   if [ -n "$peak" ] && awk -v p="$peak" -v c="$cap_gb" 'BEGIN { exit !(p <= c * 1024) }'; then
-    echo "ok    $name peak RSS $peak MiB under the $cap_gb GB cap"
+    echo "ok    $name peak anonymous RSS $peak MiB under the $cap_gb GB cap (peak RSS with file-backed pages ${total:-unknown} MiB)"
   else
-    echo "FAIL  $name: peak RSS ${peak:-unknown} MiB over the $cap_gb GB cap (log in $OUT/$name.log)"
+    echo "FAIL  $name: peak anonymous RSS ${peak:-unknown} MiB over the $cap_gb GB cap (peak RSS with file-backed pages ${total:-unknown} MiB; log in $OUT/$name.log)"
     FAILED=1
   fi
 }
@@ -329,21 +338,20 @@ check instances_memory_own 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=3.0 "$BIN"
 check_log instances_memory_own "^Degradation: motion_keys$"
 check_peak instances_memory_own 3.0
 # Linear curves on a shared fur: a chunk goes linear only when it is far
-# enough at every placement.
+# enough at every placement. On the 2-core test box this case stops with a
+# clean error (exit 2) in about 1 of 6 runs, the code before 19/12/2026 alike,
+# under 1.2 and 1.25 GB caps: whether a build refused near the cap is retried
+# depends on timing (plan item 2, open).
 check instances_linear 0 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
   --camera-distance 4 --output "$OUT/x.png" "${R[@]}"
 check_log instances_linear "^Linear curves: 20 of 20 chunks, 400000 strands$"
 check_log instances_linear "^Degradation: motion_keys,linear_curves$"
-# The linear step down of 20 chunks peaks up to 1 % over the cap with one
-# instance as with two (1194 to 1241 MiB, 18/12/2026; plan item 2, open), so
-# the peak is checked against 1.25 GB here.
-check_peak instances_linear 1.25
+check_peak instances_linear 1.2
 check instances_linear_close 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=1.2 "$BIN" "${LIN20[@]}" --instances 2 \
   --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
 check_log instances_linear_close "^Linear curves: [0-7] of 20 chunks"
 check_log instances_linear_close "^Error: Embree BVH build failed"
-# No peak check here: when even linear curves do not fit, the step down can
-# leave a few MB over the cap, as ladder_linear_exhausted (plan item 2, open).
+check_peak instances_linear_close 1.2
 check instances_chunks 0 "$BIN" "${I[@]}" --chunk 7000 --output "$OUT/x.png"
 check_log instances_chunks "^Fur placements: 3, fur Hair nodes: 3$"
 check instances_no_motion 0 "$BIN" "${I[@]}" --motion 0 --output "$OUT/x.png"
