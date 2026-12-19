@@ -671,6 +671,15 @@ bool Scene::update(Progress &progress)
   /* Upload scene data to the GPU. */
   progress.set_status("Updating Scene");
 
+  /* Bicycles: a fur whose host data was released after the last update (final
+   * renders, FurProcedural::release_host_data) is made again before geometry or
+   * objects update, so that update never packs or builds its emptied chunks. */
+  if (fur_host_data_released(this) &&
+      (geometry_manager->need_update() || object_manager->need_update()))
+  {
+    procedural_manager->tag_update();
+  }
+
   /* Bicycles: the degradation ladder. When the BVH build does not fit the memory
    * budget even after moving buffers to disk, it asks for the next rung instead
    * of stopping the render: the fur drops to 2 motion keys and the scene

@@ -216,8 +216,36 @@ class FurProcedural : public Procedural {
    * order: strand s starts at the sum of the control point counts before it.
    * Dropped strands keep zero points and get `r_rendered[s] = 0`. For tests
    * that compare the output with a reference. Returns false when there is no
-   * output to read or `step` does not exist. */
+   * output to read, `step` does not exist or the host data was released (see
+   * release_host_data). */
   bool read_back_points(int step, vector<float3> &r_points, vector<uint8_t> &r_rendered) const;
+
+  /* Frees the host copy of the fur's Hair chunks (control points at every
+   * motion step, radii, per-curve arrays and attributes) once the scene update
+   * has packed them into the device scene and built the BVH from them, both of
+   * which hold copies of their own. Sessions of final renders call it
+   * (fur_release_host_data, from Session::update_scene when
+   * SessionParams::background is set), so the keys stay in memory twice
+   * during the render instead of three times. The chunks stay, empty, without
+   * being tagged modified. Should the scene update again afterwards, the fur
+   * is made again first (Scene::update), as if it had never been released.
+   * Returns the bytes freed, 0 when there was nothing to free or
+   * `keep_host_data` is set. */
+  size_t release_host_data();
+  bool host_data_released() const
+  {
+    return host_data_released_;
+  }
+  /* Bytes the last release freed (0 before any). */
+  size_t host_bytes_released() const
+  {
+    return host_bytes_released_;
+  }
+  /* Keeps the host data in final renders, for tests reading the fur back. */
+  void set_keep_host_data(const bool keep)
+  {
+    keep_host_data_ = keep;
+  }
 
  private:
   struct Chunk {
@@ -289,7 +317,16 @@ class FurProcedural : public Procedural {
   bool linear_curves_ = false;
   size_t num_chunks_linear_ = 0;
   size_t num_strands_linear_ = 0;
+  bool host_data_released_ = false;
+  size_t host_bytes_released_ = 0;
+  bool keep_host_data_ = false;
 };
+
+/* Releases the host data of every FurProcedural of a scene (see
+ * FurProcedural::release_host_data) and returns the bytes freed. */
+size_t fur_release_host_data(Scene *scene);
+/* Whether any FurProcedural of the scene released its host data. */
+bool fur_host_data_released(const Scene *scene);
 
 /* Degradation ladder over every FurProcedural of a scene: whether any can still
  * drop to 2 motion keys, and dropping them all. */

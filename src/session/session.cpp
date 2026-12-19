@@ -9,6 +9,7 @@
 #include "integrator/path_trace.h"
 #include "scene/background.h"
 #include "scene/camera.h"
+#include "scene/fur.h"
 #include "scene/image.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
@@ -726,6 +727,13 @@ bool Session::update_scene(const bool reset_samples)
 
   if (scene->update(progress)) {
     profiler.reset(scene->shaders.size(), scene->objects.size());
+  }
+
+  /* Bicycles: in final renders the fur's own copy of its keys is no longer
+   * needed once the device scene and the BVH hold theirs (plan item 4). An
+   * interactive render keeps it, since its next edit may need it. */
+  if (params.background && !progress.get_cancel() && !progress.get_error()) {
+    fur_release_host_data(scene.get());
   }
 
   return reset;

@@ -9,6 +9,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <numeric>
+#ifdef __GLIBC__
+#  include <malloc.h>
+#endif
 
 #include "scene/camera.h"
 #include "scene/hair.h"
@@ -574,6 +577,8 @@ uint FurProcedural::fur_visibility() const
 
 void FurProcedural::generate(Scene *scene, Progress &progress)
 {
+  /* Every path below makes the chunks again or clears them. */
+  host_data_released_ = false;
   if (skin_object == nullptr || skin_object->get_geometry() == nullptr ||
       !skin_object->get_geometry()->is_mesh())
   {
@@ -1329,7 +1334,7 @@ bool FurProcedural::read_back_points(const int step,
 {
   r_points.clear();
   r_rendered.clear();
-  if (!bound_ || chunks_.empty()) {
+  if (!bound_ || chunks_.empty() || host_data_released_) {
     return false;
   }
   const size_t num_strands = groom_.num_strands();
@@ -1357,6 +1362,69 @@ bool FurProcedural::read_back_points(const int step,
     }
   }
   return true;
+}
+
+size_t FurProcedural::release_host_data()
+{
+  if (keep_host_data_ || host_data_released_ || chunks_.empty()) {
+    return 0;
+  }
+  size_t freed = 0;
+  for (Chunk &chunk : chunks_) {
+    Hair *hair = chunk.hair;
+    if (hair == nullptr) {
+      continue;
+    }
+    freed += hair->get_curve_first_key().size() * sizeof(int) +
+             hair->get_curve_shader().size() * sizeof(int);
+    for (const Attribute &attr : hair->attributes.attributes) {
+      freed += attr.data_sizeof() * size_t(attr.size) * size_t(attr.num_motion_steps());
+    }
+    /* Empties the arrays and the attributes, keeping the shaders, the curve
+     * shape and the bounds. Clearing tags the node modified; nothing changed
+     * for the render, whose device scene and BVH hold their own copies, so the
+     * tags are cleared again: the next scene update must not pack or build
+     * the empty chunk. */
+    hair->clear(true);
+    hair->clear_modified();
+    hair->attributes.clear_modified();
+  }
+  host_data_released_ = true;
+  host_bytes_released_ = freed;
+  LOG_INFO << "Fur " << name << ": released " << freed / (1024 * 1024)
+           << " MiB of host data, the render keeps the device scene's and the BVH's copies.";
+  return freed;
+}
+
+size_t fur_release_host_data(Scene *scene)
+{
+  size_t freed = 0;
+  for (Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type()) {
+      freed += static_cast<FurProcedural *>(procedural)->release_host_data();
+    }
+  }
+#ifdef __GLIBC__
+  if (freed > 0) {
+    /* glibc keeps freed blocks in its heap for later allocations, mapped
+     * blocks too once its mapping threshold has grown past their size: give
+     * them back, so the memory budget and the farm see the release. */
+    malloc_trim(0);
+  }
+#endif
+  return freed;
+}
+
+bool fur_host_data_released(const Scene *scene)
+{
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const FurProcedural *>(procedural)->host_data_released())
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 /* Scene node creation. */
