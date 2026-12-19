@@ -51,7 +51,7 @@ Open:
 
 ### 4. Release host Hair attributes
 Free `Hair` host attributes after upload and BVH build in final renders.
-Status: slice 1 done 19/12/2026 (see Done): final renders free the fur's Hair host data after the scene update.
+Status: slice 2 (free the fur's keys before the BVH build when Embree reads them from the curve key table) in progress 19/12/2026 14:27 UTC. Slice 1 done 19/12/2026 (see Done): final renders free the fur's Hair host data after the scene update.
 Open:
 - The memory peak, during the BVH build, is unchanged: the fur's host keys are still in RAM while the BVH builds. Since item 3 slice 2 Embree reads every shape's keys from the device table when it is filled first, so the host keys are no longer read by the build and could be freed before it; the attribute upload after the build reads them again.
 - Only FurProcedural's Hair nodes are freed. Curves and meshes from hosts (ALab's whiskers through Gaffer, Blender Curves objects) keep their host data, as in stock Cycles.
