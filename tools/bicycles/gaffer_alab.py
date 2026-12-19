@@ -153,6 +153,11 @@ def main():
                     help="with --instance: the copy's parts hidden from camera rays by a CyclesAttributes "
                          "node, so only the copy's light and shadows show; the copy's fur inherits that as its "
                          "skin does and still shares the first stoat's fur")
+    ap.add_argument("--instance-fur-unseen", action="store_true",
+                    help="with --instance: the copy's fur location alone hidden from camera rays by a "
+                         "CyclesAttributes node, unlike its skin, so the copy shows bald while its fur still "
+                         "casts shadows; the copies still share one fur, each placement taking its own fur's "
+                         "visibility")
     ap.add_argument("--tint", action="store_true",
                     help="with --instance: a custom attribute user:tint on each stoat's body (warm on the "
                          "first, cool on the copy), which the fur's shader multiplies strand_color by; the "
@@ -169,6 +174,8 @@ def main():
         fail("--strands-per-chunk must be 0 or more")
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
+    if a.instance_fur_unseen and not a.instance:
+        fail("--instance-fur-unseen needs --instance")
     if a.tint and not a.instance:
         fail("--tint needs --instance")
 
@@ -381,6 +388,17 @@ def main():
             s["CopyVisibility"]["attributes"]["cycles:visibility:camera"]["enabled"].setValue(True)
             s["CopyVisibility"]["attributes"]["cycles:visibility:camera"]["value"].setValue(False)
             stoat_out = s["CopyVisibility"]["out"]
+        if a.instance_fur_unseen:
+            # Camera rays miss the copy's fur alone: a setting of the fur's
+            # own, unlike its skin's, taken at the copy's placement only.
+            s["CopyFurFilter"] = GafferScene.PathFilter()
+            s["CopyFurFilter"]["paths"].setValue(IECore.StringVectorData([FUR_PARENT + "1/fur"]))
+            s["CopyFurVisibility"] = GafferCycles.CyclesAttributes()
+            s["CopyFurVisibility"]["in"].setInput(stoat_out)
+            s["CopyFurVisibility"]["filter"].setInput(s["CopyFurFilter"]["out"])
+            s["CopyFurVisibility"]["attributes"]["cycles:visibility:camera"]["enabled"].setValue(True)
+            s["CopyFurVisibility"]["attributes"]["cycles:visibility:camera"]["value"].setValue(False)
+            stoat_out = s["CopyFurVisibility"]["out"]
         if a.tint:
             # user:tint on each stoat's body, inherited by its skin and fur:
             # warm on the first, cool on the copy.

@@ -21,6 +21,9 @@
 #   --instance-unseen      with --instance: the copy hidden from camera rays (CyclesAttributes on the copy's
 #                          parts), so only its light and shadows show; its fur, inheriting that from the copy
 #                          as its skin does, still shares the first stoat's fur
+#   --instance-fur-unseen  with --instance: the copy's fur alone hidden from camera rays (CyclesAttributes
+#                          on the copy's fur location), so the copy shows bald while its fur casts shadows;
+#                          the two still share one fur, each placement taking its own fur's visibility
 #   --tint                 with --instance: each stoat tinted through a custom attribute user:tint on its
 #                          body (warm on the first, cool on the copy), which the fur's shader multiplies the
 #                          groom's strand_color by (an Attribute shader reading user:tint); the copies still
@@ -50,6 +53,7 @@ for a in "$@"; do
     --shadow-catcher) EXTRA+=(--shadow-catcher) ;;
     --instance) EXTRA+=(--instance) ;;
     --instance-unseen) EXTRA+=(--instance-unseen) ;;
+    --instance-fur-unseen) EXTRA+=(--instance-fur-unseen) ;;
     --skin-texture) EXTRA+=(--skin-texture) ;;
     --tint) EXTRA+=(--tint) ;;
     \#*) break ;;
