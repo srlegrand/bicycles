@@ -38,7 +38,7 @@ Open:
 
 ### 3. Embree buffer sharing and 64-bit offsets
 Lay out `curve_keys` with Embree's phantom CVs and share it with `rtcSetSharedGeometryBuffer`; widen key offsets past 2.1 billion keys.
-Status: slice 1 done 19/12/2026 (see Done): linear curves (the degradation ladder's rung, Gaffer's `thick-linear` hair shape, linear basis curves) have Embree read their keys from Cycles' curve key table instead of copying them; the linear curves rung drops the failed build's BVHs first.
+Status: slice 2 (Catmull-Rom curves and ribbons read their keys from the curve key table) in progress 19/12/2026 12:26 UTC. Slice 1 done 19/12/2026 (see Done): linear curves (the degradation ladder's rung, Gaffer's `thick-linear` hair shape, linear basis curves) have Embree read their keys from Cycles' curve key table instead of copying them; the linear curves rung drops the failed build's BVHs first.
 Open:
 - Catmull-Rom curves and ribbons still copy: Embree needs an extra control point at each end of every curve, so the table would need that layout (and the kernel's key indices with it). Next slice.
 - The table is filled before the BVH build only when the linear curves' keys are at least as large as the rest of the attribute tables; otherwise Embree copies them and the log says why.
