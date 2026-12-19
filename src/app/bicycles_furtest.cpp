@@ -102,6 +102,19 @@ struct Args {
    * given, any length; empty leaves the fur's own. */
   vector<int> instance_fur_visibility;
   vector<int> instance_fur_holdout;
+  /* What colours the fur: 0 its Principled Hair defaults, 1 its Object Info
+   * Color, 2 an object attribute `tint` (Attribute node). With 1 or 2 each
+   * skin object gets an object colour and a `tint` of its own, so a fur
+   * taking its placement's shows which. */
+  int fur_color_source = 0;
+  /* The fur's own object colour and `tint` attribute per skin object, as
+   * R,G,B triples in the order of the skin objects: shared, the first goes
+   * to the fur (color, set_attributes) and the others to its instance
+   * objects (instance_colors, set_instance_attributes); not shared, each to
+   * that object's own fur. A triple with a negative component takes the
+   * placement's (no `tint` of the fur's own there). Empty: none given. */
+  vector<float> fur_colors;
+  vector<float> fur_tints;
   /* Added to the skin's X position (a single skin sits at the origin), so a
    * static transform moves the fur's keys into world space. */
   double skin_offset = 0.0;
@@ -168,6 +181,43 @@ static bool parse_int_list(const char *v, vector<int> &r_values)
   }
 }
 
+/* A comma separated list of finite numbers, a whole number of R,G,B triples,
+ * at most 64 of them. */
+static bool parse_triples(const char *v, vector<float> &r_values)
+{
+  r_values.clear();
+  string text(v);
+  size_t start = 0;
+  while (true) {
+    const size_t comma = text.find(',', start);
+    const string item = text.substr(start, comma == string::npos ? string::npos : comma - start);
+    char *end = nullptr;
+    errno = 0;
+    const double value = item.empty() ? 0.0 : strtod(item.c_str(), &end);
+    if (item.empty() || end == nullptr || *end != '\0' || errno != 0 || !std::isfinite(value) ||
+        std::fabs(value) > 1e6 || r_values.size() >= 64 * 3)
+    {
+      return false;
+    }
+    r_values.push_back(float(value));
+    if (comma == string::npos) {
+      return r_values.size() % 3 == 0;
+    }
+    start = comma + 1;
+  }
+}
+
+/* The fur's own `tint` object attribute from an R,G,B triple: none when a
+ * component is negative, so the placement's is taken. */
+static vector<ParamValue> fur_tint(const float *rgb)
+{
+  vector<ParamValue> list;
+  if (rgb[0] >= 0.0f && rgb[1] >= 0.0f && rgb[2] >= 0.0f) {
+    list.push_back(ParamValue(ustring("tint"), TypeColor, 1, rgb));
+  }
+  return list;
+}
+
 static void usage()
 {
   fprintf(stderr,
@@ -178,6 +228,8 @@ static void usage()
           "                        [--instances N] [--share-fur 0|1] [--instance-mismatch 0|1]\n"
           "                        [--instance-meshes 0|1|2] [--skin-offset X]\n"
           "                        [--instance-fur-visibility V,...] [--instance-fur-holdout H,...]\n"
+          "                        [--fur-color-source 0|1|2] [--fur-colors R,G,B,...]\n"
+          "                        [--fur-tints R,G,B,...]\n"
           "                        [--keep-host-data 0|1] [--rerender 0|1] [--strand-lod N]\n"
           "                        [--texture-mb N] [--texture-file FILE] [--texture-cache 0|1]\n"
           "                        [--make-texture SIZE,TILE] [--rerender-camera-distance D]\n"
@@ -280,6 +332,16 @@ static bool parse(const int argc, const char **argv, Args &a)
     }
     else if (k == "--instance-fur-holdout") {
       ok &= parse_int_list(v, a.instance_fur_holdout);
+    }
+    else if (k == "--fur-color-source") {
+      ok &= parse_int(v, a.fur_color_source) && a.fur_color_source >= 0 &&
+            a.fur_color_source <= 2;
+    }
+    else if (k == "--fur-colors") {
+      ok &= parse_triples(v, a.fur_colors);
+    }
+    else if (k == "--fur-tints") {
+      ok &= parse_triples(v, a.fur_tints);
     }
     else if (k == "--skin-offset") {
       char *end = nullptr;
@@ -671,6 +733,25 @@ int main(const int argc, const char **argv)
   Shader *fur_shader = make_shader(scene, "fur", "BSDF", [](ShaderGraph *g) -> ShaderNode * {
     return g->create_node<PrincipledHairBsdfNode>();
   });
+  if (args.fur_color_source != 0) {
+    /* The fur's colour from its object: Object Info Color, or the object
+     * attribute `tint`, as a host's custom attribute reaches an Attribute
+     * node (Gaffer's user: attributes). */
+    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+    DiffuseBsdfNode *diffuse = graph->create_node<DiffuseBsdfNode>();
+    if (args.fur_color_source == 1) {
+      ObjectInfoNode *info = graph->create_node<ObjectInfoNode>();
+      graph->connect(info->output("Color"), diffuse->input("Color"));
+    }
+    else {
+      AttributeNode *attribute = graph->create_node<AttributeNode>();
+      attribute->set_attribute(ustring("tint"));
+      graph->connect(attribute->output("Color"), diffuse->input("Color"));
+    }
+    graph->connect(diffuse->output("BSDF"), graph->output()->input("Surface"));
+    fur_shader->set_graph(std::move(graph));
+    fur_shader->tag_update(scene);
+  }
 
   /* Skin. */
   Mesh *skin = scene->create_node<Mesh>();
@@ -769,6 +850,14 @@ int main(const int argc, const char **argv)
       }
       object->set_motion(motion);
     }
+    if (args.fur_color_source != 0) {
+      /* A colour and a `tint` of each skin's own, for a fur taking its
+       * placement's: greys, lighter the further right. */
+      const float grey = 0.2f + 0.6f * float(k) / float(std::max(args.instances - 1, 1));
+      object->set_color(make_float3(grey, grey, grey));
+      const float rgb[3] = {grey, grey, grey};
+      object->attributes.push_back(ParamValue(ustring("tint"), TypeColor, 1, rgb));
+    }
     skin_objects.push_back(object);
   }
   Object *skin_object = skin_objects.front();
@@ -810,7 +899,28 @@ int main(const int argc, const char **argv)
           holdout.push_back_slow(value);
         }
         f->set_instance_holdout(holdout);
+        array<packed_float3> colors;
+        vector<vector<ParamValue>> tints;
+        for (size_t i = 3; i + 2 < args.fur_colors.size(); i += 3) {
+          colors.push_back_slow(packed_float3(
+              make_float3(args.fur_colors[i], args.fur_colors[i + 1], args.fur_colors[i + 2])));
+        }
+        for (size_t i = 3; i + 2 < args.fur_tints.size(); i += 3) {
+          tints.push_back(fur_tint(&args.fur_tints[i]));
+        }
+        f->set_instance_colors(colors);
+        f->set_instance_attributes(tints);
       }
+    }
+    /* The fur's own colour and tint: the first triple when shared, this
+     * object's own when not. */
+    const size_t own = args.share_fur ? 0 : size_t(k) * 3;
+    if (own + 2 < args.fur_colors.size()) {
+      f->set_color(
+          make_float3(args.fur_colors[own], args.fur_colors[own + 1], args.fur_colors[own + 2]));
+    }
+    if (own + 2 < args.fur_tints.size()) {
+      f->set_attributes(fur_tint(&args.fur_tints[own]));
     }
     f->set_shader(fur_shader);
     f->set_strands_per_chunk(args.chunk);
@@ -998,6 +1108,35 @@ int main(const int argc, const char **argv)
     skin_motion = std::min(skin_motion, o->get_motion().size());
   }
   printf("Skin object motion: %zu transforms\n", skin_motion);
+  if (args.fur_color_source != 0) {
+    /* The colour and tint each fur object took, left to right (one line per
+     * placement and chunk). */
+    vector<const Object *> fur_objects;
+    for (const Object *o : scene->objects) {
+      if (o->get_geometry() && o->get_geometry()->is_hair()) {
+        fur_objects.push_back(o);
+      }
+    }
+    std::stable_sort(fur_objects.begin(), fur_objects.end(), [](const Object *a, const Object *b) {
+      return a->get_tfm().x.w < b->get_tfm().x.w;
+    });
+    for (const Object *o : fur_objects) {
+      const float3 c = o->get_color();
+      string tint = "none";
+      for (const ParamValue &p : o->attributes) {
+        if (p.name() == "tint" && p.type() == TypeColor && p.nvalues() == 1) {
+          const float *t = static_cast<const float *>(p.data());
+          tint = string_printf("%.2f %.2f %.2f", t[0], t[1], t[2]);
+        }
+      }
+      printf("Fur object x %.2f: colour %.2f %.2f %.2f, tint %s\n",
+             o->get_tfm().x.w,
+             c.x,
+             c.y,
+             c.z,
+             tint.c_str());
+    }
+  }
   printf("Linear curves: %zu of %zu chunks, %zu strands\n",
          fur->num_chunks_linear(),
          fur->num_chunks(),

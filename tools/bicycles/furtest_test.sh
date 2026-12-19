@@ -771,6 +771,61 @@ check instances_fur_bad_long 1 "$BIN" --instance-fur-holdout "$(seq -s, 1 65)"
 check instances_fur_own_unshared 0 "$BIN" "${I[@]}" --share-fur 0 --instance-fur-visibility 0 \
   --output "$OUT/instances_fur_own_unshared.png"
 check_log instances_fur_own_unshared "^Fur placements: 3, fur Hair nodes: 3$"
+# The fur's own object colour and object attributes per instance
+# (instance_colors, set_instance_attributes), as GafferBicycles gives copies
+# whose fur locations set their own: the instances still share one fur, each
+# fur object taking its own (or its skin's where a triple is negative), and the
+# picture is the one a fur per instance gives. Each skin has a grey of its own
+# (0.20, 0.50, 0.80 left to right) as colour and tint.
+FC=(--fur-colors 0.8,0.1,0.1,-1,-1,-1,0.1,0.2,0.9)
+FT=(--fur-tints -1,0,0,0.1,0.7,0.2,0.9,0.6,0.1)
+for src in 1 2; do
+  if [ "$src" = 1 ]; then L=("${FC[@]}"); else L=("${FT[@]}"); fi
+  check "instances_fur_colors_$src" 0 "$BIN" "${I[@]}" --fur-color-source "$src" "${L[@]}" \
+    --output "$OUT/instances_fur_colors_$src.png"
+  check_log "instances_fur_colors_$src" "^Fur placements: 3, fur Hair nodes: 1$"
+  check "instances_fur_colors_${src}_own" 0 "$BIN" "${I[@]}" --share-fur 0 --fur-color-source "$src" "${L[@]}" \
+    --output "$OUT/instances_fur_colors_${src}_own.png"
+  check_log "instances_fur_colors_${src}_own" "^Fur placements: 3, fur Hair nodes: 3$"
+done
+check_log instances_fur_colors_1 "^Fur object x -2.60: colour 0.80 0.10 0.10, tint 0.20 0.20 0.20$"
+check_log instances_fur_colors_1 "^Fur object x 0.00: colour 0.50 0.50 0.50, tint 0.50 0.50 0.50$"
+check_log instances_fur_colors_1 "^Fur object x 2.60: colour 0.10 0.20 0.90, tint 0.80 0.80 0.80$"
+check_log instances_fur_colors_2 "^Fur object x -2.60: colour 0.20 0.20 0.20, tint 0.20 0.20 0.20$"
+check_log instances_fur_colors_2 "^Fur object x 0.00: colour 0.50 0.50 0.50, tint 0.10 0.70 0.20$"
+check_log instances_fur_colors_2 "^Fur object x 2.60: colour 0.80 0.80 0.80, tint 0.90 0.60 0.10$"
+if command -v oiiotool >/dev/null; then
+  for src in 1 2; do
+    check "instances_fur_colors_${src}_same_picture" 0 "${RUN[@]}" oiiotool "$OUT/instances_fur_colors_$src.png" \
+      "$OUT/instances_fur_colors_${src}_own.png" --fail 0.02 --failpercent 0.5 --diff
+  done
+  # The colours show: without them the fur takes the skins' greys.
+  check instances_fur_colors_grey 0 "$BIN" "${I[@]}" --fur-color-source 1 --output "$OUT/instances_fur_colors_grey.png"
+  check instances_fur_colors_differ 1 "${RUN[@]}" oiiotool "$OUT/instances_fur_colors_1.png" \
+    "$OUT/instances_fur_colors_grey.png" --fail 0.02 --failpercent 0.5 --diff
+fi
+# The wrong way: lists longer than the instances (the rest left out), a NaN
+# or negative component (the skin's taken), bad lists refused.
+check instances_fur_colors_long 0 "$BIN" "${I[@]}" --fur-color-source 1 \
+  --fur-colors "$(yes 0.5 | head -n 60 | paste -sd,)" --fur-tints "$(yes 0.3 | head -n 192 | paste -sd,)" \
+  --output "$OUT/instances_fur_colors_long.png"
+check_log instances_fur_colors_long "^Fur placements: 3, fur Hair nodes: 1$"
+check_log instances_fur_colors_long "^Fur object x 2.60: colour 0.50 0.50 0.50, tint 0.30 0.30 0.30$"
+check instances_fur_colors_negative 0 "$BIN" "${I[@]}" --fur-color-source 1 --fur-colors 0.5,-0.1,0.5,-1e6,0,0 \
+  --output "$OUT/instances_fur_colors_negative.png"
+check_log instances_fur_colors_negative "^Fur object x 0.00: colour 0.50 0.50 0.50, tint 0.50 0.50 0.50$"
+check_log instances_fur_colors_negative "^Fur object x -2.60: colour 0.20 0.20 0.20, tint 0.20 0.20 0.20$"
+check instances_fur_colors_bad_two 1 "$BIN" --fur-colors 0.5,0.5
+check instances_fur_colors_bad_nan 1 "$BIN" --fur-colors nan,0,0
+check instances_fur_colors_bad_inf 1 "$BIN" --fur-tints 0,inf,0
+check instances_fur_colors_bad_text 1 "$BIN" --fur-tints red
+check instances_fur_colors_bad_empty 1 "$BIN" --fur-colors ""
+check instances_fur_colors_bad_long 1 "$BIN" --fur-colors "$(seq -s, 1 195)"
+check instances_fur_colors_bad_source 1 "$BIN" --fur-color-source 3
+# No skin: rendered bald with a warning, the lists unused.
+check instances_fur_colors_no_skin 0 "$BIN" "${I[@]}" --no-skin 1 --fur-color-source 2 "${FT[@]}" \
+  --output "$OUT/instances_fur_colors_no_skin.png"
+check_log instances_fur_colors_no_skin "^Fur placements: 0"
 # Memory: 3 instances of 100,000 strands of 16 points at 9 motion steps under
 # a 3 GB cap without a scratch disk. Shared, the fur's keys and BVH are made
 # once and it renders with no rung taken; one fur per instance needs about 3
