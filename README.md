@@ -236,6 +236,16 @@ Cycles is a path tracing renderer focused on interactivity and ease of use, whil
 
 https://www.cycles-renderer.org
 
+### Bound at frame 1024, rendered 20 frames later with motion blur (standalone)
+
+![The ALab stoat at frame 1044: left ALab's own baked fur, right Bicycles' fur bound to the skin at frame 1024 and deformed with it to frame 1044, both with motion blur](docs/alab_stoat_1044_bound_at_1024.png)
+
+`bicycles_alabtest --compare 1 --aim-skin 2` on 19/12/2026 (1280 pixels wide, 32 samples, motion blur with 3 motion steps over a shutter of 0.5 frames, 2-core test box). Left: ALab's baked fur of frame 1044 (`--render-reference 1`). Right: Bicycles' `FurProcedural` with the fur and skin of frame 1024 as rest pose, each strand bound to its closest point on the skin there (test-only binding), deformed with the skin to frame 1044, 20 frames and a payload file later. Point for point, Bicycles' fur sits 0.0011 cm from ALab's at the median, 0.36 cm at p99; the baked fur itself moved 1.09 cm (median) over those 20 frames. The far points are in the tail tuft, which ALab moves with secondary motion of its own and Bicycles carries on the root frame (plan item 8). Mean brightness 81.34, 87.80, 100.38 of 255 against 81.35, 87.82, 100.40 for the baked fur. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The ALab stoat at frame 1030 without and with motion blur: the tail tuft blurs](docs/alab_stoat_1030_motion_blur.png)
+
+The same tool at frame 1030 (bound at 1024), without (`--motion 0`) and with motion blur: the camera and every mesh at frame 1029.75, 1030 and 1030.25, the fur following its skin through each step. The tail tuft swings and blurs. Mean brightness unchanged (81.55, 88.07, 100.71 against 81.54, 88.06, 100.70). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ## Building
 
 Cycles can be built as a standalone application or a Hydra render delegate. See [BUILDING.md](BUILDING.md) for instructions.
