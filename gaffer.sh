@@ -18,6 +18,9 @@
 #   --instance             also render a second stoat beside the first: the stoat's meshes and its fur
 #                          copied by a Duplicate node, the fur's skin given relative to the fur ("../GEO/
 #                          body_M_geo"), so the copy's fur binds to the copy's skin; the two share one fur
+#   --instance-unseen      with --instance: the copy hidden from camera rays (CyclesAttributes on the copy's
+#                          parts), so only its light and shadows show; its fur, inheriting that from the copy
+#                          as its skin does, still shares the first stoat's fur
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
@@ -38,6 +41,7 @@ for a in "$@"; do
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
     --shadow-catcher) EXTRA+=(--shadow-catcher) ;;
     --instance) EXTRA+=(--instance) ;;
+    --instance-unseen) EXTRA+=(--instance-unseen) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac

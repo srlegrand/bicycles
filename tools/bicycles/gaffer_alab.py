@@ -80,6 +80,7 @@ POSITIONS = {
     "GroundParent": (8, 6),
     # --instance
     "StoatFilter": (24, 19), "Duplicate": (8, 19), "CopyFilter": (24, 14), "CopyTransform": (8, 14),
+    "CopyVisibility": (24, 10),
 }
 
 
@@ -133,10 +134,16 @@ def main():
                          "meshes and its fur duplicated by a Duplicate node, the fur under /root/body_M_hrc "
                          "with its skin relative to it (../GEO/body_M_geo), so the copy's fur binds to the "
                          "copy's skin; the aimed camera takes in both")
+    ap.add_argument("--instance-unseen", action="store_true",
+                    help="with --instance: the copy's parts hidden from camera rays by a CyclesAttributes "
+                         "node, so only the copy's light and shadows show; the copy's fur inherits that as its "
+                         "skin does and still shares the first stoat's fur")
     ap.add_argument("--zoom", type=float, default=2.0,
                     help="render through a camera at the shot camera's position, aimed at the stoat, with "
                          "the shot's focal length times ZOOM; 0 renders through the shot camera")
     a = ap.parse_args()
+    if a.instance_unseen and not a.instance:
+        fail("--instance-unseen needs --instance")
 
     geo = os.path.join(a.alab, GEO)
     cam = os.path.join(a.alab, CAMERA_FILE)
@@ -284,6 +291,15 @@ def main():
         s["CopyTransform"]["space"].setValue(GafferScene.Transform.Space.World)
         s["CopyTransform"]["transform"]["translate"].setValue(offset_world)
         stoat_out = s["CopyTransform"]["out"]
+        if a.instance_unseen:
+            # Camera rays miss the copy, its skin and fur alike; it still
+            # casts shadows and lights the scene.
+            s["CopyVisibility"] = GafferCycles.CyclesAttributes()
+            s["CopyVisibility"]["in"].setInput(stoat_out)
+            s["CopyVisibility"]["filter"].setInput(s["CopyFilter"]["out"])
+            s["CopyVisibility"]["attributes"]["cycles:visibility:camera"]["enabled"].setValue(True)
+            s["CopyVisibility"]["attributes"]["cycles:visibility:camera"]["value"].setValue(False)
+            stoat_out = s["CopyVisibility"]["out"]
 
     # Lights, as in bicycles_alabtest: a soft sky and a key light.
     s["Sky"] = GafferCycles.CyclesLight()
