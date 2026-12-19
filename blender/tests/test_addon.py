@@ -590,6 +590,69 @@ def main():
         note = "%d of %d strands rendered, %d left out, cap %s GB, degradation %s, %s" % (
             rendered, n, lod, os.environ["BICYCLES_MEMORY_CAP_GB"], degradation or "-",
             res["error"].splitlines()[0] if res["error"] else ("cancelled" if res.get("cancelled") else "rendered"))
+    elif case in ("fur_heap_kept", "fur_heap_released", "fur_heap_capped", "fur_heap_cancel"):
+        # Stock Blender 5.2.0's malloc is TBB's scalable allocator (Blender
+        # links TBB's malloc proxy), which keeps freed blocks, large ones too,
+        # in caches of its own. A final render frees the fur's host copy of
+        # its keys once the scene is updated (plan item 4); before 19/12/2026
+        # only glibc's malloc_trim was called after that, which gives back
+        # none of TBB's caches, so Blender held the freed keys while it
+        # sampled. fur_heap_kept (BICYCLES_KEEP_FUR_HOST_DATA=1) writes what
+        # Blender held at the end of its render; fur_heap_released, run after
+        # it, renders the same fur, frees its host data and holds less by
+        # most of that data (chunks of 4,000 strands, so every buffer is
+        # under BICYCLES_SPILL_MIN_MB's 64 MB and goes through TBB). The same
+        # picture, but for this dense, motion-blurred scene's run to run noise:
+        # two fur_heap_kept runs differ on 0.3 % of pixels, 0.07 % by more
+        # than 0.05 (19/12/2026), and what Blender holds by about 20 MiB.
+        # fur_heap_capped: under a cap far too small, a clean error;
+        # fur_heap_cancel: cancelled while rendering, Blender carries on.
+        scene = setup(samples=4)
+        n = ladder_scene(scene, groom, 48)
+        scene.bicycles.motion_steps = 3
+        scene.objects["fur"].bicycles_fur.chunk = 4000
+        scene.render.dither_intensity = 0.0
+        host_mb = n * 48 * (16 + 4 + 2 * 16) / float(1 << 20)
+        if case == "fur_heap_cancel":
+            engine.TEST_CANCEL_AFTER = 0.5
+        res = render(scene, img)
+        engine.TEST_CANCEL_AFTER = None
+        held_mb = (res.get("rss_rendered") or 0) / float(1 << 20)
+        allocator = res.get("heap_allocator")
+        fur = res.get("fur") or [{}]
+        kept_file = os.path.join(out, "fur_heap_kept.json")
+        if case == "fur_heap_kept":
+            with open(kept_file, "w") as f:
+                json.dump({"held_mb": held_mb}, f)
+            ok = os.environ.get("BICYCLES_KEEP_FUR_HOST_DATA") == "1" and not res["error"] and \
+                fur[0].get("rendered") == n and held_mb > 0 and allocator == "TBB's scalable allocator"
+            note = "%s strands, Blender held %.0f MiB, the fur's host data about %.0f MiB, on %s" % (
+                fur[0].get("rendered"), held_mb, host_mb, allocator)
+        elif case == "fur_heap_released":
+            kept_mb, diff, apart, far = None, None, None, None
+            if os.path.exists(kept_file):
+                with open(kept_file) as f:
+                    kept_mb = json.load(f)["held_mb"]
+            kept_img = os.path.join(out, "fur_heap_kept.png")
+            if res.get("image") and os.path.exists(kept_img):
+                a = np.array(bpy.data.images.load(res["image"]).pixels[:])
+                b = np.array(bpy.data.images.load(kept_img).pixels[:])
+                if a.shape == b.shape:
+                    d = np.abs(a - b).reshape(-1, 4).max(1)
+                    diff, apart, far = float(d.max()), float((d > 1e-6).mean()), float((d > 0.05).mean())
+            ok = not res["error"] and fur[0].get("rendered") == n and kept_mb is not None and \
+                allocator == "TBB's scalable allocator" and held_mb < kept_mb - 0.5 * host_mb and \
+                diff is not None and apart <= 0.01 and far <= 0.003
+            note = "%s strands, Blender held %.0f MiB against %s MiB kept (host data about %.0f MiB), " \
+                "against fur_heap_kept: largest difference %s, %s of pixels, %s by more than 0.05, on %s" % (
+                    fur[0].get("rendered"), held_mb, "%.0f" % kept_mb if kept_mb else kept_mb, host_mb, diff,
+                    apart, far, allocator)
+        elif case == "fur_heap_capped":
+            ok = bool(res["error"]) and not res.get("image")
+            note = res["error"].splitlines()[0] if res["error"] else "rendered"
+        else:
+            ok = not res["error"] and (res.get("cancelled") or res.get("image"))
+            note = "cancelled" if res.get("cancelled") else (res["error"] or "rendered before the cancel")
     elif case == "memory_cap":
         # Run with BICYCLES_MEMORY_CAP_GB far too small: a clean error.
         scene = setup()

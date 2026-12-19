@@ -96,8 +96,13 @@ def main():
                     help="with --instance: the second stoat's instancer is hidden from camera rays (Object > "
                          "Visibility > Ray Visibility > Camera off), so only its light and shadows show; its fur "
                          "still shares the first stoat's fur, taking the instancer's Visibility at that placement")
+    ap.add_argument("--chunk", type=int, default=0,
+                    help="strands per chunk of the Fur object (each chunk its own Hair node and BVH; default the "
+                         "Fur object's own, 500,000)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
     a = ap.parse_args(argv)
+    if a.chunk and a.chunk < 1000:
+        fail("--chunk takes 1000 strands or more")
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
 
@@ -240,6 +245,8 @@ def setup(a):
     fur.bicycles_fur.filepath = os.path.abspath(a.groom)
     fur.bicycles_fur.skin = skin
     fur.bicycles_fur.strand_step = a.strand_step
+    if a.chunk:
+        fur.bicycles_fur.chunk = a.chunk
     fur.location = skin.matrix_world.translation
     # The fur's material, a node tree reading the groom's per-strand colour.
     fur_mat = bpy.data.materials.new("stoat_fur")

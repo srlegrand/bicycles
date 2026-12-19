@@ -154,6 +154,10 @@ run ladder_strand_lod_off
 run ladder_strand_lod_bad
 run ladder_strand_lod_cancel
 run ladder_vertex_buffer_refused
+run fur_heap_kept BICYCLES_KEEP_FUR_HOST_DATA=1
+run fur_heap_released
+run fur_heap_capped BICYCLES_MEMORY_CAP_GB=0.05
+run fur_heap_cancel
 run memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run scratch_missing BICYCLES_SCRATCH="$OUT/no/such/dir"
 

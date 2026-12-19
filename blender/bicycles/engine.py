@@ -139,7 +139,8 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             self._fail("could not read the scene: %s" % e)
             return
         LAST.update({"cancelled": res["cancelled"], "fur": res["fur"], "time": res["time"],
-                     "memory": res["memory"]})
+                     "memory": res["memory"], "rss_rendered": res.get("rss_rendered", 0),
+                     "heap_allocator": res.get("heap_allocator", "")})
         fields = passes.metadata(view_layer.name, res, getattr(module, "version", "Bicycles"),
                                  [f["name"] for f in desc.get("furs", [])])
         if res.get("cryptomatte"):
@@ -188,7 +189,9 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         LAST.update({"width": w, "height": h, "final_mean": float(pixels.reshape(-1, 4)[:, :3].mean()),
                      "passes": written})
         fur = ", ".join("%d strands" % f["rendered"] for f in res["fur"])
-        print("Bicycles: rendered %dx%d in %.1f s%s" % (w, h, res["time"], (", fur " + fur) if fur else ""))
+        print("Bicycles: rendered %dx%d in %.1f s%s; Blender held %d MiB at the end of the render (%s)" % (
+            w, h, res["time"], (", fur " + fur) if fur else "", res.get("rss_rendered", 0) >> 20,
+            res.get("heap_allocator", "")))
 
 
 classes = [BicyclesRenderEngine]

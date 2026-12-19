@@ -1273,6 +1273,10 @@ struct RenderOutput {
   double render_time = 0.0;
   size_t memory_peak = 0;
   size_t spilled_peak = 0;
+  /* Blender's RSS when the render ended, the scene still in memory: what the
+   * process held while it sampled, after what the render freed (the fur's host
+   * data) went back to the system. */
+  size_t rss_rendered = 0;
   /* Rungs of the degradation ladder the render used (Scene::degradation). */
   string degradation = "none";
   int samples = 0;
@@ -2191,6 +2195,7 @@ void render(PyObject *desc, PyObject *callback, PyObject *update, RenderOutput &
   out.samples = samples;
   out.memory_peak = session->stats.mem_peak;
   out.spilled_peak = MemoryGovernor::instance().spilled_peak();
+  out.rss_rendered = MemoryGovernor::instance().snapshot(true).process_rss;
   out.degradation = session->scene->degradation();
   /* The manifests list every object, asset and shader of the scene, fur
    * chunks under their fur's name, as Blender's Cycles writes them. */
@@ -2273,6 +2278,11 @@ PyObject *py_render(PyObject * /*self*/, PyObject *args)
   set("samples", PyLong_FromLong(out.samples));
   set("memory_peak", PyLong_FromSize_t(out.memory_peak));
   set("spilled_peak", PyLong_FromSize_t(out.spilled_peak));
+  set("rss_rendered", PyLong_FromSize_t(out.rss_rendered));
+  {
+    const char *allocator = memory_heap_allocator_name(memory_heap_allocator());
+    set("heap_allocator", PyUnicode_FromString(allocator));
+  }
   set("degradation",
       PyUnicode_DecodeUTF8(
           out.degradation.data(), Py_ssize_t(out.degradation.size()), "replace"));
