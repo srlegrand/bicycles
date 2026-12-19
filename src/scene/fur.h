@@ -122,6 +122,13 @@ class FurProcedural : public Procedural {
   NODE_SOCKET_API_ARRAY(array<int>, instance_visibility)
   NODE_SOCKET_API_ARRAY(array<int>, instance_holdout)
   NODE_SOCKET_API_ARRAY(array<int>, instance_shadow_catcher)
+  /* The fur's own object colour on each instance object, in the same order:
+   * each replaces `color` at that placement, with the same meaning (a
+   * negative component takes that object's colour). As the arrays above, a
+   * shorter array leaves the instances past its end with the fur's own.
+   * The fur's own object attributes per instance are given through
+   * `set_instance_attributes`. */
+  NODE_SOCKET_API_ARRAY(array<packed_float3>, instance_colors)
   /* Surface shader for the fur. */
   NODE_SOCKET_API(Shader *, shader)
   /* Strands per Hair node. Each chunk gets its own BVH, which bounds the memory
@@ -164,6 +171,20 @@ class FurProcedural : public Procedural {
   {
     return attributes_;
   }
+  /* The fur's own object attributes on each instance object, in the order of
+   * `instance_objects`: each list replaces the fur's own (`set_attributes`)
+   * at that placement, an empty one leaving that object's attributes alone.
+   * Instances past the end of the list keep the fur's own. Hosts sharing one
+   * fur between copies whose fur locations set attributes differently
+   * (Gaffer) give each copy's. Returns whether they changed; a host that
+   * changes them tags the procedural manager, as for `set_attributes`.
+   * Parameters without a name are left out, and a later parameter replaces
+   * an earlier one of the same name, as in `set_attributes`. */
+  bool set_instance_attributes(const vector<vector<ParamValue>> &attributes);
+  const vector<vector<ParamValue>> &get_instance_attributes() const
+  {
+    return instance_attributes_;
+  }
   /* Whether two lists of object attributes hold the same parameters, in the
    * same order: names, types and values. */
   static bool same_attributes(const vector<ParamValue> &a, const vector<ParamValue> &b);
@@ -185,6 +206,11 @@ class FurProcedural : public Procedural {
     int visibility = -1;
     int holdout = -1;
     int shadow_catcher = -1;
+    /* A negative component takes the placement's colour. */
+    float3 color = make_float3(-1.0f, -1.0f, -1.0f);
+    /* Whose own object attributes: -1 the fur's (`set_attributes`), else
+     * that index of `set_instance_attributes`. */
+    int attributes = -1;
   };
   /* The fur's own settings on the skin object (instance -1) or on instance
    * object `instance`. */
@@ -425,15 +451,18 @@ class FurProcedural : public Procedural {
   /* The ray visibility the fur's objects get at a placement: the fur's own, or
    * that object's. */
   uint fur_visibility_at(const Object *placement, const OwnSettings &own) const;
-  /* Whether the fur has an object colour of its own (`color`). */
-  bool fur_has_color() const
+  /* Whether a colour is an object colour of the fur's own (`color`,
+   * `instance_colors`) rather than one that takes the placement's. */
+  static bool has_color(const float3 c)
   {
-    return color.x >= 0.0f && color.y >= 0.0f && color.z >= 0.0f;
+    return c.x >= 0.0f && c.y >= 0.0f && c.z >= 0.0f;
   }
+  /* The fur's own object attributes in `own` (see OwnSettings::attributes). */
+  const vector<ParamValue> &own_attributes(const OwnSettings &own) const;
   /* The object attributes of the fur's objects at a placement: the
    * placement's, each replaced by the fur's own of the same name, then the
    * fur's others. */
-  vector<ParamValue> placement_attributes(const Object *placement) const;
+  vector<ParamValue> placement_attributes(const Object *placement, const OwnSettings &own) const;
   /* The objects that place the fur: the skin object and the instance objects
    * that hold its mesh, those some ray sees, without repeats. */
   vector<Object *> find_placements(vector<ustring> *r_names = nullptr,
@@ -462,6 +491,8 @@ class FurProcedural : public Procedural {
   vector<Object *> placements_;
   /* The fur's own object attributes (set_attributes). */
   vector<ParamValue> attributes_;
+  /* The fur's own object attributes per instance (set_instance_attributes). */
+  vector<vector<ParamValue>> instance_attributes_;
   /* The name of the fur's objects at each placement. */
   vector<ustring> placement_names_;
   /* The fur's own settings at each placement. */

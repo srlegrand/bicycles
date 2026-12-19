@@ -106,6 +106,7 @@ NODE_DEFINE(FurProcedural)
   SOCKET_INT_ARRAY(instance_visibility, "Instance Visibility", array<int>());
   SOCKET_INT_ARRAY(instance_holdout, "Instance Holdout", array<int>());
   SOCKET_INT_ARRAY(instance_shadow_catcher, "Instance Shadow Catcher", array<int>());
+  SOCKET_COLOR_ARRAY(instance_colors, "Instance Colors", array<packed_float3>());
   SOCKET_NODE(shader, "Shader", Shader::get_node_type());
   SOCKET_INT(strands_per_chunk, "Strands Per Chunk", 1000000);
   SOCKET_FLOAT(radius_scale, "Radius Scale", 1.0f);
@@ -562,7 +563,9 @@ bool FurProcedural::same_attributes(const vector<ParamValue> &a, const vector<Pa
   return true;
 }
 
-bool FurProcedural::set_attributes(const vector<ParamValue> &attributes)
+/* Parameters with a name, a later one replacing an earlier one of the same
+ * name. */
+static vector<ParamValue> named_attributes(const vector<ParamValue> &attributes)
 {
   vector<ParamValue> named;
   named.reserve(attributes.size());
@@ -581,6 +584,12 @@ bool FurProcedural::set_attributes(const vector<ParamValue> &attributes)
       named.push_back(param);
     }
   }
+  return named;
+}
+
+bool FurProcedural::set_attributes(const vector<ParamValue> &attributes)
+{
+  vector<ParamValue> named = named_attributes(attributes);
   if (same_attributes(named, attributes_)) {
     return false;
   }
@@ -588,23 +597,51 @@ bool FurProcedural::set_attributes(const vector<ParamValue> &attributes)
   return true;
 }
 
-vector<ParamValue> FurProcedural::placement_attributes(const Object *placement) const
+bool FurProcedural::set_instance_attributes(const vector<vector<ParamValue>> &attributes)
 {
+  vector<vector<ParamValue>> named;
+  named.reserve(attributes.size());
+  for (const vector<ParamValue> &list : attributes) {
+    named.push_back(named_attributes(list));
+  }
+  bool same = named.size() == instance_attributes_.size();
+  for (size_t i = 0; same && i < named.size(); i++) {
+    same = same_attributes(named[i], instance_attributes_[i]);
+  }
+  if (same) {
+    return false;
+  }
+  instance_attributes_ = std::move(named);
+  return true;
+}
+
+const vector<ParamValue> &FurProcedural::own_attributes(const OwnSettings &own) const
+{
+  if (own.attributes >= 0 && size_t(own.attributes) < instance_attributes_.size()) {
+    return instance_attributes_[own.attributes];
+  }
+  return attributes_;
+}
+
+vector<ParamValue> FurProcedural::placement_attributes(const Object *placement,
+                                                       const OwnSettings &own) const
+{
+  const vector<ParamValue> &own_list = own_attributes(own);
   vector<ParamValue> result;
   if (placement) {
     for (const ParamValue &param : placement->attributes) {
       if (param.name().empty()) {
         continue;
       }
-      const bool replaced = std::any_of(attributes_.begin(),
-                                        attributes_.end(),
+      const bool replaced = std::any_of(own_list.begin(),
+                                        own_list.end(),
                                         [&](const ParamValue &p) { return p.name() == param.name(); });
       if (!replaced) {
         result.push_back(param);
       }
     }
   }
-  result.insert(result.end(), attributes_.begin(), attributes_.end());
+  result.insert(result.end(), own_list.begin(), own_list.end());
   return result;
 }
 
@@ -615,6 +652,7 @@ FurProcedural::OwnSettings FurProcedural::own_settings(const int instance) const
   own.visibility = visibility;
   own.holdout = holdout;
   own.shadow_catcher = shadow_catcher;
+  own.color = color;
   if (instance < 0) {
     return own;
   }
@@ -630,6 +668,12 @@ FurProcedural::OwnSettings FurProcedural::own_settings(const int instance) const
   }
   if (i < instance_shadow_catcher.size()) {
     own.shadow_catcher = instance_shadow_catcher[i];
+  }
+  if (i < instance_colors.size()) {
+    own.color = float3(instance_colors[i]);
+  }
+  if (i < instance_attributes_.size()) {
+    own.attributes = instance;
   }
   return own;
 }
@@ -1030,7 +1074,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       /* Object Info: the fur is part of the furred object, so Alpha and
        * Random are its skin's at this placement, Color too unless the fur has
        * its own. Before, every fur object had colour, alpha and random 0. */
-      object->set_color(fur_has_color() ? color : place->get_color());
+      object->set_color(has_color(own.color) ? own.color : place->get_color());
       object->set_alpha(place->get_alpha());
       object->set_random_id(place->get_random_id());
       /* Texture Coordinate From Instancer: the placement's, as the fur is part
@@ -1038,7 +1082,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       object->set_dupli_generated(place->get_dupli_generated());
       object->set_dupli_uv(place->get_dupli_uv());
       /* Object attributes: the skin's at this placement, then the fur's own. */
-      vector<ParamValue> object_attributes = placement_attributes(place);
+      vector<ParamValue> object_attributes = placement_attributes(place, own);
       if (!same_attributes(object->attributes, object_attributes)) {
         object->attributes = std::move(object_attributes);
         object->tag_update(scene);
