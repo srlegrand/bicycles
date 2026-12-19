@@ -153,6 +153,10 @@ def main():
                     help="with --instance: the copy's parts hidden from camera rays by a CyclesAttributes "
                          "node, so only the copy's light and shadows show; the copy's fur inherits that as its "
                          "skin does and still shares the first stoat's fur")
+    ap.add_argument("--tint", action="store_true",
+                    help="with --instance: a custom attribute user:tint on each stoat's body (warm on the "
+                         "first, cool on the copy), which the fur's shader multiplies strand_color by; the "
+                         "copies still share one fur")
     ap.add_argument("--strands-per-chunk", type=int, default=0,
                     help="the fur's strandsPerChunk parameter (0 leaves it out: Bicycles' default, 1,000,000); "
                          "smaller chunks let more of the fur take the degradation ladder's linear curves rung "
@@ -165,6 +169,8 @@ def main():
         fail("--strands-per-chunk must be 0 or more")
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
+    if a.tint and not a.instance:
+        fail("--tint needs --instance")
 
     geo = os.path.join(a.alab, GEO)
     cam = os.path.join(a.alab, CAMERA_FILE)
@@ -275,7 +281,21 @@ def main():
     s["FurShader"] = GafferCycles.CyclesShader()
     s["FurShader"].loadShader("principled_bsdf")
     s["FurShader"]["parameters"]["roughness"].setValue(1.0)
-    s["FurShader"]["parameters"]["base_color"].setInput(s["FurColour"]["out"]["color"])
+    if a.tint:
+        # The groom's colour times the stoat's user:tint, an attribute the fur
+        # takes from its skin (both inherit it from the stoat's body).
+        s["FurTint"] = GafferCycles.CyclesShader()
+        s["FurTint"].loadShader("attribute")
+        s["FurTint"]["parameters"]["attribute"].setValue("user:tint")
+        s["FurTinted"] = GafferCycles.CyclesShader()
+        s["FurTinted"].loadShader("mix_color")
+        s["FurTinted"]["parameters"]["blend_type"].setValue("multiply")
+        s["FurTinted"]["parameters"]["fac"].setValue(1.0)
+        s["FurTinted"]["parameters"]["a"].setInput(s["FurColour"]["out"]["color"])
+        s["FurTinted"]["parameters"]["b"].setInput(s["FurTint"]["out"]["color"])
+        s["FurShader"]["parameters"]["base_color"].setInput(s["FurTinted"]["out"]["result"])
+    else:
+        s["FurShader"]["parameters"]["base_color"].setInput(s["FurColour"]["out"]["color"])
     s["FurFilter"] = GafferScene.PathFilter()
     s["FurFilter"]["paths"].setValue(IECore.StringVectorData(["/fur"]))
     s["FurAssignment"] = GafferScene.ShaderAssignment()
@@ -361,6 +381,19 @@ def main():
             s["CopyVisibility"]["attributes"]["cycles:visibility:camera"]["enabled"].setValue(True)
             s["CopyVisibility"]["attributes"]["cycles:visibility:camera"]["value"].setValue(False)
             stoat_out = s["CopyVisibility"]["out"]
+        if a.tint:
+            # user:tint on each stoat's body, inherited by its skin and fur:
+            # warm on the first, cool on the copy.
+            for name, path, tint in (("TintFirst", FUR_PARENT, imath.Color3f(1.0, 0.8, 0.55)),
+                                     ("TintCopy", FUR_PARENT + "1", imath.Color3f(0.6, 0.75, 1.0))):
+                s[name + "Filter"] = GafferScene.PathFilter()
+                s[name + "Filter"]["paths"].setValue(IECore.StringVectorData([path]))
+                s[name] = GafferScene.CustomAttributes()
+                s[name]["in"].setInput(stoat_out)
+                s[name]["filter"].setInput(s[name + "Filter"]["out"])
+                s[name]["attributes"].addChild(Gaffer.NameValuePlug(
+                    "user:tint", tint, True, "tint", flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
+                stoat_out = s[name]["out"]
 
     # Lights, as in bicycles_alabtest: a soft sky and a key light.
     s["Sky"] = GafferCycles.CyclesLight()

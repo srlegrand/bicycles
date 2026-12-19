@@ -21,6 +21,10 @@
 #   --instance-unseen      with --instance: the copy hidden from camera rays (CyclesAttributes on the copy's
 #                          parts), so only its light and shadows show; its fur, inheriting that from the copy
 #                          as its skin does, still shares the first stoat's fur
+#   --tint                 with --instance: each stoat tinted through a custom attribute user:tint on its
+#                          body (warm on the first, cool on the copy), which the fur's shader multiplies the
+#                          groom's strand_color by (an Attribute shader reading user:tint); the copies still
+#                          share one fur, each fur taking its own stoat's tint
 #   --skin-texture         shade the skin with its ALab surface colour textures (tiled, MIP-mapped OpenEXR
 #                          UDIMs, which Cycles reads tile by tile through its texture cache) on the
 #                          modelling mesh's UVs, instead of mid grey
@@ -47,6 +51,7 @@ for a in "$@"; do
     --instance) EXTRA+=(--instance) ;;
     --instance-unseen) EXTRA+=(--instance-unseen) ;;
     --skin-texture) EXTRA+=(--skin-texture) ;;
+    --tint) EXTRA+=(--tint) ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac
