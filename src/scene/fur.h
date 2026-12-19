@@ -134,6 +134,27 @@ class FurProcedural : public Procedural {
   /* Shadow caustics: casting and receiving, 0 off, 1 on, -1 takes the skin's. */
   NODE_SOCKET_API(int, caustics_caster)
   NODE_SOCKET_API(int, caustics_receiver)
+  /* Object colour of the fur (Object Info Color); a negative component takes
+   * the skin's. Object Info Alpha and Random are always the skin's, as the
+   * fur is part of the furred object: each placement's, so copies of a furred
+   * character vary their fur as they vary their skin. */
+  NODE_SOCKET_API(float3, color)
+
+  /* Object attributes of the fur (Attribute nodes reading object attributes,
+   * custom attributes from a host such as Gaffer's `user:` attributes). Each
+   * placement's fur objects take the placement's (the skin's) object
+   * attributes, then these, which replace a skin attribute of the same name.
+   * Returns whether they changed; a host that changes them tags the
+   * procedural manager, as for a socket. Parameters without a name are left
+   * out. */
+  bool set_attributes(const vector<ParamValue> &attributes);
+  const vector<ParamValue> &get_attributes() const
+  {
+    return attributes_;
+  }
+  /* Whether two lists of object attributes hold the same parameters, in the
+   * same order: names, types and values. */
+  static bool same_attributes(const vector<ParamValue> &a, const vector<ParamValue> &b);
 
   FurProcedural();
   ~FurProcedural() override;
@@ -379,6 +400,15 @@ class FurProcedural : public Procedural {
   /* The ray visibility the fur's objects get at a placement: the fur's own, or
    * that object's. */
   uint fur_visibility_at(const Object *placement) const;
+  /* Whether the fur has an object colour of its own (`color`). */
+  bool fur_has_color() const
+  {
+    return color.x >= 0.0f && color.y >= 0.0f && color.z >= 0.0f;
+  }
+  /* The object attributes of the fur's objects at a placement: the
+   * placement's, each replaced by the fur's own of the same name, then the
+   * fur's others. */
+  vector<ParamValue> placement_attributes(const Object *placement) const;
   /* The objects that place the fur: the skin object and the instance objects
    * that hold its mesh, those some ray sees, without repeats. */
   vector<Object *> find_placements(vector<ustring> *r_names = nullptr) const;
@@ -404,6 +434,8 @@ class FurProcedural : public Procedural {
   vector<Chunk> chunks_;
   /* Objects placing the fur at the last generate (see find_placements). */
   vector<Object *> placements_;
+  /* The fur's own object attributes (set_attributes). */
+  vector<ParamValue> attributes_;
   /* The name of the fur's objects at each placement. */
   vector<ustring> placement_names_;
   size_t num_strands_rendered_ = 0;

@@ -113,6 +113,7 @@ NODE_DEFINE(FurProcedural)
   SOCKET_FLOAT(ao_distance, "AO Distance", -1.0f);
   SOCKET_INT(caustics_caster, "Caustics Caster", -1);
   SOCKET_INT(caustics_receiver, "Caustics Receiver", -1);
+  SOCKET_COLOR(color, "Color", make_float3(-1.0f, -1.0f, -1.0f));
 
   return type;
 }
@@ -536,6 +537,72 @@ void FurProcedural::build_chunks(Scene *scene, const size_t num_placements)
   }
 }
 
+static bool same_param(const ParamValue &a, const ParamValue &b)
+{
+  return a.name() == b.name() && a.type() == b.type() && a.nvalues() == b.nvalues() &&
+         a.interp() == b.interp() && a.datasize() == b.datasize() &&
+         (a.datasize() == 0 || memcmp(a.data(), b.data(), a.datasize()) == 0);
+}
+
+bool FurProcedural::same_attributes(const vector<ParamValue> &a, const vector<ParamValue> &b)
+{
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); i++) {
+    if (!same_param(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool FurProcedural::set_attributes(const vector<ParamValue> &attributes)
+{
+  vector<ParamValue> named;
+  named.reserve(attributes.size());
+  for (const ParamValue &param : attributes) {
+    if (param.name().empty()) {
+      continue;
+    }
+    /* A later parameter of the same name replaces an earlier one. */
+    auto it = std::find_if(named.begin(), named.end(), [&](const ParamValue &p) {
+      return p.name() == param.name();
+    });
+    if (it != named.end()) {
+      *it = param;
+    }
+    else {
+      named.push_back(param);
+    }
+  }
+  if (same_attributes(named, attributes_)) {
+    return false;
+  }
+  attributes_ = std::move(named);
+  return true;
+}
+
+vector<ParamValue> FurProcedural::placement_attributes(const Object *placement) const
+{
+  vector<ParamValue> result;
+  if (placement) {
+    for (const ParamValue &param : placement->attributes) {
+      if (param.name().empty()) {
+        continue;
+      }
+      const bool replaced = std::any_of(attributes_.begin(),
+                                        attributes_.end(),
+                                        [&](const ParamValue &p) { return p.name() == param.name(); });
+      if (!replaced) {
+        result.push_back(param);
+      }
+    }
+  }
+  result.insert(result.end(), attributes_.begin(), attributes_.end());
+  return result;
+}
+
 uint FurProcedural::fur_visibility_at(const Object *placement) const
 {
   if (visibility >= 0) {
@@ -919,6 +986,18 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       object->set_is_caustics_receiver(caustics_receiver >= 0 ?
                                            caustics_receiver != 0 :
                                            place->get_is_caustics_receiver());
+      /* Object Info: the fur is part of the furred object, so Alpha and
+       * Random are its skin's at this placement, Color too unless the fur has
+       * its own. Before, every fur object had colour, alpha and random 0. */
+      object->set_color(fur_has_color() ? color : place->get_color());
+      object->set_alpha(place->get_alpha());
+      object->set_random_id(place->get_random_id());
+      /* Object attributes: the skin's at this placement, then the fur's own. */
+      vector<ParamValue> object_attributes = placement_attributes(place);
+      if (!same_attributes(object->attributes, object_attributes)) {
+        object->attributes = std::move(object_attributes);
+        object->tag_update(scene);
+      }
     }
 
     num_strands_rendered_ += chunk.count;
