@@ -117,6 +117,11 @@ check tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.0
   "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" "${R[@]}"
 check scratch_missing 0 env BICYCLES_SCRATCH="$OUT/no/such/dir" \
   "$BIN" --input "$OUT/big.balb" --output "$OUT/x.png" "${R[@]}"
+# Embree gives back all it held once the session ends, after a render, a
+# cancel or a clean error at the cap (plan item 4, slice 3).
+for c in big cancelled tiny_cap scratch_missing; do
+  check_log "$c" "^Embree after the session ended 0 bytes$"
+done
 
 # Bound at one frame, rendered at another (version 2 files). The skin and the
 # reference fur move rigidly, so the deformed fur must match the reference.

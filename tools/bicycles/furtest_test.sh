@@ -89,6 +89,47 @@ check_peak() {
   fi
 }
 
+# The number Embree holds (bicycles_furtest's "Embree after the session ended N
+# bytes" line) is 0 once the render's session has ended, whatever the render
+# went through: Embree's memory from failed BVH builds is all given back.
+check_embree_ended() {
+  local name="$1"
+  check_log "$name" "^Embree after the session ended 0 bytes$"
+}
+
+# Every "Embree holds N bytes once the failed build's BVHs are freed" line of
+# case NAME (one per rung taken after a failed BVH build) gives the same N, and
+# there are from MIN to MAX of them: the BVHs a step down keeps are all Embree
+# holds then, and nothing of one failed build is left for the next.
+check_embree_rungs() {
+  local name="$1" min="$2" max="$3" n distinct
+  n=$(grep -Ec "Embree holds [0-9]+ bytes once the failed build's BVHs are freed" "$OUT/$name.log")
+  distinct=$(sed -n "s/.*Embree holds \([0-9]*\) bytes once the failed build's BVHs are freed.*/\1/p" \
+    "$OUT/$name.log" | sort -u | wc -l)
+  if [ "$n" -ge "$min" ] && [ "$n" -le "$max" ] && [ "$distinct" -le 1 ]; then
+    echo "ok    $name Embree held the same after each of its $n failed builds"
+  else
+    echo "FAIL  $name: $n rungs after a failed build ($min to $max expected), $distinct different amounts held by Embree (log in $OUT/$name.log)"
+    FAILED=1
+  fi
+}
+
+# Embree after the render (the "Embree after render N bytes" line) of cases A
+# and B, which end at the same rung of the same scene, differs by at most PCT
+# percent: what a failed build took is not still held by the render after it.
+check_embree_same() {
+  local a="$1" b="$2" pct="$3" na nb
+  na=$(sed -n 's/^Embree after render \([0-9]*\) bytes$/\1/p' "$OUT/$a.log")
+  nb=$(sed -n 's/^Embree after render \([0-9]*\) bytes$/\1/p' "$OUT/$b.log")
+  if [ -n "$na" ] && [ -n "$nb" ] && awk -v a="$na" -v b="$nb" -v p="$pct" \
+    'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d * 100 <= p * b) }'; then
+    echo "ok    $a Embree after render $na bytes, $b $nb bytes (within $pct %)"
+  else
+    echo "FAIL  $a: Embree after render ${na:-unknown} bytes, $b ${nb:-unknown} bytes, more than $pct % apart"
+    FAILED=1
+  fi
+}
+
 R=(--samples 4 --width 160 --height 120)
 check good 0 "$BIN" --strands 5000 --cvs 8 --output "$OUT/good.png" "${R[@]}"
 check_log good "^Fur: 5000 strands rendered"
@@ -233,6 +274,33 @@ for c in 0.3 0.4 0.5 0.6 0.7; do
     "$BIN" "${L[@]}" --samples 100000 --width 160 --height 120 --cancel-after "$c" --output "$OUT/x.png"
 done
 
+# Embree's memory after a failed BVH build (plan item 4, slice 3, 20/12/2026).
+# A rung taken after a failed build frees the failed build's BVHs; what Embree
+# still holds then is what the BVHs the step down keeps hold (the skin's own
+# BVH, built apart for its motion blur), the same at every rung, and nothing
+# once the session ends, after a render, a clean error or a cancel. The fur of
+# ladder_bvh_no_retry, whose build failed, ends with what the same fur holds
+# when its 2 motion keys are chosen before its keys are made and no build
+# fails (ladder_bvh_early, under 0.3 GB: under 0.4 GB the keys at 33 steps fit
+# and its build fails too): the same to the byte on a 2-core box.
+check ladder_bvh_early 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.3 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" --strands 20000 --cvs 16 --motion-steps 33 --output "$OUT/ladder_bvh_early.png" "${R[@]}"
+check_log ladder_bvh_early "chosen before its keys were made"
+check_no_log ladder_bvh_early "Stepping down the degradation ladder"
+check_log ladder_bvh_early "^Degradation: motion_keys$"
+check_peak ladder_bvh_early 0.3
+check_embree_ended ladder_bvh_early
+check_embree_rungs ladder_bvh_no_retry 1 1
+check_embree_ended ladder_bvh_no_retry
+check_embree_same ladder_bvh_no_retry ladder_bvh_early 5
+check_embree_rungs ladder_spill_and_keys 1 1
+check_embree_ended ladder_spill_and_keys
+check_embree_ended ladder_exhausted
+check_embree_ended ladder_cancelled
+for c in 0.3 0.4 0.5 0.6 0.7; do
+  check_embree_ended "ladder_cancelled_$c"
+done
+
 # Degradation ladder, linear curves beyond a camera distance: 400,000 strands of
 # 16 points with 3 motion steps under a 1.6 GB cap without a scratch directory.
 # The fur takes 2 motion keys, the BVH still does not fit, and the chunks far
@@ -273,6 +341,8 @@ check_log ladder_linear "^Linear curves: 1 of 1 chunks, 400000 strands$"
 check_log ladder_linear "^Degradation: motion_keys,linear_curves$"
 check_log ladder_linear "^Fur: 400000 strands rendered"
 check_peak ladder_linear 1.6
+check_embree_rungs ladder_linear 2 2
+check_embree_ended ladder_linear
 if command -v oiiotool >/dev/null && "${RUN[@]}" oiiotool --info -v "$OUT/ladder_linear.png" > "$OUT/ladder_linear_meta.log" 2>&1; then
   check_log ladder_linear_meta 'bicycles:degradation: "motion_keys,linear_curves"'
 fi
@@ -282,12 +352,14 @@ check_log ladder_linear_near "renders 7 of 20 chunks \(140000 of 400000 strands\
 check_log ladder_linear_near "^Linear curves: 7 of 20 chunks, 140000 strands$"
 check_log ladder_linear_near "^Error: Embree BVH build failed"
 check_peak ladder_linear_near 1.0
+check_embree_ended ladder_linear_near
 check ladder_linear_off 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_off "^Error: Embree BVH build failed"
 check_no_log ladder_linear_off "as linear curves"
 check_log ladder_linear_off "^Degradation: motion_keys$"
 check_peak ladder_linear_off 1.6
+check_embree_ended ladder_linear_off
 check ladder_linear_strict 2 "${LINCOPY[@]}" BICYCLES_MEMORY_CAP_GB=1.6 BICYCLES_LINEAR_CURVE_PIXELS=0.0001 \
   "$BIN" "${LIN[@]}" --output "$OUT/x.png" "${R[@]}"
 check_log ladder_linear_strict "^Error: Embree BVH build failed"
