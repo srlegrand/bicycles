@@ -233,6 +233,12 @@ The same shot with the fur colour graded in the fur material by curve nodes: an 
 
 Through the shot camera itself (`./blender.sh --render OUT.png --zoom 0`), same settings, 57 s. Only the stoat's geocache is loaded, not the lab set. Rendered again on 20/12/2026 after the addon's scene sync was reorganised for the viewport's in-place moves (plan item 7 slice 21): all 3,936,441 strands, `degradation` none, 53.5 s of rendering on the 2-core test box with `BICYCLES_MEMORY_HEADROOM_GB=0.5`; against the previous picture, mean absolute difference 0.7 of 255, 0.7 % of pixels more than 10 of 255 apart (sampling noise), the same look. Rendered again on 20/12/2026 with the whiskers now rendering: 58.5 s of rendering, mean 162.32 against 162.33 of 255, 0.02 % of pixels more than 10 of 255 apart (the whiskers are under a pixel wide at this distance). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Embree's memory after failed BVH builds (standalone)
+
+![The ALab stoat at frame 1030 rendered by Bicycles standalone with motion blur: left without a memory cap, right under a 3.4 GB cap where two BVH builds failed and the fur stepped down to 2 motion keys and linear curves; Embree held 44.4 MB after each failed build and nothing once the session ended](docs/alab_stoat_1030_ladder_embree.png)
+
+`bicycles_alabtest --input stoat_1030_from_1024_motion.balb --aim-skin 2 --width 1280 --samples 32` on 20/12/2026 on the 2-core test box, `BICYCLES_MEMORY_HEADROOM_GB=0.5`, 3 motion steps. Left, no cap (`spill`). Right, `BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=3.4`: two BVH builds failed, the fur took 2 motion keys and then linear curves (`motion_keys,linear_curves`). After each failed build, its BVHs freed, Embree held 44,401,920 bytes, the BVHs the step down keeps; the same under 3.2, 3.3 and 3.6 GB and at a clean error under 2.9 GB. After the render Embree held 894.7 MB under 3.2 GB (one failed build), 3.3 GB and 3.4 GB (two each), the same to 1.3 KB, and 0 bytes once the session ended in every run: a failed build leaves nothing in Embree. Mean brightness 90.12 against 90.11 without a cap. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The Blender UI
 
 ![Stock Blender 5.2.0 rendering the ALab stoat with Bicycles, the partial render shown at sample 9 of 64](docs/blender_alab_ui_progressive.png)
