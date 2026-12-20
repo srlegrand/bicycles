@@ -555,6 +555,76 @@ def preview_pixel_size(engine, scene):
     return size
 
 
+def fur_material_description(fur, material_override, warnings):
+    """A Fur object's material: its pass index, name, node graph and Settings
+    (View Layer > Override > Material Override first), or nothing for the
+    Fur object's own colour and roughness."""
+    d = {}
+    fur_material = material_override or fur.material
+    if fur_material is not None:
+        d["material_pass_index"] = int(fur_material.pass_index)
+        d["material_name"] = fur_material.name
+        g = shading.material_graph(fur_material, warnings)
+        if g is not None:
+            d["graph"] = g
+            d["material_settings"] = material_settings(fur_material)
+    return d
+
+
+def world_integrator(scene, world):
+    """The settings the world gives the integrator and the film: Fast GI
+    Approximation (it needs a world, as in Blender's Cycles), the Ambient
+    Occlusion distance and factor, and the Mist Pass."""
+    settings = scene.bicycles
+    d = {"fast_gi": settings.fast_gi_method if settings.use_fast_gi and world is not None else "",
+         "ao_bounces": settings.ao_bounces_render}
+    if world is not None:
+        mist = world.mist_settings
+        d["mist"] = {"start": float(mist.start), "depth": float(mist.depth),
+                     "falloff": passes.MIST_FALLOFF.get(mist.falloff, 2.0)}
+        # Reach of the Ambient Occlusion pass, as Blender's Cycles reads it.
+        d["ao_distance"] = float(world.light_settings.distance)
+        d["ao_factor"] = float(world.light_settings.ao_factor)
+    return d
+
+
+def shading_description(depsgraph):
+    """What a Rendered viewport changes in place (module.viewport_update): the
+    world, the lights in the order scene_description gives them, every
+    material of the meshes it renders and every Fur object's material. Reads
+    no mesh and no groom."""
+    scene, view_layer = depsgraph.scene, depsgraph.view_layer
+    warnings = []
+    world = render_world(scene, view_layer)
+    shading.begin_layer(scene, view_layer)
+    desc = {"world": world_with_graph(world, warnings), "lights": [], "materials": [], "furs": []}
+    desc.update(world_integrator(scene, world))
+    material_override = getattr(view_layer, "material_override", None)
+    cache = {}
+    for inst in depsgraph.object_instances:
+        ob = inst.object
+        if ob.type == 'LIGHT':
+            light = light_description(ob, matrix16(inst.matrix_world), lightgroup(inst))
+            light.update(instance_masks(inst, view_layer))
+            if any(light["visibility"]):
+                desc["lights"].append(light)
+        elif ob.type in MESH_TYPES:
+            for mat in [material_override or slot.material for slot in ob.material_slots] or [material_override]:
+                material_with_graph(mat, warnings, cache)
+    desc["materials"] = list(cache.values())
+    names = set()
+    for f in fur_instances(depsgraph, view_layer):
+        ob = f["object"]
+        if ob.name in names:
+            continue
+        names.add(ob.name)
+        fur = ob.bicycles_fur
+        d = {"name": ob.name, "color": tuple(fur.color), "roughness": fur.roughness}
+        d.update(fur_material_description(fur, material_override, warnings))
+        desc["furs"].append(d)
+    return desc, warnings
+
+
 def scene_description(engine, depsgraph, module, view=None):
     """The dict module.render() takes. Raises SyncError for a scene that cannot
     render. With `view` (a Rendered viewport: its camera, width and height, see
@@ -643,9 +713,6 @@ def scene_description(engine, depsgraph, module, view=None):
         "clamp_direct": settings.sample_clamp_direct, "blur_glossy": settings.blur_glossy,
         "caustics_reflective": settings.caustics_reflective, "caustics_refractive": settings.caustics_refractive,
         "use_light_tree": settings.use_light_tree, "light_sampling_threshold": settings.light_sampling_threshold,
-        # Fast GI Approximation needs a world, as in Blender's Cycles.
-        "fast_gi": settings.fast_gi_method if settings.use_fast_gi and world is not None else "",
-        "ao_bounces": settings.ao_bounces_render,
         # Render > Volumes: Biased is ray marching, with its step rate and
         # most steps.
         "volume_ray_marching": bool(settings.volume_biased), "volume_step_rate": float(settings.volume_step_rate),
@@ -681,13 +748,7 @@ def scene_description(engine, depsgraph, module, view=None):
                      "use_adaptive_sampling": bool(settings.use_preview_adaptive_sampling),
                      "adaptive_threshold": float(settings.preview_adaptive_threshold),
                      "passes": [], "lightgroups": [], "cryptomatte": {"types": [], "layers": 0}})
-    if world is not None:
-        mist = world.mist_settings
-        desc["mist"] = {"start": float(mist.start), "depth": float(mist.depth),
-                        "falloff": passes.MIST_FALLOFF.get(mist.falloff, 2.0)}
-        # Reach of the Ambient Occlusion pass, as Blender's Cycles reads it.
-        desc["ao_distance"] = float(world.light_settings.distance)
-        desc["ao_factor"] = float(world.light_settings.ao_factor)
+    desc.update(world_integrator(scene, world))
 
     # Meshes by object name and instance group (instance_group()).
     mesh_index = {}
@@ -846,14 +907,7 @@ def scene_description(engine, depsgraph, module, view=None):
         if own is not None:
             d.update({"ao_distance": float(own.ao_distance), "is_caustics_caster": bool(own.is_caustics_caster),
                       "is_caustics_receiver": bool(own.is_caustics_receiver)})
-        fur_material = material_override or fur.material
-        if fur_material is not None:
-            d["material_pass_index"] = int(fur_material.pass_index)
-            d["material_name"] = fur_material.name
-            g = shading.material_graph(fur_material, warnings)
-            if g is not None:
-                d["graph"] = g
-                d["material_settings"] = material_settings(fur_material)
+        d.update(fur_material_description(fur, material_override, warnings))
         if not path:
             raise SyncError("Fur object %s has no groom file" % where)
         if not os.path.isfile(path):

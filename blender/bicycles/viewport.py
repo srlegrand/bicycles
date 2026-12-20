@@ -9,8 +9,10 @@ The scene is synced on Blender's UI thread, built by the module in a thread of
 its own (the groom files are read and bound there, the GIL released, so the UI
 keeps running) and rendered by an interactive Bicycles session. Moving the view
 keeps the session and its scene: only the camera and the size change, and
-sampling starts again. Any other change to the scene (an edit, a frame change, a
-setting) syncs and builds the scene again. The session lives in a
+sampling starts again. Edits to materials, the world and lights change the
+session's scene in place (update), the fur and the BVHs kept, as Blender's
+Cycles syncs only what changed. Any other change to the scene (an edit to an
+object, a frame change, a setting) syncs and builds the scene again. The session lives in a
 ViewportState, never in the render engine itself, so Blender can free the
 engine whenever it wants; freeing it stops the session.
 
@@ -142,17 +144,57 @@ def settings_signature(depsgraph):
             if getattr(view_layer, "world_override", None) else "")
 
 
-def needs_sync(depsgraph):
-    """Whether these depsgraph updates change what the viewport renders.
-    Selection (a Scene update alone), camera moves and camera settings do not:
-    the view is read at every redraw."""
+def _slot_materials(ob):
+    """Names of the materials an object renders with: its material slots', or
+    a Fur object's own material."""
+    fur = getattr(ob, "bicycles_fur", None)
+    if fur is not None and fur.enabled:
+        return {fur.material.name} if fur.material is not None else set()
+    return {slot.material.name for slot in getattr(ob, "material_slots", ()) if slot.material is not None}
+
+
+def update_kind(depsgraph):
+    """What these depsgraph updates change in what the viewport renders: None
+    (nothing: selection, a Scene update alone, camera moves and camera
+    settings, as the view is read at every redraw), "shading" (materials, the
+    world, lights: changed in place, the fur and the BVHs kept, as Blender's
+    Cycles syncs only what changed) or "scene" (anything else: the scene is
+    synced and built again).
+
+    Editing a material also updates every object and mesh using it, with
+    is_updated_shading alone; an object updated that way without one of the
+    updated materials in its slots changed one of its own settings (its
+    colour, pass index, visibility), which only a new scene carries."""
+    kind = None
+    materials = {u.id.original.name for u in depsgraph.updates if isinstance(u.id, bpy.types.Material)}
     for u in depsgraph.updates:
         idb = u.id
-        if isinstance(idb, bpy.types.Object) and idb.type == 'CAMERA':
-            continue
-        if isinstance(idb, _SCENE_TYPES):
-            return True
-    return False
+        if isinstance(idb, bpy.types.Object):
+            if idb.type == 'CAMERA':
+                continue
+            if idb.type == 'LIGHT':
+                kind = kind or "shading"
+                continue
+            if u.is_updated_geometry or u.is_updated_transform or not (_slot_materials(idb) & materials):
+                return "scene"
+            kind = kind or "shading"
+        elif isinstance(idb, (bpy.types.Material, bpy.types.World, bpy.types.Light)):
+            kind = kind or "shading"
+        elif isinstance(idb, bpy.types.NodeTree) and idb.bl_idname == "ShaderNodeTree":
+            kind = kind or "shading"
+        elif isinstance(idb, bpy.types.Mesh) and not u.is_updated_geometry and \
+                {m.name for m in idb.original.materials if m is not None} & materials:
+            # The mesh of an object using an edited material.
+            kind = kind or "shading"
+        elif isinstance(idb, _SCENE_TYPES):
+            return "scene"
+    return kind
+
+
+def needs_sync(depsgraph):
+    """Whether these depsgraph updates change what the viewport renders (see
+    update_kind)."""
+    return update_kind(depsgraph) is not None
 
 
 def forget_edited_rests(depsgraph, frame):
@@ -270,6 +312,20 @@ class ViewportState:
         self.reset_time = 0.0
         self.seq_at_reset = 0
         self.need_sync = True
+        # Materials, the world or lights changed: updated in place once the
+        # session is there.
+        self.need_shading = False
+        # The Object and Instancer attributes the scene was built with: a
+        # material reading another needs the scene built again.
+        self.requested = None
+        # Scenes built and in-place updates applied since the state was made,
+        # and why the last update could not be applied in place.
+        self.builds = 0
+        self.updates = 0
+        self.rebuild_reason = ""
+        # Image files the in-place updates' shaders read, kept until the
+        # session stops.
+        self.update_files = []
         self.signature = None
         # The frame the scene was last synced at.
         self.synced_frame = None
@@ -286,7 +342,7 @@ class ViewportState:
         _STATES.add(self)
 
     def idle(self):
-        return not (self.building or self.reading_rests or self.need_sync or
+        return not (self.building or self.reading_rests or self.need_sync or self.need_shading or
                     (self.session is not None and not self.done))
 
     def wake(self):
@@ -299,8 +355,9 @@ class ViewportState:
         new one from `desc`, which reads `files`."""
         with self.lock:
             self.generation += 1
-            gen, old, old_files = self.generation, self.session, self.files
-            self.session, self.files = None, None
+            gen, old, old_files = self.generation, self.session, [self.files] + self.update_files
+            self.session, self.files, self.update_files = None, None, []
+            self.builds += 1
             self.building = True
             self.error = ""
             self.done = False
@@ -315,8 +372,9 @@ class ViewportState:
         if old is not None:
             module.viewport_stop(old)
             old = None
-        if old_files is not None:
-            old_files.cleanup()
+        for f in old_files:
+            if f is not None:
+                f.cleanup()
         with self.lock:
             current = gen == self.generation and self.alive
         session, error = None, ""
@@ -350,17 +408,56 @@ class ViewportState:
             self.alive = False
             self.generation += 1
             session, self.session = self.session, None
-            files, self.files = self.files, None
+            files, self.files = [self.files] + self.update_files, None
+            self.update_files = []
         if session is not None:
             self.module.viewport_stop(session)
-        if files is not None:
-            files.cleanup()
+        for f in files:
+            if f is not None:
+                f.cleanup()
         if wait:
             for t in self.threads:
                 if t is not threading.current_thread():
                     t.join()
         self.threads = []
         _STATES.discard(self)
+
+    def update(self, desc, files):
+        """Changes the session's materials, world and lights in place from
+        `desc` (sync.shading_description), which reads `files`. Returns
+        "applied", "busy" (the session is updating its scene or is not built
+        yet: try again later) or "rebuild" (the scene needs building again:
+        the lights changed in number or kind, or the description has an
+        error, which the new build then shows)."""
+        with self.lock:
+            session = self.session
+        if session is None:
+            files.cleanup()
+            return "busy" if self.building else "rebuild"
+        try:
+            r = self.module.viewport_update(session, desc)
+        except (ValueError, RuntimeError) as e:
+            r = "rebuild: " + str(e)
+        if r != "applied":
+            files.cleanup()
+            if r.startswith("rebuild"):
+                self.rebuild_reason = r[len("rebuild: "):]
+                return "rebuild"
+            return "busy"
+        with self.lock:
+            if self.session is session:
+                self.update_files.append(files)
+                files = None
+            self.updates += 1
+            # Sampling starts again, as after a view move.
+            self.reset_time = time.monotonic()
+            self.seq_at_reset = self.seq
+            self.frames_since_reset = []
+            self.done = False
+        if files is not None:
+            # The session was replaced meanwhile.
+            files.cleanup()
+        return "applied"
 
     def show(self, view):
         """Hands the view to the session when it moved, at most once per new

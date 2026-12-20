@@ -109,9 +109,13 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         if state.ignore_updates:
             # The frame changes that read the skins' rest poses.
             state.ignore_updates = False
-        elif viewport.needs_sync(depsgraph):
-            state.need_sync = True
-            viewport.forget_edited_rests(depsgraph, state.synced_frame)
+        else:
+            kind = viewport.update_kind(depsgraph)
+            if kind == "scene":
+                state.need_sync = True
+                viewport.forget_edited_rests(depsgraph, state.synced_frame)
+            elif kind == "shading":
+                state.need_shading = True
         self._viewport_sync(context, depsgraph)
 
     def view_draw(self, context, depsgraph):
@@ -159,9 +163,16 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         signature = viewport.settings_signature(depsgraph)
         if signature != state.signature:
             state.need_sync = True
-        if not state.need_sync or state.reading_rests:
+        if state.reading_rests:
             return
+        if not state.need_sync:
+            if state.need_shading:
+                self._viewport_shade(depsgraph)
+            if not state.need_sync:
+                return
         state.signature = signature
+        state.need_shading = False
+        state.requested = sync.requested_object_attributes()
         state.synced_frame = depsgraph.scene.frame_current
         state.need_sync = False
         state.rest_error = ""
@@ -205,6 +216,47 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         if TEST_TEMP_DIR is not None:
             desc["temp_dir"] = TEST_TEMP_DIR
         state.start(desc, view, files)
+
+    def _viewport_shade(self, depsgraph):
+        """Changes the session's materials, world and lights in place; asks
+        for a new scene when they cannot change in place."""
+        state = self._vp
+        if state.building:
+            # Changed in place once the scene being built is there.
+            state.wake()
+            return
+        if sync.requested_object_attributes() != state.requested:
+            # A material reads an Object or Instancer attribute the objects
+            # were not given.
+            state.rebuild_reason = "the materials read other object attributes"
+            state.need_sync = True
+            return
+        files = shading.begin_images(TEST_TEMP_DIR)
+        try:
+            desc, warnings = sync.shading_description(depsgraph)
+        except sync.SyncError as e:
+            files.cleanup()
+            state.need_shading = False
+            state.error = str(e)
+            return
+        except Exception:
+            files.cleanup()
+            raise
+        finally:
+            shading.end_images(keep=True)
+        r = state.update(desc, files)
+        if r == "busy":
+            state.wake()
+            return
+        state.need_shading = False
+        if r == "rebuild":
+            state.need_sync = True
+            return
+        state.error = ""
+        LAST.pop("viewport_error", None)
+        for w in warnings:
+            self.report({'WARNING'}, "Bicycles: " + w)
+        LAST["viewport_warnings"] = list(warnings)
 
     def update_render_passes(self, scene=None, renderlayer=None):
         passes.register_passes(self, scene, renderlayer)
