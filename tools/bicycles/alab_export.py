@@ -48,6 +48,7 @@ ALab is (c) Netflix Animation Studios, ASWF Asset License.
 """
 
 import argparse
+import math
 import struct
 import sys
 
@@ -245,6 +246,70 @@ def bspline_to_catmull_rom(counts, values):
     return out_counts.astype(np.int32), out
 
 
+def check_sampled(attr, t, what):
+    """Stop when `t` lies outside the frames `attr` is baked at. USD holds the
+    first or last sample outside them, which would give a pose of another frame
+    without a word."""
+    ts = attr.GetTimeSamples()
+    if ts and not (ts[0] <= t <= ts[-1]):
+        sys.exit("%s: time %g is outside the frames it is baked at (%g to %g)" % (what, t, ts[0], ts[-1]))
+
+
+def check_clip(prim, t, what):
+    """Stop when the value clip (ALab's payload files) that holds time `t` for
+    `prim` is missing. USD only warns then and gives values from elsewhere."""
+    p = prim
+    while p and not p.IsPseudoRoot():
+        api = Usd.ClipsAPI(p)
+        for clip_set in (api.GetClips() or {}).keys():
+            active = api.GetClipActive(clip_set)
+            if not active:
+                continue
+            index = None
+            for stage_time, clip_index in sorted((float(a[0]), int(a[1])) for a in active):
+                if index is None or stage_time <= t:
+                    index = clip_index
+            assets = api.GetClipAssetPaths(clip_set)
+            resolved = api.ComputeClipAssetPaths(clip_set)
+            if index is None or index >= len(assets):
+                continue
+            if not resolved or index >= len(resolved) or not resolved[index].resolvedPath:
+                sys.exit("%s: the file holding time %g (%s, a value clip of %s) is missing: "
+                         "fetch it with tools/bicycles/alab_zip.py or alab_prepare.sh" % (
+                             what, t, assets[index].path, p.GetPath()))
+        p = p.GetParent()
+
+
+def open_fur(path):
+    fur = Usd.Stage.Open(path)
+    # stoat.usd leaves the alfro variant unselected; the shot selects "render".
+    fur.SetEditTarget(fur.GetSessionLayer())
+    body = fur.GetPrimAtPath("/root/stoat/body_M_hrc")
+    if body and body.GetVariantSets().HasVariantSet("alfro"):
+        vs = body.GetVariantSet("alfro")
+        if not vs.GetVariantSelection():
+            vs.SetVariantSelection("render")
+    return fur
+
+
+def check_fur_frames(paths, frames):
+    """Before any slow work: every fur group is baked at each of `frames` and
+    the files holding them are there."""
+    found = False
+    for path in paths:
+        fur = open_fur(path)
+        for group in FUR_GROUPS:
+            fur_prim = fur.GetPrimAtPath(FUR_PRIM % group)
+            if not fur_prim:
+                continue
+            found = True
+            for t in frames:
+                check_sampled(UsdGeom.BasisCurves(fur_prim).GetPointsAttr(), t, "fur %s" % group)
+                check_clip(fur_prim, t, "fur %s" % group)
+    if not found:
+        sys.exit("no fur found in %s" % " ".join(paths))
+
+
 def read_fur(paths, frame, skin_m, strand_step):
     """Baked fur at `frame` as Catmull-Rom points in world space: per-strand
     point counts, points and widths."""
@@ -253,14 +318,7 @@ def read_fur(paths, frame, skin_m, strand_step):
     # vertex in that space and 120 cm away in world space.
     all_counts, all_pts, all_w = [], [], []
     for path in paths:
-        fur = Usd.Stage.Open(path)
-        # stoat.usd leaves the alfro variant unselected; the shot selects "render".
-        fur.SetEditTarget(fur.GetSessionLayer())
-        body = fur.GetPrimAtPath("/root/stoat/body_M_hrc")
-        if body and body.GetVariantSets().HasVariantSet("alfro"):
-            vs = body.GetVariantSet("alfro")
-            if not vs.GetVariantSelection():
-                vs.SetVariantSelection("render")
+        fur = open_fur(path)
         for group in FUR_GROUPS:
             fur_prim = fur.GetPrimAtPath(FUR_PRIM % group)
             if not fur_prim:
@@ -269,7 +327,9 @@ def read_fur(paths, frame, skin_m, strand_step):
             kind = (curves.GetTypeAttr().Get(), curves.GetBasisAttr().Get(), curves.GetWrapAttr().Get())
             if kind != ("cubic", "bspline", "nonperiodic"):
                 sys.exit("%s: unexpected curve type %s" % (group, kind))
-            counts = np.asarray(curves.GetCurveVertexCountsAttr().Get(frame), dtype=np.int64)
+            check_sampled(curves.GetPointsAttr(), frame, "fur %s" % group)
+            check_clip(fur_prim, frame, "fur %s" % group)
+            counts =np.asarray(curves.GetCurveVertexCountsAttr().Get(frame), dtype=np.int64)
             pts = np.asarray(curves.GetPointsAttr().Get(frame), dtype=np.float32)
             widths = np.asarray(curves.GetWidthsAttr().Get(frame), dtype=np.float32)
             if len(widths) != len(pts) or counts.sum() != len(pts) or counts.min() < 4:
@@ -321,6 +381,10 @@ def main():
     if a.motion_steps and not (0.0 < a.shutter <= 10.0):
         ap.error("--shutter must be more than 0 and at most 10 frames")
     times = [frame + a.shutter * (k / (a.motion_steps - 1) - 0.5) for k in range(a.motion_steps)]
+    for name, value in (("--frame", frame), ("--bind-frame", a.bind_frame)):
+        if value is not None and not (math.isfinite(value) and value >= 0 and value == int(value)):
+            ap.error("%s must be a whole frame number, 0 or more" % name)
+    check_fur_frames(a.fur, sorted({frame, frame if a.bind_frame is None else a.bind_frame}))
 
     cam_stage = Usd.Stage.Open(a.camera)
     cam_prim = cam_stage.GetPrimAtPath(CAMERA)
@@ -364,6 +428,15 @@ def main():
         meshes.append((name, flags, colour, to_world(pts, m), tris))
     if skin_m is None:
         sys.exit("skin mesh %s not found" % SKIN_MESH)
+    # The skin and the camera at every time read: the frame, the bind frame and
+    # the motion steps (a shutter can reach past the last baked frame).
+    skin_points = UsdGeom.Mesh(geo.GetPrimAtPath(SKIN_MESH)).GetPointsAttr()
+    for t in sorted({frame, frame if a.bind_frame is None else a.bind_frame, *times}):
+        check_sampled(skin_points, t, "skin %s" % SKIN_MESH)
+        if cam_stage.HasAuthoredTimeCodeRange() and not (
+                cam_stage.GetStartTimeCode() <= t <= cam_stage.GetEndTimeCode()):
+            sys.exit("camera: time %g is outside the frames it is baked at (%g to %g)" % (
+                t, cam_stage.GetStartTimeCode(), cam_stage.GetEndTimeCode()))
 
     # Motion blur: the camera and every mesh at each motion step's time.
     cam_motion, mesh_motion = [], []
