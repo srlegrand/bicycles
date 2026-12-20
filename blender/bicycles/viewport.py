@@ -11,8 +11,10 @@ keeps running) and rendered by an interactive Bicycles session. Moving the view
 keeps the session and its scene: only the camera and the size change, and
 sampling starts again. Edits to materials, the world and lights change the
 session's scene in place (update), the fur and the BVHs kept, as Blender's
-Cycles syncs only what changed. Any other change to the scene (an edit to an
-object, a frame change, a setting) syncs and builds the scene again. The session lives in a
+Cycles syncs only what changed; objects moved (their transforms alone) move in
+place too (move), furs following their skins. Any other change to the scene (an
+edit to an object's mesh or settings, a frame change, a setting) syncs and
+builds the scene again. The session lives in a
 ViewportState, never in the render engine itself, so Blender can free the
 engine whenever it wants; freeing it stops the session.
 
@@ -158,14 +160,18 @@ def update_kind(depsgraph):
     (nothing: selection, a Scene update alone, camera moves and camera
     settings, as the view is read at every redraw), "shading" (materials, the
     world, lights: changed in place, the fur and the BVHs kept, as Blender's
-    Cycles syncs only what changed) or "scene" (anything else: the scene is
-    synced and built again).
+    Cycles syncs only what changed), "transform" (objects moved: moved in
+    place, furs following their skins), "shading transform" (both) or "scene"
+    (anything else: the scene is synced and built again).
 
     Editing a material also updates every object and mesh using it, with
     is_updated_shading alone; an object updated that way without one of the
     updated materials in its slots changed one of its own settings (its
-    colour, pass index, visibility), which only a new scene carries."""
-    kind = None
+    colour, pass index, visibility), which only a new scene carries. An
+    object moved may have changed a setting in the same update: the move
+    compares every object's settings with the session's, and builds the
+    scene again when one differs."""
+    shading_kind = transform = False
     materials = {u.id.original.name for u in depsgraph.updates if isinstance(u.id, bpy.types.Material)}
     for u in depsgraph.updates:
         idb = u.id
@@ -173,22 +179,28 @@ def update_kind(depsgraph):
             if idb.type == 'CAMERA':
                 continue
             if idb.type == 'LIGHT':
-                kind = kind or "shading"
+                shading_kind = True
                 continue
-            if u.is_updated_geometry or u.is_updated_transform or not (_slot_materials(idb) & materials):
+            if u.is_updated_geometry:
                 return "scene"
-            kind = kind or "shading"
+            if u.is_updated_transform:
+                transform = True
+            elif _slot_materials(idb) & materials:
+                shading_kind = True
+            else:
+                return "scene"
         elif isinstance(idb, (bpy.types.Material, bpy.types.World, bpy.types.Light)):
-            kind = kind or "shading"
+            shading_kind = True
         elif isinstance(idb, bpy.types.NodeTree) and idb.bl_idname == "ShaderNodeTree":
-            kind = kind or "shading"
+            shading_kind = True
         elif isinstance(idb, bpy.types.Mesh) and not u.is_updated_geometry and \
                 {m.name for m in idb.original.materials if m is not None} & materials:
             # The mesh of an object using an edited material.
-            kind = kind or "shading"
+            shading_kind = True
         elif isinstance(idb, _SCENE_TYPES):
             return "scene"
-    return kind
+    kinds = [k for k, on in (("shading", shading_kind), ("transform", transform)) if on]
+    return " ".join(kinds) or None
 
 
 def needs_sync(depsgraph):
@@ -315,6 +327,14 @@ class ViewportState:
         # Materials, the world or lights changed: updated in place once the
         # session is there.
         self.need_shading = False
+        # Objects moved: moved in place once the session is there.
+        self.need_transform = False
+        # Each mesh object's placement (sync.placement, frozen) by name, as
+        # the session was built: a move that changed anything else builds
+        # the scene again.
+        self.placements = {}
+        # Moves applied in place since the state was made.
+        self.moves = 0
         # The Object and Instancer attributes the scene was built with: a
         # material reading another needs the scene built again.
         self.requested = None
@@ -343,7 +363,7 @@ class ViewportState:
 
     def idle(self):
         return not (self.building or self.reading_rests or self.need_sync or self.need_shading or
-                    (self.session is not None and not self.done))
+                    self.need_transform or (self.session is not None and not self.done))
 
     def wake(self):
         if not self.ticking and self.alive:
@@ -457,6 +477,38 @@ class ViewportState:
         if files is not None:
             # The session was replaced meanwhile.
             files.cleanup()
+        return "applied"
+
+    def move(self, objects, placements):
+        """Moves the session's objects in place from `objects` and
+        `placements` (sync.transform_description). Returns "applied",
+        "unchanged" (nothing moved), "busy" (try again later) or "rebuild"
+        (an object's settings changed too, an object of the session is gone,
+        or the description has an error, which the new build then shows)."""
+        with self.lock:
+            session = self.session
+        if session is None:
+            return "busy" if self.building else "rebuild"
+        for name, p in self.placements.items():
+            if name in placements and placements[name] != p:
+                self.rebuild_reason = "object %s changed more than its transform" % name
+                return "rebuild"
+        try:
+            r = self.module.viewport_transforms(session, objects)
+        except (ValueError, RuntimeError) as e:
+            r = "rebuild: " + str(e)
+        if r.startswith("rebuild"):
+            self.rebuild_reason = r[len("rebuild: "):]
+            return "rebuild"
+        if r != "applied":
+            return r
+        with self.lock:
+            self.moves += 1
+            # Sampling starts again, as after a view move.
+            self.reset_time = time.monotonic()
+            self.seq_at_reset = self.seq
+            self.frames_since_reset = []
+            self.done = False
         return "applied"
 
     def show(self, view):

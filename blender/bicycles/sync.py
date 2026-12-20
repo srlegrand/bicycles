@@ -477,6 +477,66 @@ def fur_object_info(inst, requested):
     return {"color": instance_color(inst)[:3], "attributes": own}
 
 
+def placement_name(inst):
+    """The name scene_description gives a mesh object instance (unique per
+    instance, as Blender's Cycles keys its objects)."""
+    ob = inst.object
+    return ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id)
+
+
+def placement(inst, view_layer, requested):
+    """What a mesh object instance gives its object, its transform and mesh
+    aside: name, pass index, light group, Cryptomatte names, Object Info and
+    object attributes, visibility, holdout, shadow catcher and shading
+    settings. scene_description and transform_description both read it, so a
+    viewport edit that moved objects can tell whether it changed anything
+    else."""
+    ob = inst.object
+    d = {"name": placement_name(inst), "pass_index": int(ob.pass_index), "lightgroup": lightgroup(inst),
+         # Cryptomatte Object and Asset names, as Blender's Cycles: instances
+         # share their object's name.
+         "object_name": ob.original.name, "asset_name": asset_name(ob)}
+    d.update(object_info(inst, requested))
+    object_masks = instance_masks(inst, view_layer)
+    if not view_layer.use_solid:
+        # The view layer's Filter > Surfaces off: no ray sees a surface, as
+        # in Blender's Cycles. A Fur object's skin stays for its fur to bind
+        # to.
+        object_masks["visibility"] = [False] * 6
+    d.update(object_masks)
+    d.update(object_shading(ob, inst))
+    return d
+
+
+def frozen(v):
+    """A placement's values in a form == compares."""
+    if isinstance(v, dict):
+        return tuple(sorted((k, frozen(x)) for k, x in v.items()))
+    if isinstance(v, (list, tuple)):
+        return tuple(frozen(x) for x in v)
+    if isinstance(v, np.ndarray):
+        return tuple(v.ravel().tolist())
+    return v
+
+
+def transform_description(depsgraph):
+    """What a Rendered viewport moves in place (module.viewport_transforms):
+    every mesh object instance's name and matrix, and each one's placement()
+    without the matrix, to compare with the placements the session was built
+    with. Reads no mesh and no groom."""
+    view_layer = depsgraph.view_layer
+    requested = requested_object_attributes()
+    shading.begin_layer(depsgraph.scene, view_layer)
+    objects, placements = [], {}
+    for inst in depsgraph.object_instances:
+        if inst.object.type not in MESH_TYPES:
+            continue
+        d = placement(inst, view_layer, requested)
+        objects.append({"name": d["name"], "matrices": matrix16(inst.matrix_world)})
+        placements[d["name"]] = frozen(d)
+    return objects, placements
+
+
 def light_colour(light):
     """Colour times power of a light, as Blender's Cycles: Temperature's
     colour when it is on, the power times 2 to the Exposure."""
@@ -625,13 +685,14 @@ def shading_description(depsgraph):
     return desc, warnings
 
 
-def scene_description(engine, depsgraph, module, view=None):
+def scene_description(engine, depsgraph, module, view=None, placements=None):
     """The dict module.render() takes. Raises SyncError for a scene that cannot
     render. With `view` (a Rendered viewport: its camera, width and height, see
     viewport.view_camera), the scene as the viewport's depsgraph has it at the
     current frame, without motion blur, passes or tiles, as Blender's Cycles
     renders its viewport; raises NeedRest when a fur needs a skin's rest pose
-    not read yet."""
+    not read yet. `placements`, a dict, is given each mesh object's
+    placement() by name, frozen, as transform_description gives them."""
     scene = depsgraph.scene
     settings = scene.bicycles
     world = render_world(scene, depsgraph.view_layer)
@@ -786,12 +847,8 @@ def scene_description(engine, depsgraph, module, view=None):
             continue
         if ob.type not in MESH_TYPES:
             continue
-        object_masks = instance_masks(inst, view_layer)
-        if not view_layer.use_solid:
-            # The view layer's Filter > Surfaces off: no ray sees a surface, as
-            # in Blender's Cycles. A Fur object's skin stays for its fur to
-            # bind to.
-            object_masks["visibility"] = [False] * 6
+        settings = placement(inst, view_layer, requested)
+        object_masks = {k: settings[k] for k in ("visibility", "holdout", "shadow_catcher")}
         group = instance_group(inst)
         if not any(object_masks["visibility"]) and (ob.original.name, group) not in skins:
             # As Blender's Cycles: an object no ray sees is left out.
@@ -813,12 +870,6 @@ def scene_description(engine, depsgraph, module, view=None):
                 return motion
             return None
 
-        names = {"name": ob.original.name if not inst.is_instance else "%s_%d" % (ob.original.name, inst.random_id),
-                 "matrices": matrices,
-                 "pass_index": int(ob.pass_index), "lightgroup": lightgroup(inst),
-                 # Cryptomatte Object and Asset names, as Blender's Cycles:
-                 # instances share their object's name.
-                 "object_name": ob.original.name, "asset_name": asset_name(ob)}
         # Instances of one object (a character as collection instances) hold
         # the same evaluated mesh: the module makes it once and places it with
         # each instance's object, so Cycles builds it once, and a fur bound to
@@ -847,10 +898,10 @@ def scene_description(engine, depsgraph, module, view=None):
             if motion:
                 entry["motion_verts"] = motion
             shared_meshes.setdefault(share, len(desc["meshes"]))
-        entry.update(names)
-        entry.update(object_info(inst, requested))
-        entry.update(object_masks)
-        entry.update(object_shading(ob, inst))
+        entry.update(settings)
+        entry["matrices"] = matrices
+        if placements is not None:
+            placements[settings["name"]] = frozen(settings)
         mesh_index[(ob.original.name, group)] = len(desc["meshes"])
         desc["meshes"].append(entry)
 

@@ -110,12 +110,13 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             # The frame changes that read the skins' rest poses.
             state.ignore_updates = False
         else:
-            kind = viewport.update_kind(depsgraph)
+            kind = viewport.update_kind(depsgraph) or ""
             if kind == "scene":
                 state.need_sync = True
                 viewport.forget_edited_rests(depsgraph, state.synced_frame)
-            elif kind == "shading":
-                state.need_shading = True
+            else:
+                state.need_shading = state.need_shading or "shading" in kind
+                state.need_transform = state.need_transform or "transform" in kind
         self._viewport_sync(context, depsgraph)
 
     def view_draw(self, context, depsgraph):
@@ -168,10 +169,13 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         if not state.need_sync:
             if state.need_shading:
                 self._viewport_shade(depsgraph)
+            if state.need_transform and not state.need_sync:
+                self._viewport_move(depsgraph)
             if not state.need_sync:
                 return
         state.signature = signature
         state.need_shading = False
+        state.need_transform = False
         state.requested = sync.requested_object_attributes()
         state.synced_frame = depsgraph.scene.frame_current
         state.need_sync = False
@@ -185,7 +189,8 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             return
         files = shading.begin_images(TEST_TEMP_DIR)
         try:
-            desc, warnings = sync.scene_description(self, depsgraph, state.module, view)
+            placements = {}
+            desc, warnings = sync.scene_description(self, depsgraph, state.module, view, placements)
         except sync.NeedRest as e:
             files.cleanup()
             again = [k for k in e.keys if k in state.rests_read]
@@ -215,6 +220,7 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         LAST["viewport_warnings"] = list(warnings)
         if TEST_TEMP_DIR is not None:
             desc["temp_dir"] = TEST_TEMP_DIR
+        state.placements = placements
         state.start(desc, view, files)
 
     def _viewport_shade(self, depsgraph):
@@ -257,6 +263,27 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         for w in warnings:
             self.report({'WARNING'}, "Bicycles: " + w)
         LAST["viewport_warnings"] = list(warnings)
+
+    def _viewport_move(self, depsgraph):
+        """Moves the session's objects in place, furs following their skins;
+        asks for a new scene when anything else about them changed."""
+        state = self._vp
+        if state.building:
+            # Moved in place once the scene being built is there.
+            state.wake()
+            return
+        if sync.requested_object_attributes() != state.requested:
+            state.rebuild_reason = "the materials read other object attributes"
+            state.need_sync = True
+            return
+        objects, placements = sync.transform_description(depsgraph)
+        r = state.move(objects, placements)
+        if r == "busy":
+            state.wake()
+            return
+        state.need_transform = False
+        if r == "rebuild":
+            state.need_sync = True
 
     def update_render_passes(self, scene=None, renderlayer=None):
         passes.register_passes(self, scene, renderlayer)
