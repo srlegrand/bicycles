@@ -655,14 +655,21 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         sig1 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
         scene.objects["fur"].bicycles_fur.radius_scale = 2.0
         sig2 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
+        shade2 = viewport.shading_signature(bpy.context.evaluated_depsgraph_get())
+        # The viewport's samples change in place (shading_signature), the
+        # threads build the session again.
         scene.bicycles.preview_samples = 3
         sig3 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
+        shade3 = viewport.shading_signature(bpy.context.evaluated_depsgraph_get())
+        scene.bicycles.threads = 1
+        sig4 = viewport.settings_signature(bpy.context.evaluated_depsgraph_get())
         bpy.app.handlers.depsgraph_update_post.remove(handler)
         res = dict(results)
-        res.update({"sig_same_after_edits": sig0 == sig1, "fur_setting": sig1 != sig2, "samples": sig2 != sig3})
+        res.update({"sig_same_after_edits": sig0 == sig1, "fur_setting": sig1 != sig2,
+                    "samples_in_place": sig2 == sig3 and shade2 != shade3, "threads": sig3 != sig4})
         ok = not results["camera move"] and not results["camera lens"] and not results["select"] and \
             results["skin move"] and results["light"] and results["material"] and \
-            res["sig_same_after_edits"] and res["fur_setting"] and res["samples"]
+            res["sig_same_after_edits"] and res["fur_setting"] and res["samples_in_place"] and res["threads"]
         return ok, "", res
 
     def furred_scene_with_materials(strands=400):
@@ -1766,41 +1773,200 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         # Settings only final renders read (Render samples and noise
         # threshold, tiles, Step Rate Render, Fast GI Render Bounces, motion
         # steps, Layer Samples) leave the Rendered viewport's session as it
-        # is, as a Render sampling preset does; the viewport's own settings,
-        # Light Paths and their presets sync it again.
+        # is, as a Render sampling preset does. The viewport's own samples,
+        # Light Paths and their presets, Fast GI, the volumes' settings and
+        # Film Transparent change it in place (shading_signature); the
+        # threads sync it again (settings_signature).
         from bicycles import ui
         scene, skin, n = fur_scene()
         s = scene.bicycles
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        known = all(k in s.bl_rna.properties for k in viewport.FINAL_ONLY)
-        base = viewport.settings_signature(depsgraph)
+        known = all(k in s.bl_rna.properties for k in viewport.FINAL_ONLY | viewport.IN_PLACE)
+        # Every scene setting is final only, changed in place or the threads
+        # (and the property group's own name).
+        every = {p.identifier for p in s.bl_rna.properties if p.identifier not in ("rna_type", "name")}
+        left = sorted(every - viewport.FINAL_ONLY - viewport.IN_PLACE)
+        sorted_out = left == ["threads"] and not viewport.FINAL_ONLY & viewport.IN_PLACE
+
+        def signatures():
+            return viewport.settings_signature(depsgraph), viewport.shading_signature(depsgraph)
+        base = signatures()
         same, notes = [], []
         for k, v in (("samples", 999), ("use_adaptive_sampling", False), ("adaptive_threshold", 0.3),
                      ("use_auto_tile", False), ("tile_size", 64), ("volume_step_rate", 7.0),
                      ("ao_bounces_render", 9), ("motion_steps", 9), ("use_layer_samples", 'IGNORE')):
             old = getattr(s, k)
             setattr(s, k, v)
-            same.append((k, viewport.settings_signature(depsgraph) == base))
+            same.append((k, signatures() == base))
             setattr(s, k, old)
         changes = []
         for k, v in (("preview_samples", 3), ("volume_preview_step_rate", 7.0), ("ao_bounces", 9),
-                     ("max_bounces", 2), ("use_fast_gi", True), ("seed", 5)):
+                     ("max_bounces", 2), ("use_fast_gi", True), ("seed", 5), ("volume_biased", True),
+                     ("film_transparent_glass", True)):
             old = getattr(s, k)
             setattr(s, k, v)
-            changes.append((k, viewport.settings_signature(depsgraph) != base))
+            now = signatures()
+            changes.append((k, now[0] == base[0] and now[1] != base[1]))
             setattr(s, k, old)
+        scene.render.film_transparent = True
+        now = signatures()
+        changes.append(("film_transparent", now[0] == base[0] and now[1] != base[1]))
+        scene.render.film_transparent = False
+        s.threads = 1
+        rebuilt = signatures()[0] != base[0]
+        s.threads = 0
         presets = {}
         for kind, name in (("sampling", "Final"), ("viewport_sampling", "Final"), ("integrator", "Direct_Light")):
             path = os.path.join(ui.PRESETS_ROOT, "presets", "bicycles", kind, name + ".py")
             menu = {"sampling": "RENDER_PT_bicycles_sampling_presets",
                     "viewport_sampling": "RENDER_PT_bicycles_viewport_sampling_presets",
                     "integrator": "RENDER_PT_bicycles_integrator_presets"}[kind]
-            before = viewport.settings_signature(depsgraph)
+            before = signatures()
             bpy.ops.script.execute_preset(filepath=path, menu_idname=menu)
-            presets[kind] = viewport.settings_signature(depsgraph) != before
-        res = {"known": known, "kept": dict(same), "synced": dict(changes), "presets_sync": presets}
-        ok = known and all(v for _, v in same) and all(v for _, v in changes) and \
-            presets == {"sampling": False, "viewport_sampling": True, "integrator": True}
+            after = signatures()
+            presets[kind] = "sync" if after[0] != before[0] else "in place" if after[1] != before[1] else "kept"
+        res = {"known": known, "sorted_out": sorted_out, "left": left, "kept": dict(same), "in_place": dict(changes),
+               "threads_sync": rebuilt, "presets": presets}
+        ok = known and sorted_out and all(v for _, v in same) and all(v for _, v in changes) and rebuilt and \
+            presets == {"sampling": "kept", "viewport_sampling": "in place", "integrator": "in place"}
+        return ok, "", res
+
+    if case == "viewport_integrator_inplace":
+        # Light Paths (a preset and single bounces), clamping, Fast GI, the
+        # viewport's samples and noise threshold, the seed, Render > Volumes
+        # (Biased, its viewport step rate) and Film Transparent changed while
+        # the viewport renders change the session's scene in place, as
+        # Blender's Cycles syncs its integrator at every update: no new
+        # build, the fur and its BVH kept, and the picture a new session
+        # gives for the edited scene. The addon's own decision is checked
+        # too: each edit changes shading_signature, not settings_signature.
+        import test_settings
+        from bicycles import ui
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        test_settings.fog_box(scene)
+        s = scene.bicycles
+        s.preview_samples = 16
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        state = viewport.ViewportState(module)
+        state.start(desc, view, files)
+        before = state_frame(state, view)
+        made_first = state.fur_made
+        steps = {}
+        prev = [before]
+
+        def edit(name, fn):
+            dg = bpy.context.evaluated_depsgraph_get()
+            sig, shade = viewport.settings_signature(dg), viewport.shading_signature(dg)
+            fn()
+            bpy.context.view_layer.update()
+            dg = bpy.context.evaluated_depsgraph_get()
+            decided = "sync" if viewport.settings_signature(dg) != sig else \
+                "in place" if viewport.shading_signature(dg) != shade else "nothing"
+            t0 = time.monotonic()
+            r = shading_update(state)
+            f = state_frame(state, view)
+            seconds = round(time.monotonic() - t0, 2)
+            ref = fresh_frame(scene, view)
+            steps[name] = {"decided": decided, "result": r, "seconds": seconds, "fur_made": state.fur_made,
+                           "diff_to_fresh": float(np.abs(f - ref).mean()) if f is not None and ref is not None else None,
+                           "change": float(np.abs(f - prev[0]).mean()) if f is not None and prev[0] is not None
+                           else None}
+            prev[0] = f
+            return f
+
+        def preset(kind, name, menu):
+            bpy.ops.script.execute_preset(filepath=os.path.join(ui.PRESETS_ROOT, "presets", "bicycles", kind,
+                                                                name + ".py"), menu_idname=menu)
+        edit("light paths preset Direct Light",
+             lambda: preset("integrator", "Direct_Light", "RENDER_PT_bicycles_integrator_presets"))
+        edit("bounces and clamping", lambda: (setattr(s, "max_bounces", 8), setattr(s, "diffuse_bounces", 3),
+                                              setattr(s, "volume_bounces", 2),
+                                              setattr(s, "sample_clamp_direct", 0.5)))
+        edit("fast gi", lambda: (setattr(s, "use_fast_gi", True), setattr(s, "fast_gi_method", 'ADD'),
+                                 setattr(s, "ao_bounces", 1)))
+        edit("viewport samples and seed", lambda: (setattr(s, "preview_samples", 4), setattr(s, "seed", 7)))
+        edit("volumes biased", lambda: (setattr(s, "volume_biased", True),
+                                        setattr(s, "volume_preview_step_rate", 4.0)))
+        edit("film transparent", lambda: setattr(scene.render, "film_transparent", True))
+        edit("viewport sampling preset Preview",
+             lambda: preset("viewport_sampling", "Preview", "RENDER_PT_bicycles_viewport_sampling_presets"))
+        builds, updates = state.builds, state.updates
+        error = state.error
+        state.stop()
+        res = {"steps": steps, "builds": builds, "updates": updates, "error": error, "fur_made_first": made_first}
+        # Each edit is decided in place, shows (the picture changes) and
+        # gives a new session's picture for the edited scene; the fur is made
+        # once, when the session is built.
+        ok = before is not None and builds == 1 and updates == len(steps) and not error and made_first == 1 and \
+            all(v["decided"] == "in place" and v["result"] == "applied" and v["fur_made"] == 1 and
+                v["diff_to_fresh"] is not None and
+                v["diff_to_fresh"] < 1e-3 and v["change"] is not None and v["change"] > 1e-3
+                for v in steps.values())
+        return ok, "", res
+
+    if case == "viewport_integrator_wrong":
+        # The wrong way: integrator settings out of range, not numbers, not a
+        # dict, samples 0, an unknown Fast GI method, straight through the
+        # module, and through the addon's update. Each is a Python error or a
+        # rebuild, never a crash; a bad integrator description changes
+        # nothing (a good update then gives a new session's picture), and an
+        # update to a stopped session raises.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials(strands=100)
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        state = viewport.ViewportState(module)
+        state.start(desc, view, files)
+        before = state_frame(state, view)
+        good, _ = sync.shading_description(bpy.context.evaluated_depsgraph_get())
+        session = state.session
+        checks = {}
+        for k, v in (("max_bounces", -1), ("max_bounces", 5000), ("max_bounces", "x"), ("samples", 0),
+                     ("samples", 1 << 30), ("volume_step_rate", float("nan")), ("volume_step_rate", 0.0),
+                     ("light_sampling_threshold", 2.0), ("blur_glossy", float("inf")), ("seed", -3),
+                     ("volume_max_steps", 1), ("fast_gi", "SOMETIMES"), ("ao_bounces", -1)):
+            name = "%s=%r" % (k, v)
+            try:
+                checks[name] = "no error: %s" % module.viewport_update(
+                    session, dict(good, integrator=dict(good["integrator"], **{k: v})))
+            except ValueError as e:
+                checks[name] = "ok: %s" % e
+            except Exception as e:  # noqa: BLE001 - reported
+                checks[name] = "wrong error %s: %s" % (type(e).__name__, e)
+        for name, bad in (("integrator not a dict", "x"), ("integrator a list", [1, 2])):
+            try:
+                checks[name] = "no error: %s" % module.viewport_update(session, dict(good, integrator=bad))
+            except ValueError as e:
+                checks[name] = "ok: %s" % e
+            except Exception as e:  # noqa: BLE001 - reported
+                checks[name] = "wrong error %s: %s" % (type(e).__name__, e)
+        # Without one, only Fast GI and the world change, as before.
+        no_integrator = dict(good)
+        del no_integrator["integrator"]
+        checks["no integrator"] = module.viewport_update(session, no_integrator)
+        # Apart from the Fast GI method (checked after the integrator's
+        # values are set) a bad integrator changed nothing: the picture is
+        # the one a good update gives, a new session's.
+        checks["good"] = module.viewport_update(session, good)
+        after = state_frame(state, view)
+        ref = fresh_frame(scene, view)
+        # Through the addon: a bad value Blender cannot hold is clamped by
+        # its property; one handed over in a description is a rebuild.
+        files2 = shading.begin_images()
+        shading.end_images(keep=True)
+        bad = dict(good, integrator=dict(good["integrator"], max_bounces=-5))
+        checks["addon update"] = state.update(bad, files2)
+        state.stop()
+        try:
+            checks["stopped"] = "no error: %s" % module.viewport_update(session, good)
+        except RuntimeError as e:
+            checks["stopped"] = "ok: %s" % e
+        res = {"checks": checks, "diff_to_fresh": float(np.abs(after - ref).mean())
+               if after is not None and ref is not None else None}
+        ok = before is not None and all(v.startswith("ok: ") for k, v in checks.items()
+                                         if k not in ("no integrator", "good", "addon update")) and \
+            checks["no integrator"] == "applied" and checks["good"] == "applied" and \
+            checks["addon update"] == "rebuild" and res["diff_to_fresh"] is not None and res["diff_to_fresh"] < 1e-3
         return ok, "", res
 
     if case == "viewport_own_settings_bad":

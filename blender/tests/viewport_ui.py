@@ -487,6 +487,44 @@ class Driver:
                   diff_to_before_light=back, light_diff=self.light_diff,
                   first_picture_seconds=round(frames[0][4], 2) if frames else None,
                   done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
+            # Fewer viewport samples, then a Light Paths preset (Direct Light)
+            # from the menus' operator, as a click on the preset runs it: the
+            # addon sees the settings change (the operator's depsgraph update,
+            # or the next redraw) and changes the integrator and the samples
+            # in place, in one update, the fur and the BVHs kept.
+            self.updates, self.before_paths, self.fur_made = s.updates, px.copy(), s.fur_made
+            from bicycles import ui
+            scene.bicycles.preview_samples = max(1, scene.bicycles.preview_samples // 2)
+            bpy.ops.script.execute_preset(
+                filepath=os.path.join(ui.PRESETS_ROOT, "presets", "bicycles", "integrator", "Direct_Light.py"),
+                menu_idname="RENDER_PT_bicycles_integrator_presets")
+            area.tag_redraw()
+            self.next("light_paths")
+            return 0.5
+
+        if self.stage == "light_paths":
+            s = self.wait_done()
+            if s is None or s.updates == self.updates:
+                if self.timed_out():
+                    check("a Light Paths preset changes in place", False,
+                          status=[x.status for x in states()], updates=[x.updates for x in states()],
+                          builds=[x.builds for x in states()], rebuild=[x.rebuild_reason for x in states()])
+                    return self.end()
+                return 0.1
+            px = self.frame_of(s)
+            screenshot("viewport_light_paths.png")
+            seconds = time.monotonic() - self.t0
+            frames = list(s.frames_since_reset)
+            diff = float(np.abs(px[:, :, :3] - self.before_paths[:, :, :3]).mean())
+            check("a Light Paths preset and the viewport's samples change in place",
+                  s.generation == self.generation and s.builds == self.builds and s.updates == self.updates + 1
+                  and s.fur_made == self.fur_made and diff > 1e-4 and not s.error,
+                  generation=s.generation, first=self.generation, builds=s.builds, updates=s.updates, diff=diff,
+                  fur_made=s.fur_made, fur_made_before=self.fur_made,
+                  mean_before=float(self.before_paths[:, :, :3].mean()), mean_after=float(px[:, :, :3].mean()),
+                  samples=scene.bicycles.preview_samples,
+                  first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                  done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
             self.edit(scene)
             area.tag_redraw()
             self.next("edit")

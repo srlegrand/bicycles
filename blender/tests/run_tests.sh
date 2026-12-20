@@ -197,6 +197,8 @@ run viewport_curves
 run viewport_own_settings
 run viewport_final_only
 run viewport_own_settings_bad
+run viewport_integrator_inplace
+run viewport_integrator_wrong
 run presets_cycles
 run presets_render
 run presets_user BLENDER_USER_SCRIPTS="$OUT/presets_user_scripts"
