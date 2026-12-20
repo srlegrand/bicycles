@@ -154,7 +154,7 @@ class Driver:
             return None
 
     def frame_of(self, s):
-        w, h, px = s.frame
+        w, h, px = s.frame[:3]
         return np.frombuffer(px, dtype=np.float32).reshape(h, w, 4)
 
     def step(self):
@@ -190,6 +190,13 @@ class Driver:
             px = self.frame_of(s)
             self.generation = s.generation
             screenshot("viewport_camera.png")
+            # A new session's first passes render at an eighth of the
+            # resolution (Cycles' first guess), the last at full.
+            frames = list(s.frames_since_reset)
+            check("camera view's first pictures at a lower resolution, the last at full",
+                  bool(frames) and frames[0][0] < frames[0][2] and frames[-1][0] == frames[-1][2] and
+                  all(f[2:4] == (region.width, region.height) for f in frames),
+                  frames=[[f[0], f[1], f[2], f[3], round(f[4], 2)] for f in frames[:8]])
             self.frames["camera"] = px
             check("camera view renders", not s.error and not s.rest_error and px.shape[:2] ==
                   (region.height, region.width), error=s.error or s.rest_error, status=s.status,
@@ -231,15 +238,37 @@ class Driver:
         if self.stage == "orbit":
             s = self.wait_done()
             if s is None:
+                st = states()
+                # The first pictures after the orbit come at a lower
+                # resolution (Cycles' resolution divider), drawn over the
+                # whole viewport: one screenshot of them.
+                if st and st[0].frame is not None and "orbit_low" not in self.frames:
+                    w, h, _, fw, fh = st[0].frame
+                    if st[0].frames_since_reset and w < fw:
+                        self.frames["orbit_low"] = (w, h, fw, fh)
+                        screenshot("viewport_orbit_low_resolution.png")
                 if self.timed_out():
                     check("orbit renders", False)
                     return self.end()
-                return 0.5
+                return 0.1
             px = self.frame_of(s)
             screenshot("viewport_orbit.png")
             diff = float(np.abs(px[:, :, :3] - self.frames["camera"][:, :, :3]).mean())
             check("orbit keeps the scene", s.generation == self.generation and diff > 1e-3 and not s.error,
                   generation=s.generation, first=self.generation, diff=diff, status=s.status)
+            frames = list(s.frames_since_reset)
+            low = [f for f in frames if f[0] < f[2] and f[1] < f[3]]
+            # Cycles picks the resolution of the first passes after a move
+            # from how long a sample took: the sphere renders fast enough at
+            # full resolution, the ALab stoat does not.
+            check("orbit's pictures drawn over the viewport" + (", the first at a lower resolution"
+                                                               if SCENE == "alab" else ""),
+                  (bool(low) and frames[0][0] < frames[0][2] or SCENE != "alab") and
+                  px.shape[:2] == (region.height, region.width) and
+                  all(f[2:4] == (region.width, region.height) for f in frames),
+                  frames=[[f[0], f[1], f[2], f[3], round(f[4], 2)] for f in frames[:8]],
+                  first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                  full_picture_seconds=next((round(f[4], 2) for f in frames if f[0] == f[2]), None))
             if self.final is not None:
                 self.compare_free_view(px, scene, region, space, rv3d, 'PERSP')
                 rv3d.view_perspective = 'ORTHO'
@@ -261,6 +290,30 @@ class Driver:
             px = self.frame_of(s)
             screenshot("viewport_ortho.png")
             self.compare_free_view(px, scene, region, space, rv3d, 'ORTHO')
+            # Performance > Viewport > Pixel Size 2: a new session whose
+            # every pass renders at half the resolution, drawn over the whole
+            # viewport, as Blender's Cycles.
+            self.generation = s.generation
+            scene.render.preview_pixel_size = '2'
+            area.tag_redraw()
+            self.next("pixel_size")
+            return 0.5
+
+        if self.stage == "pixel_size":
+            s = self.wait_done()
+            if s is None or s.generation == self.generation:
+                if self.timed_out():
+                    check("pixel size 2 renders at half resolution", False)
+                    return self.end()
+                return 0.5
+            screenshot("viewport_pixel_size_2.png")
+            w, h, _, fw, fh = s.frame
+            check("pixel size 2 renders at half resolution",
+                  s.generation > self.generation and not s.error and (w, h) == (region.width // 2, region.height // 2)
+                  and (fw, fh) == (region.width, region.height),
+                  frame=[w, h, fw, fh], region=[region.width, region.height], status=s.status)
+            self.generation = s.generation
+            scene.render.preview_pixel_size = 'AUTO'
             self.edit(scene)
             area.tag_redraw()
             self.next("edit")

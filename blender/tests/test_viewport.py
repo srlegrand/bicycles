@@ -352,6 +352,153 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             any("without fur" in x for x in log2)
         return ok, "", res
 
+    if case == "viewport_resolution_divider":
+        # Performance > Viewport > Pixel Size and Cycles' resolution divider:
+        # a session's first passes, and those after a view move, render at a
+        # lower resolution and come with the size they cover; the finished
+        # picture is every pixel, the same picture as a session that renders
+        # every pixel from the first pass. A pixel size of 2 renders every
+        # pass at half the resolution. The wrong way: pixel sizes out of
+        # range, views resized between small and large while it renders, a
+        # stop during the first passes.
+        W, H = 1024, 512
+        scene, skin, n = fur_scene(samples=4, width=W, height=H)
+        view = scene_view(scene, W, H)
+        module, desc, warnings, files = describe(scene, view)
+
+        def updates(session, seq=0, timeout=120.0):
+            """Every update until done: [(rect w, rect h, size w, size h)], the
+            last poll and the last pixels."""
+            seen, last, frame = [], None, None
+            low_means = []
+            updates.low_frames = []
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < timeout:
+                r = module.viewport_poll(session, seq)
+                if r is not None:
+                    last = r
+                    if "pixels" in r:
+                        seq = r["seq"]
+                        x, y, w, h = r["rect"]
+                        size = tuple(r.get("size", (w, h)))
+                        seen.append((w, h) + size)
+                        frame = np.frombuffer(r["pixels"], dtype=np.float32).reshape(h, w, 4)
+                        if w < size[0]:
+                            # Read at its own stride: the low resolution
+                            # picture, not rows of the full one.
+                            low_means.append(float(frame[:, :, :3].mean()))
+                            updates.low_frames.append(frame.copy())
+                    if r["done"]:
+                        r2 = module.viewport_poll(session, seq)
+                        if r2 is not None and "pixels" in r2:
+                            x, y, w, h = r2["rect"]
+                            seen.append((w, h) + tuple(r2.get("size", (w, h))))
+                            frame = np.frombuffer(r2["pixels"], dtype=np.float32).reshape(h, w, 4)
+                            seq = r2["seq"]
+                        updates.low_means = low_means
+                        return seen, last, frame, seq
+                time.sleep(0.002)
+            updates.low_means = low_means
+            return seen, last, frame, seq
+
+        res["pixel_size"] = desc.get("pixel_size")
+        s = module.viewport_start(desc)
+        seen1, r1, f1, seq = updates(s)
+        low_means1 = list(updates.low_means)
+        low_frames1 = list(updates.low_frames)
+        # A view move: low resolution again, then every pixel.
+        v2 = moved(view, 0.3)
+        t0 = time.monotonic()
+        while not module.viewport_view(s, v2["camera"], W, H):
+            time.sleep(0.01)
+            assert time.monotonic() - t0 < 30, "viewport_view stayed busy"
+        seen2, r2, f2, seq = updates(s, seq)
+        module.viewport_stop(s)
+        # Every pixel from the first pass, for the same picture.
+        flat = dict(desc, resolution_divider=False)
+        s = module.viewport_start(flat)
+        seen_flat, rf, ff, _ = updates(s)
+        module.viewport_stop(s)
+        # Pixel size 2: every pass at half the resolution, drawn over W x H.
+        half = dict(desc, pixel_size=2)
+        s = module.viewport_start(half)
+        seen_half, rh, fh, _ = updates(s)
+        module.viewport_stop(s)
+        # Wrong pixel sizes: clean Python errors.
+        errors = {}
+        for bad in (0, 9, -1, "2", 2.5):
+            try:
+                x = module.viewport_start(dict(desc, pixel_size=bad))
+                module.viewport_stop(x)
+                errors[repr(bad)] = "no error"
+            except (ValueError, TypeError) as e:
+                errors[repr(bad)] = "ok: %s" % e
+        # Resized between tiny and large while it renders, then stopped in
+        # its first passes, 10 times: no crash, every update's pixels fill
+        # its rect, its size at least the rect.
+        s = module.viewport_start(desc)
+        sizes, bad_updates = [(1, 1), (W, H), (129, 7), (2048, 1024), (3, 900), (W, H)], []
+        for w, h in sizes:
+            v = scene_view(scene, w, h)
+            t0 = time.monotonic()
+            while not module.viewport_view(s, v["camera"], w, h):
+                time.sleep(0.005)
+                assert time.monotonic() - t0 < 30, "viewport_view stayed busy"
+            for _ in range(20):
+                r = module.viewport_poll(s, 0)
+                if r is not None and "pixels" in r:
+                    x, y, rw, rh_ = r["rect"]
+                    sw, sh = r.get("size", (rw, rh_))
+                    if len(r["pixels"]) != rw * rh_ * 16 or sw < rw or sh < rh_ or sw > 2048 or sh > 1024:
+                        bad_updates.append((rw, rh_, sw, sh, len(r["pixels"])))
+                time.sleep(0.01)
+        seen_end, r_end, f_end, _ = updates(s)
+        module.viewport_stop(s)
+        stops = []
+        for i in range(10):
+            x = module.viewport_start(desc)
+            time.sleep((0.0, 0.01, 0.05, 0.1, 0.3)[i % 5])
+            r = module.viewport_poll(x, 0)
+            stops.append(r and r.get("status"))
+            module.viewport_stop(x)
+        files.cleanup()
+        low1 = [u for u in seen1 if u[0] < u[2]]
+        low2 = [u for u in seen2 if u[0] < u[2]]
+        res.update({
+            "first_updates": seen1[:6], "after_move": seen2[:6], "flat_updates": seen_flat[:4],
+            "half_updates": seen_half[:4], "errors": errors, "bad_updates": bad_updates,
+            "resized_end": seen_end[-1:] if seen_end else None, "stops": stops,
+            "status": r1 and r1.get("status"), "error": r1 and r1.get("error"),
+            "same_as_flat": float(np.abs(f1 - ff).mean()) if f1 is not None and ff is not None and
+            f1.shape == ff.shape else None,
+            "half_shape": list(fh.shape) if fh is not None else None,
+            "half_mean": float(fh[:, :, :3].mean()) if fh is not None else None,
+            "full_mean": float(f1[:, :, :3].mean()) if f1 is not None else None,
+            "low_means": low_means1})
+        # The first low resolution picture against the finished one shrunk to
+        # its size: the same picture, but for its noise (one sample).
+        corr = []
+        if f1 is not None:
+            for lf in low_frames1:
+                lh, lw = lf.shape[:2]
+                ys, xs = (np.arange(lh) * H) // lh, (np.arange(lw) * W) // lw
+                ref = f1[ys][:, xs, :3].mean(2).ravel()
+                corr.append(float(np.corrcoef(lf[:, :, :3].mean(2).ravel(), ref)[0, 1]))
+        res["low_correlation"] = corr
+        ok = (res["pixel_size"] == 1 and bool(low1) and bool(low_means1) and
+              all(abs(m - res["full_mean"]) < 0.15 * res["full_mean"] for m in low_means1) and
+              bool(corr) and min(corr) > 0.8 and seen1[0][0] < W and seen1[0][2:] == (W, H) and
+              seen1[-1] == (W, H, W, H) and bool(low2) and seen2[-1] == (W, H, W, H) and
+              all(u[2:] == (W, H) for u in seen1 + seen2) and
+              all(u[0] == u[2] for u in seen_flat) and seen_flat[-1] == (W, H, W, H) and
+              res["same_as_flat"] is not None and res["same_as_flat"] < 1e-5 and
+              seen_half and all(u[0] <= W // 2 and u[2:] == (W, H) for u in seen_half) and
+              seen_half[-1] == (W // 2, H // 2, W, H) and
+              abs(res["half_mean"] - res["full_mean"]) < 0.02 * max(res["full_mean"], 1e-3) and
+              all(v.startswith("ok") for v in errors.values()) and not bad_updates and
+              bool(seen_end) and seen_end[-1] == (W, H, W, H) and not r1.get("error"))
+        return ok, "", res
+
     if case == "viewport_tiny_cap":
         # A memory cap far too small: a clean error in the session's status,
         # never a crash or an OOM kill.

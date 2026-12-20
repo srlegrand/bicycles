@@ -58,6 +58,7 @@ run border_crop
 run border_empty
 run viewport_same_as_final
 run viewport_move
+run viewport_resolution_divider
 run viewport_state
 run viewport_stop_early
 run viewport_bad_input
