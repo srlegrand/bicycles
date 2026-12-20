@@ -195,6 +195,14 @@ def update_kind(depsgraph):
     again when what differs cannot change in place."""
     shading_kind = transform = settings = False
     materials = {u.id.original.name for u in depsgraph.updates if isinstance(u.id, bpy.types.Material)}
+    # Hair curves whose data was updated for its shading only: Blender updates
+    # a Curves object's geometry when one of its materials is edited, its
+    # Curves data only for shading (their points edited update the data's
+    # geometry too).
+    curves_shaded = {u.id.original.name for u in depsgraph.updates
+                     if isinstance(u.id, bpy.types.Curves) and not u.is_updated_geometry}
+    curves_edited = {u.id.original.name for u in depsgraph.updates
+                     if isinstance(u.id, bpy.types.Curves) and u.is_updated_geometry}
     for u in depsgraph.updates:
         idb = u.id
         if isinstance(idb, bpy.types.Object):
@@ -203,19 +211,25 @@ def update_kind(depsgraph):
             if idb.type == 'LIGHT':
                 shading_kind = True
                 continue
+            if u.is_updated_geometry and idb.type == 'CURVES' and not u.is_updated_transform and \
+                    idb.data is not None and idb.data.original.name in curves_shaded and \
+                    idb.data.original.name not in curves_edited and _slot_materials(idb) & materials:
+                # A Curves object using an edited material: changed in place.
+                shading_kind = True
+                continue
             if u.is_updated_geometry:
                 return "scene"
-            if idb.type not in sync.MESH_TYPES and idb.type != 'EMPTY' and not u.is_updated_transform:
-                # A type the addon does not render (Curves objects, ALab's
-                # whiskers among them, point clouds, armatures): its own
-                # settings change nothing the viewport shows. Blender updates
-                # it with every other object when one is hidden or shown.
+            if idb.type not in sync.RENDER_TYPES and idb.type != 'EMPTY' and not u.is_updated_transform:
+                # A type the addon does not render (point clouds, armatures):
+                # its own settings change nothing the viewport shows. Blender
+                # updates it with every other object when one is hidden or
+                # shown.
                 continue
             if u.is_updated_transform:
                 transform = True
             elif _slot_materials(idb) & materials:
                 shading_kind = True
-            elif idb.type in sync.MESH_TYPES or idb.type == 'EMPTY':
+            elif idb.type in sync.RENDER_TYPES or idb.type == 'EMPTY':
                 # One of its own settings (Object Info colour, pass index,
                 # visibility and the rest; an instancer's, which its
                 # instances take): changed in place, as a move. A Fur
@@ -233,9 +247,9 @@ def update_kind(depsgraph):
             shading_kind = True
         elif isinstance(idb, bpy.types.NodeTree) and idb.bl_idname == "ShaderNodeTree":
             shading_kind = True
-        elif isinstance(idb, bpy.types.Mesh) and not u.is_updated_geometry and \
+        elif isinstance(idb, (bpy.types.Mesh, bpy.types.Curves)) and not u.is_updated_geometry and \
                 {m.name for m in idb.original.materials if m is not None} & materials:
-            # The mesh of an object using an edited material.
+            # The mesh or hair curves of an object using an edited material.
             shading_kind = True
         elif isinstance(idb, _SCENE_TYPES):
             return "scene"

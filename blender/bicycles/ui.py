@@ -250,7 +250,7 @@ class RENDER_PT_bicycles_film(BicyclesPanel, bpy.types.Panel):
 
 # Object types whose Visibility settings Bicycles renders: what Blender's
 # Cycles shows them for, and Fur objects.
-GEOMETRY_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}
+GEOMETRY_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META', 'CURVES'}
 
 
 def _is_fur(ob):
@@ -469,7 +469,8 @@ class OBJECT_PT_bicycles_shading_caustics(BicyclesPanel, bpy.types.Panel):
 
 class VIEWLAYER_PT_bicycles_filter(BicyclesPanel, bpy.types.Panel):
     """The view layer's Filter, as Blender's Cycles shows it. Curves are the
-    Fur objects; Bicycles renders no Volume or Grease Pencil objects."""
+    Fur objects and Curves objects; Bicycles renders no Volume or Grease
+    Pencil objects."""
     bl_label = "Filter"
     bl_context = "view_layer"
     bl_options = {'DEFAULT_CLOSED'}

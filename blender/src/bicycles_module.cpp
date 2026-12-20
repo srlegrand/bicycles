@@ -33,6 +33,7 @@
 #include "scene/camera.h"
 #include "scene/film.h"
 #include "scene/fur.h"
+#include "scene/hair.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/mesh.h"
@@ -1486,6 +1487,300 @@ int time_to_attr_step(const int step, const int num_steps)
 
 /* A camera description, read and checked (parse_camera) before anything is
  * changed. */
+/* Blender's hair curves (Curves objects) as a Cycles Hair: points per curve
+ * ("curve_counts"), keys ("keys", x y z per point) and radii ("radius"), at
+ * every motion step when they move ("motion_keys", "motion_radius"), linear
+ * segments or the scene's curve shape ("linear"), a material slot per curve
+ * ("curve_material", optional: Blender's Cycles 5.2.0 renders every curve of
+ * a Curves object with its first material, and the addon sends none), the UV map Blender keeps per curve
+ * ("surface_uv_coordinate", as "uv") and generic point and curve attributes.
+ * Hair Info's Intercept, Length and Random are written when a shader reads
+ * them, as Blender's Cycles writes them. Curves of fewer than 2 points and
+ * curves with a key that is not a finite number are left out, with a
+ * warning. */
+Hair *make_curves(Scene *scene,
+                  PyObject *d,
+                  const string &name,
+                  array<Node *> shaders,
+                  const int num_steps)
+{
+  vector<int> counts, curve_material;
+  vector<float> keys, radius;
+  get_buffer(d, "curve_counts", counts, 1);
+  get_buffer(d, "keys", keys, 3);
+  get_buffer(d, "radius", radius, 1);
+  const size_t nkeys = keys.size() / 3;
+  if (radius.size() != nkeys) {
+    throw InputError{"curves " + name + ": 'radius' needs one value per point"};
+  }
+  if (nkeys > size_t(INT_MAX) || counts.size() > size_t(INT_MAX)) {
+    throw InputError{"curves " + name + " are too large"};
+  }
+  size_t total = 0;
+  for (const int c : counts) {
+    if (c < 0) {
+      throw InputError{"curves " + name + ": a curve has a negative point count"};
+    }
+    total += size_t(c);
+  }
+  if (total != nkeys) {
+    throw InputError{string_printf(
+        "curves %s: the curves hold %zu points, 'keys' %zu", name.c_str(), total, nkeys)};
+  }
+  if (item(d, "curve_material")) {
+    get_buffer(d, "curve_material", curve_material, 1);
+    if (curve_material.size() != counts.size()) {
+      throw InputError{"curves " + name + ": 'curve_material' needs one value per curve"};
+    }
+  }
+  vector<vector<float>> motion_keys, motion_radius;
+  if (num_steps > 1) {
+    get_buffer_list(d, "motion_keys", motion_keys);
+    get_buffer_list(d, "motion_radius", motion_radius);
+    if (!motion_keys.empty() || !motion_radius.empty()) {
+      if (motion_keys.size() != size_t(num_steps) || motion_radius.size() != size_t(num_steps)) {
+        throw InputError{string_printf("curves %s have %zu motion steps, the render %d",
+                                       name.c_str(),
+                                       motion_keys.size(),
+                                       num_steps)};
+      }
+      for (int step = 0; step < num_steps; step++) {
+        if (motion_keys[step].size() != keys.size() || motion_radius[step].size() != nkeys) {
+          throw InputError{"curves " + name + " change their point count during the shutter"};
+        }
+      }
+    }
+  }
+
+  /* The curves kept: 2 points or more, every key finite at every step. */
+  auto finite_key = [](const vector<float> &k, const vector<float> &r, const size_t i) {
+    return std::isfinite(k[i * 3]) && std::isfinite(k[i * 3 + 1]) && std::isfinite(k[i * 3 + 2]) &&
+           std::isfinite(r[i]);
+  };
+  vector<char> keep(counts.size(), 0);
+  vector<size_t> first(counts.size(), 0);
+  size_t kept_curves = 0, kept_keys = 0, short_curves = 0, bad_curves = 0;
+  {
+    size_t k = 0;
+    for (size_t c = 0; c < counts.size(); k += size_t(counts[c]), c++) {
+      first[c] = k;
+      if (counts[c] < 2) {
+        short_curves++;
+        continue;
+      }
+      bool ok = true;
+      for (size_t i = k; ok && i < k + size_t(counts[c]); i++) {
+        ok = finite_key(keys, radius, i);
+        for (int step = 0; ok && step < int(motion_keys.size()); step++) {
+          ok = finite_key(motion_keys[step], motion_radius[step], i);
+        }
+      }
+      if (!ok) {
+        bad_curves++;
+        continue;
+      }
+      keep[c] = 1;
+      kept_curves++;
+      kept_keys += size_t(counts[c]);
+    }
+  }
+  if (short_curves > 0) {
+    LOG_WARNING << "Curves " << name << ": " << short_curves
+                << " curve(s) of fewer than 2 points left out.";
+  }
+  if (bad_curves > 0) {
+    LOG_WARNING << "Curves " << name << ": " << bad_curves
+                << " curve(s) with a point that is not a finite number left out.";
+  }
+
+  /* Hair Info is written when a shader reads it, as Blender's Cycles writes
+   * it. Read before the shaders go to the Hair: Cycles' socket setters take
+   * the array they are given and leave it empty. */
+  const size_t num_shaders = shaders.size();
+  bool need_intercept = false, need_length = false, need_random = false;
+  for (const Node *node : shaders) {
+    const Shader *shader = static_cast<const Shader *>(node);
+    need_intercept |= shader->attributes.find(ATTR_STD_CURVE_INTERCEPT);
+    need_length |= shader->attributes.find(ATTR_STD_CURVE_LENGTH);
+    need_random |= shader->attributes.find(ATTR_STD_CURVE_RANDOM);
+  }
+
+  Hair *hair = scene->create_node<Hair>();
+  hair->name = ustring(name);
+  hair->set_used_shaders(shaders);
+  hair->curve_shape = get_bool(d, "linear", false) ? CURVE_THICK_LINEAR : scene->params.hair_shape;
+  const bool use_motion = !motion_keys.empty();
+  hair->set_use_motion_blur(use_motion);
+  hair->set_motion_steps(use_motion ? num_steps : 3);
+  hair->resize_curves(int(kept_curves), int(kept_keys));
+  Attribute *attr_P = hair->attributes.find(ATTR_STD_POSITION);
+  Attribute *attr_R = hair->attributes.find(ATTR_STD_RADIUS);
+  if (use_motion) {
+    attr_P->add_motion(hair);
+    attr_R->add_motion(hair);
+  }
+  packed_float3 *P = hair->get_position_for_write();
+  float *R = hair->get_radius_for_write();
+  int *first_key = hair->get_curve_first_key().data();
+  int *curve_shader = hair->get_curve_shader().data();
+  vector<size_t> src_curve;
+  src_curve.reserve(kept_curves);
+  {
+    size_t dst = 0;
+    for (size_t c = 0; c < counts.size(); c++) {
+      if (!keep[c]) {
+        continue;
+      }
+      first_key[src_curve.size()] = int(dst);
+      const int m = curve_material.empty() ? 0 : curve_material[c];
+      curve_shader[src_curve.size()] = clamp(m, 0, int(num_shaders) - 1);
+      src_curve.push_back(c);
+      for (size_t i = first[c]; i < first[c] + size_t(counts[c]); i++, dst++) {
+        P[dst] = make_float3(keys[i * 3], keys[i * 3 + 1], keys[i * 3 + 2]);
+        R[dst] = std::max(radius[i], 0.0f);
+      }
+    }
+  }
+  if (use_motion) {
+    for (int step = 0; step < num_steps; step++) {
+      const int attr_step = time_to_attr_step(step, num_steps);
+      if (attr_step == 0) {
+        continue; /* The centre step is `keys`. */
+      }
+      packed_float3 *mP = attr_P->data_for_write<packed_float3>(attr_step);
+      float *mR = attr_R->data_for_write<float>(attr_step);
+      size_t dst = 0;
+      for (const size_t c : src_curve) {
+        for (size_t i = first[c]; i < first[c] + size_t(counts[c]); i++, dst++) {
+          const vector<float> &k = motion_keys[size_t(step)];
+          mP[dst] = make_float3(k[i * 3], k[i * 3 + 1], k[i * 3 + 2]);
+          mR[dst] = std::max(motion_radius[size_t(step)][i], 0.0f);
+        }
+      }
+    }
+  }
+  hair->tag_position_modified();
+  hair->tag_radius_modified();
+  hair->tag_curve_first_key_modified();
+  hair->tag_curve_shader_modified();
+
+  /* Hair Info, as Blender's Cycles writes it for its curves: Intercept by
+   * length along the curve (0 at the root, 1 at the tip), Length, and Random
+   * hashed from the curve's index. */
+  if (need_intercept || need_length) {
+    float *intercept = need_intercept ?
+                           hair->attributes.add(ATTR_STD_CURVE_INTERCEPT)->data_for_write<float>() :
+                           nullptr;
+    float *length = need_length ?
+                        hair->attributes.add(ATTR_STD_CURVE_LENGTH)->data_for_write<float>() :
+                        nullptr;
+    for (size_t c = 0; c < src_curve.size(); c++) {
+      const size_t k0 = size_t(first_key[c]);
+      const size_t n = size_t(counts[src_curve[c]]);
+      float along = 0.0f;
+      if (intercept) {
+        intercept[k0] = 0.0f;
+      }
+      for (size_t i = 1; i < n; i++) {
+        along += len(float3(P[k0 + i]) - float3(P[k0 + i - 1]));
+        if (intercept) {
+          intercept[k0 + i] = along;
+        }
+      }
+      if (intercept && along > 0.0f) {
+        for (size_t i = 1; i < n; i++) {
+          intercept[k0 + i] /= along;
+        }
+      }
+      if (length) {
+        length[c] = along;
+      }
+    }
+  }
+  if (need_random) {
+    float *random = hair->attributes.add(ATTR_STD_CURVE_RANDOM)->data_for_write<float>();
+    for (size_t c = 0; c < src_curve.size(); c++) {
+      random[c] = hash_uint2_to_float(uint(src_curve[c]), 0u);
+    }
+  }
+
+  /* The UV map Blender keeps per curve, and generic attributes, per point or
+   * per curve, of the curves kept. */
+  auto copy_values = [&](const vector<float> &values, const bool per_point, const int width,
+                         float *dst, const int dst_width) {
+    size_t out = 0;
+    for (const size_t c : src_curve) {
+      const size_t from = per_point ? first[c] : c;
+      const size_t n = per_point ? size_t(counts[c]) : 1;
+      for (size_t i = from; i < from + n; i++, out++) {
+        for (int w = 0; w < dst_width; w++) {
+          dst[out * dst_width + w] = w < width ? values[i * width + w] : 0.0f;
+        }
+      }
+    }
+  };
+  if (item(d, "uv")) {
+    vector<float> uv;
+    get_buffer(d, "uv", uv, 2);
+    if (uv.size() != counts.size() * 2) {
+      throw InputError{"curves " + name + ": 'uv' needs 2 values per curve"};
+    }
+    Attribute *a = hair->attributes.add(ATTR_STD_UV, ustring("surface_uv_coordinate"));
+    copy_values(uv, false, 2, reinterpret_cast<float *>(a->data_for_write<float2>()), 2);
+  }
+  if (PyObject *attrs = item(d, "attributes"); attrs != nullptr && attrs != Py_None) {
+    if (!PyList_Check(attrs)) {
+      throw InputError{"curves " + name + ": 'attributes' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(attrs); i++) {
+      PyObject *a = PyList_GetItem(attrs, i);
+      const string aname = get_string(a, "name", "");
+      const string domain = get_string(a, "domain", "POINT");
+      const string type = get_string(a, "type", "FLOAT");
+      if (aname.empty() || hair->attributes.find(ustring(aname))) {
+        continue;
+      }
+      if (domain != "POINT" && domain != "CURVE") {
+        throw InputError{"curves " + name + ": attribute " + aname + " has domain " + domain};
+      }
+      const bool per_point = domain == "POINT";
+      const int width = type == "FLOAT" ? 1 : type == "FLOAT2" ? 2 : type == "FLOAT_VECTOR" ? 3 : 4;
+      vector<float> values;
+      get_buffer(a, "values", values, size_t(width));
+      if (values.size() != (per_point ? nkeys : counts.size()) * size_t(width)) {
+        throw InputError{"curves " + name + ": attribute " + aname + " has the wrong size"};
+      }
+      const AttributeElement element = per_point ? ATTR_ELEMENT_CURVE_KEY : ATTR_ELEMENT_CURVE;
+      if (width == 1) {
+        copy_values(values, per_point, 1,
+                    hair->attributes.add(ustring(aname), TypeFloat, element)->data_for_write<float>(), 1);
+      }
+      else if (width == 2) {
+        copy_values(values, per_point, 2,
+                    reinterpret_cast<float *>(
+                        hair->attributes.add(ustring(aname), TypeFloat2, element)->data_for_write<float2>()),
+                    2);
+      }
+      else if (width == 3) {
+        packed_float3 *dst =
+            hair->attributes.add(ustring(aname), TypeVector, element)->data_for_write<packed_float3>();
+        vector<float> tmp((per_point ? kept_keys : kept_curves) * 3);
+        copy_values(values, per_point, 3, tmp.data(), 3);
+        for (size_t k = 0; k < tmp.size() / 3; k++) {
+          dst[k] = make_float3(tmp[k * 3], tmp[k * 3 + 1], tmp[k * 3 + 2]);
+        }
+      }
+      else {
+        copy_values(values, per_point, 4,
+                    reinterpret_cast<float *>(
+                        hair->attributes.add(ustring(aname), TypeRGBA, element)->data_for_write<float4>()),
+                    4);
+      }
+    }
+  }
+  return hair;
+}
+
 struct CameraDesc {
   vector<Transform> matrices;
   bool ortho = false;
@@ -2098,13 +2393,53 @@ void render(PyObject *desc,
     }
   }
 
+  std::map<string, Shader *> graph_shaders;
+  /* One shader per material slot of a mesh or Curves entry; a material with
+   * a node graph is one shader, shared by every object using it. */
+  auto slot_shaders = [&](PyObject *d, const string &name) {
+    array<Node *> shaders;
+    if (PyObject *mats = item(d, "materials")) {
+      if (!PyList_Check(mats)) {
+        throw InputError{"'materials' must be a list"};
+      }
+      for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
+        PyObject *mat = PyList_GetItem(mats, k);
+        const string mat_name = get_string(mat, "name", name);
+        PyObject *g = item(mat, "graph");
+        const bool has_graph = g != nullptr && g != Py_None;
+        if (has_graph) {
+          /* One shader per material, shared by every mesh using it. */
+          Shader *&shared = graph_shaders[mat_name];
+          if (shared == nullptr) {
+            shared = scene->create_node<Shader>();
+            shared->name = ustring(mat_name);
+            set_material(scene, shared, mat, g, mat, make_float3(0.8f), 0.5f, false, "pass_index",
+                         "material " + mat_name);
+            shading.materials[mat_name].push_back(shared);
+          }
+          shaders.push_back_slow(shared);
+          continue;
+        }
+        Shader *flat = scene->create_node<Shader>();
+        flat->name = ustring(mat_name);
+        set_material(scene, flat, mat, nullptr, mat, make_float3(0.8f), 0.5f, false, "pass_index",
+                     "material " + mat_name);
+        shading.materials[mat_name].push_back(flat);
+        shaders.push_back_slow(flat);
+      }
+    }
+    if (shaders.empty()) {
+      shaders.push_back_slow(scene->default_surface);
+    }
+    return shaders;
+  };
+
   /* Meshes. An entry with "mesh_ref" (the index of an earlier entry) places
    * that entry's mesh again with its own object: instances of one object share
    * one Mesh, which Cycles builds once and instances, and the fur bound to it
    * can be shared too. */
   vector<Object *> mesh_objects;
   vector<Mesh *> mesh_nodes;
-  std::map<string, Shader *> graph_shaders;
   if (PyObject *meshes = item(desc, "meshes")) {
     if (!PyList_Check(meshes)) {
       throw InputError{"'meshes' must be a list"};
@@ -2165,43 +2500,14 @@ void render(PyObject *desc,
           }
         }
         /* One shader per material slot. */
-        array<Node *> shaders;
-        if (PyObject *mats = item(d, "materials")) {
-          if (!PyList_Check(mats)) {
-            throw InputError{"'materials' must be a list"};
-          }
-          for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
-            PyObject *mat = PyList_GetItem(mats, k);
-            const string mat_name = get_string(mat, "name", name);
-            PyObject *g = item(mat, "graph");
-            const bool has_graph = g != nullptr && g != Py_None;
-            if (has_graph) {
-              /* One shader per material, shared by every mesh using it. */
-              Shader *&shared = graph_shaders[mat_name];
-              if (shared == nullptr) {
-                shared = scene->create_node<Shader>();
-                shared->name = ustring(mat_name);
-                set_material(scene, shared, mat, g, mat, make_float3(0.8f), 0.5f, false, "pass_index",
-                             "material " + mat_name);
-                shading.materials[mat_name].push_back(shared);
-              }
-              shaders.push_back_slow(shared);
-              continue;
-            }
-            Shader *flat = scene->create_node<Shader>();
-            flat->name = ustring(mat_name);
-            set_material(scene, flat, mat, nullptr, mat, make_float3(0.8f), 0.5f, false, "pass_index",
-                         "material " + mat_name);
-            shading.materials[mat_name].push_back(flat);
-            shaders.push_back_slow(flat);
-          }
-        }
-        if (shaders.empty()) {
-          shaders.push_back_slow(scene->default_surface);
-        }
+        array<Node *> shaders = slot_shaders(d, name);
 
         mesh = scene->create_node<Mesh>();
         mesh->name = ustring(name);
+        /* Cycles' socket setters take the array they are given and leave it
+         * empty: the number of slots is kept first. Before 20/12/2026 every
+         * triangle of a mesh of several material slots took the first. */
+        const size_t num_shaders = shaders.size();
         mesh->set_used_shaders(shaders);
         mesh->resize_mesh(int(nverts), int(ntris));
         packed_float3 *P = mesh->get_position_for_write();
@@ -2211,8 +2517,10 @@ void render(PyObject *desc,
         std::copy(tris.begin(), tris.end(), mesh->get_triangles().data());
         for (size_t t = 0; t < ntris; t++) {
           mesh->get_smooth()[t] = tri_smooth.empty() ? true : tri_smooth[t] != 0;
+          /* A material index past the slots takes the last, as Blender's
+           * Cycles clamps it. */
           const int s = tri_material.empty() ? 0 : tri_material[t];
-          mesh->get_shader()[t] = (s >= 0 && size_t(s) < shaders.size()) ? s : 0;
+          mesh->get_shader()[t] = clamp(s, 0, int(num_shaders) - 1);
         }
         mesh->tag_triangles_modified();
         mesh->tag_smooth_modified();
@@ -2254,6 +2562,48 @@ void render(PyObject *desc,
         object->set_motion(motion);
       }
       mesh_objects.push_back(object);
+      if (!shading.objects.emplace(name, object).second && shading.duplicate_name.empty()) {
+        shading.duplicate_name = name;
+      }
+    }
+  }
+
+  /* Curves objects (Blender's hair curves: ALab's whiskers) as Cycles hair.
+   * An entry with "curves_ref" (the index of an earlier entry) places that
+   * entry's Hair again with its own object, as meshes are shared. */
+  vector<Hair *> curves_nodes;
+  if (PyObject *curves = item(desc, "curves"); curves != nullptr && curves != Py_None) {
+    if (!PyList_Check(curves)) {
+      throw InputError{"'curves' must be a list"};
+    }
+    for (Py_ssize_t i = 0; i < PyList_Size(curves); i++) {
+      PyObject *d = PyList_GetItem(curves, i);
+      const string name = get_string(d, "name", string_printf("curves%d", int(i)));
+      const vector<Transform> m = get_matrices(d, "matrices", num_steps);
+      Hair *hair = nullptr;
+      if (PyObject *ref = item(d, "curves_ref"); ref != nullptr && ref != Py_None) {
+        if (i == 0) {
+          throw InputError{"curves " + name + ": 'curves_ref' needs earlier curves"};
+        }
+        hair = curves_nodes[size_t(get_int(d, "curves_ref", 0, 0, long(i) - 1))];
+      }
+      else {
+        hair = make_curves(scene, d, name, slot_shaders(d, name), num_steps);
+      }
+      curves_nodes.push_back(hair);
+
+      Object *object = scene->create_node<Object>();
+      object->set_geometry(hair);
+      apply_object_settings(object, read_object_settings(d, name));
+      object->set_tfm(m[m.size() / 2]);
+      if (num_steps > 1 && m.size() > 1) {
+        array<Transform> motion;
+        motion.resize(m.size());
+        for (size_t k = 0; k < m.size(); k++) {
+          motion[k] = m[k];
+        }
+        object->set_motion(motion);
+      }
       if (!shading.objects.emplace(name, object).second && shading.duplicate_name.empty()) {
         shading.duplicate_name = name;
       }

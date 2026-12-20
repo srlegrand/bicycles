@@ -15,6 +15,9 @@ import numpy as np
 from . import passes, shading
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}
+# Object types the addon renders as objects of their own: meshes and Curves
+# objects (hair curves, rendered as Cycles hair).
+RENDER_TYPES = MESH_TYPES | {'CURVES'}
 # The key of the set of mesh objects a scene left out (no ray sees them) among
 # a Rendered viewport's placements (scene_description, transform_description).
 LEFT_OUT = ("left out",)
@@ -187,6 +190,84 @@ def evaluated_positions(obj_eval):
         return mesh_positions(mesh)
     finally:
         obj_eval.to_mesh_clear()
+
+
+# Curves objects (Blender's hair curves: ALab's whiskers, imported from USD
+# BasisCurves) render as Cycles hair. Their built-in attributes, which Hair
+# Info, the keys and the curve shape already carry, are not passed on as
+# generic attributes.
+CURVES_BUILTIN = {"position", "radius", "curve_type", "cyclic", "nurbs_order", "nurbs_weight", "knots_mode",
+                  "resolution", "handle_left", "handle_right", "handle_type_left", "handle_type_right", "tilt",
+                  "normal_mode", "material_index", "custom_normal", "surface_uv_coordinate"}
+# Blender's curve type of a poly curve (the `curve_type` attribute).
+CURVE_TYPE_POLY = 1
+# Radius of a point when the Curves have no `radius` attribute, as Blender's
+# Cycles renders them (checked against Cycles in Blender 5.2.0, 20/12/2026).
+CURVES_DEFAULT_RADIUS = 0.005
+# Generic attribute types passed on, with the values each point or curve has.
+CURVES_ATTRIBUTE_TYPES = {"FLOAT": ("value", 1), "FLOAT2": ("vector", 2), "FLOAT_VECTOR": ("vector", 3),
+                          "FLOAT_COLOR": ("color", 4), "BYTE_COLOR": ("color", 4)}
+
+
+def curves_keys(curves):
+    """Positions (x, y, z per point) and radii of a Curves data block."""
+    n = len(curves.points)
+    co = np.empty(n * 3, dtype=np.float32)
+    if n:
+        curves.position_data.foreach_get("vector", co)
+    radius = curves.attributes.get("radius")
+    if radius is not None and radius.domain == 'POINT' and radius.data_type == 'FLOAT':
+        r = np.empty(n, dtype=np.float32)
+        if n:
+            radius.data.foreach_get("value", r)
+    else:
+        r = np.full(n, CURVES_DEFAULT_RADIUS, dtype=np.float32)
+    return co, r
+
+
+def curves_data(obj_eval):
+    """Points per curve, positions, radii, shape and generic attributes of an evaluated Curves object, as Blender's Cycles
+    renders it: every curve through its control points as a Catmull-Rom curve
+    (Bezier and NURBS curves too), or as linear segments when its first curve
+    is a poly curve (seen in Cycles in Blender 5.2.0, 20/12/2026). None for
+    Curves without points."""
+    curves = obj_eval.data
+    if curves is None or len(curves.curves) == 0 or len(curves.points) == 0:
+        return None
+    nc, n = len(curves.curves), len(curves.points)
+    offsets = np.empty(nc + 1, dtype=np.int32)
+    curves.curve_offset_data.foreach_get("value", offsets)
+    counts = np.diff(offsets).astype(np.int32)
+    co, radius = curves_keys(curves)
+    linear = False
+    ctype = curves.attributes.get("curve_type")
+    if ctype is not None:
+        types = np.empty(nc, dtype=np.int8)
+        ctype.data.foreach_get("value", types)
+        linear = int(types[0]) == CURVE_TYPE_POLY
+    # Every curve renders with the object's first material, as in Blender's
+    # Cycles 5.2.0, whatever the curves' `material_index` (checked
+    # 20/12/2026).
+    d = {"curve_counts": counts, "keys": co, "radius": radius, "linear": linear}
+    attrs = []
+    for a in curves.attributes:
+        if a.name in CURVES_BUILTIN or a.name.startswith(".") or a.domain not in {'POINT', 'CURVE'}:
+            continue
+        kind = CURVES_ATTRIBUTE_TYPES.get(a.data_type)
+        if kind is None:
+            continue
+        member, width = kind
+        size = n if a.domain == 'POINT' else nc
+        values = np.empty(size * width, dtype=np.float32)
+        a.data.foreach_get(member, values)
+        attrs.append({"name": a.name, "domain": a.domain, "type": a.data_type, "values": values})
+    uv = curves.attributes.get("surface_uv_coordinate")
+    if uv is not None and uv.domain == 'CURVE' and uv.data_type == 'FLOAT2':
+        values = np.empty(nc * 2, dtype=np.float32)
+        uv.data.foreach_get("vector", values)
+        d["uv"] = values
+    d["attributes"] = attrs
+    return d
 
 
 def material_settings(mat):
@@ -617,7 +698,7 @@ def transform_description(depsgraph):
     objects, placements, entries, left_out = [], {}, {}, set()
     for inst in depsgraph.object_instances:
         ob = inst.object
-        if ob.type not in MESH_TYPES:
+        if ob.type not in MESH_TYPES and not (ob.type == 'CURVES' and view_layer.use_strand):
             continue
         d = placement(inst, view_layer, requested)
         group = instance_group(inst)
@@ -768,7 +849,7 @@ def shading_description(depsgraph):
             light.update(instance_masks(inst, view_layer))
             if any(light["visibility"]):
                 desc["lights"].append(light)
-        elif ob.type in MESH_TYPES:
+        elif ob.type in RENDER_TYPES:
             for mat in [material_override or slot.material for slot in ob.material_slots] or [material_override]:
                 material_with_graph(mat, warnings, cache)
     desc["materials"] = list(cache.values())
@@ -783,6 +864,70 @@ def shading_description(depsgraph):
         d.update(fur_material_description(fur, material_override, warnings))
         desc["furs"].append(d)
     return desc, warnings
+
+
+def curves_entry(desc, inst, key, matrices, steps, centre, per_step, view_layer, requested, material_override,
+                 warnings, materials_cache, shared_curves, placements):
+    """Adds a Curves object instance to desc["curves"]: its points per curve,
+    keys and radii (at every motion step when they move), materials and
+    generic attributes, and its placement() as a mesh object's. Instances of
+    one Curves object place one Hair again ("curves_ref")."""
+    ob = inst.object
+    settings = placement(inst, view_layer, requested)
+    if placements is not None:
+        placements[settings["name"]] = frozen(dict(settings, slots=slot_materials(ob, material_override)))
+    if not any(settings["visibility"]):
+        # As Blender's Cycles: an object no ray sees is left out.
+        if placements is not None:
+            placements[LEFT_OUT] = placements[LEFT_OUT] | {settings["name"]}
+        return
+
+    def step_motion(keys, radius):
+        """The keys and radii at every motion step when they move, else
+        None."""
+        if steps <= 1:
+            return None
+        motion_keys, motion_radius = [], []
+        for i in range(steps):
+            k = (keys, radius) if i == centre else per_step[i][1].get(key)
+            if k is None or len(k[0]) != len(keys):
+                if k is not None:
+                    warnings.append("%s changes its point count during the shutter: no deformation blur"
+                                    % ob.name)
+                return None
+            motion_keys.append(k[0])
+            motion_radius.append(k[1])
+        if any(not np.array_equal(m, keys) for m in motion_keys) or \
+                any(not np.array_equal(m, radius) for m in motion_radius):
+            return motion_keys, motion_radius
+        return None
+
+    share = (ob.original.as_pointer(), ob.data.as_pointer() if ob.data is not None else 0)
+    entry = None
+    if share in shared_curves:
+        base = desc["curves"][shared_curves[share]]
+        motion = step_motion(base["keys"], base["radius"])
+        base_motion = base.get("motion_keys")
+        if (motion is None and base_motion is None) or (
+                motion is not None and base_motion is not None
+                and all(np.array_equal(a, b) for a, b in zip(motion[0], base_motion))
+                and all(np.array_equal(a, b) for a, b in zip(motion[1], base["motion_radius"]))):
+            entry = {"curves_ref": shared_curves[share]}
+    if entry is None:
+        data = curves_data(ob)
+        if data is None:
+            return
+        entry = data
+        entry["materials"] = [material_with_graph(material_override or slot.material, warnings, materials_cache)
+                              for slot in ob.material_slots] \
+            or [material_with_graph(material_override, warnings, materials_cache)]
+        motion = step_motion(data["keys"], data["radius"])
+        if motion:
+            entry["motion_keys"], entry["motion_radius"] = motion
+        shared_curves.setdefault(share, len(desc["curves"]))
+    entry.update(settings)
+    entry["matrices"] = matrices
+    desc["curves"].append(entry)
 
 
 def scene_description(engine, depsgraph, module, view=None, placements=None):
@@ -837,7 +982,7 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
         matrices, positions = {}, {}
         for inst in depsgraph.object_instances:
             ob = inst.object
-            if ob.type not in MESH_TYPES and ob.type != 'LIGHT':
+            if ob.type not in RENDER_TYPES and ob.type != 'LIGHT':
                 continue
             key = instance_key(inst)
             matrices[key] = matrix16(inst.matrix_world)
@@ -845,6 +990,8 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
                 p = evaluated_positions(ob)
                 if p is not None:
                     positions[key] = p
+            elif ob.type == 'CURVES' and i != centre and ob.data is not None:
+                positions[key] = curves_keys(ob.data)
         per_step.append((matrices, positions))
 
     # The full meshes come from the centre step.
@@ -930,6 +1077,10 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
     # Meshes made once and placed again by instances: (original object,
     # evaluated mesh) -> index in desc["meshes"].
     shared_meshes = {}
+    # The same for Curves objects: (original object, evaluated curves) ->
+    # index in desc["curves"].
+    shared_curves = {}
+    desc["curves"] = []
     desc["world"] = world_with_graph(world, warnings)
     # View Layer > Override > Material Override: every material slot of every
     # mesh and Fur object renders with it, as in Blender's Cycles.
@@ -948,6 +1099,13 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
             light.update(instance_masks(inst, view_layer))
             if any(light["visibility"]):
                 desc["lights"].append(light)
+            continue
+        if ob.type == 'CURVES':
+            # Hair curves, as Blender's Cycles renders them; the view layer's
+            # Filter > Curves off leaves them out.
+            if view_layer.use_strand:
+                curves_entry(desc, inst, key, matrices, steps, centre, per_step, view_layer, requested,
+                             material_override, warnings, materials_cache, shared_curves, placements)
             continue
         if ob.type not in MESH_TYPES:
             continue

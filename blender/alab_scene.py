@@ -234,8 +234,10 @@ def setup(a):
     for node in grey.node_tree.nodes:
         if node.type == 'BSDF_PRINCIPLED':
             node.inputs["Base Color"].default_value = (0.5, 0.5, 0.5, 1.0)
+    # The whiskers (Curves objects from the geocache's BasisCurves) too, as the
+    # Gaffer script gives every location under /root.
     for o in scene.objects:
-        if o.type == 'MESH':
+        if o.type in {'MESH', 'CURVES'}:
             o.data.materials.clear()
             o.data.materials.append(grey)
 
