@@ -5,6 +5,9 @@
 #   ./gaffer.sh --start    the same, with the interactive render started
 #   ./gaffer.sh --render   render in batch to build/gaffer-out/alab_fur.exr, no UI
 #   ./gaffer.sh --test     run the GafferBicycles tests (gaffer test GafferBicyclesTest)
+#   ./gaffer.sh --test-move  no UI: render the stoat interactively, move it (MOVE_BY skin widths, 0.3 unless
+#                          set) and time the moved stoat showing, its fur moved in place, against the same move
+#                          with the fur made again; pictures in build/gaffer-out/move
 #   --lightgroups          also put the key light and the sky in light groups key and sky, and with
 #                          --render write their light group passes (alab_fur_key.exr, alab_fur_sky.exr)
 #   --cryptomatte          also render Cryptomatte Object, Material and Asset, with --render into
@@ -34,6 +37,11 @@
 #   --skin-texture         shade the skin with its ALab surface colour textures (tiled, MIP-mapped OpenEXR
 #                          UDIMs, which Cycles reads tile by tile through its texture cache) on the
 #                          modelling mesh's UVs, instead of mid grey
+#   --move                 also put a Transform node MoveStoat on the stoat's meshes (world space, the camera
+#                          aimed where the stoat was): move the stoat with it while the interactive render
+#                          runs and the fur follows its skin in place, its keys and BVHs kept, without being
+#                          made again (the Catalogue image's bicycles:fur:/fur:made stays 1); MOVE_BY=F moves
+#                          it F times the skin's width to the right from the start
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
 # SAMPLES, WIDTH, FRAME, SKIN_POLYGONS=1 (render the skin as its polygon cage instead of subdivided),
@@ -45,11 +53,13 @@ cd "$(dirname "$0")"
 
 MODE=gui
 EXTRA=()
+MOVE=0
 for a in "$@"; do
   case "$a" in
     --start) MODE=gui; export BICYCLES_GAFFER_START=1 ;;
     --render) MODE=render ;;
     --test) MODE=test ;;
+    --test-move) MODE=testmove ;;
     --lightgroups) EXTRA+=(--lightgroups) ;;
     --aovs) EXTRA+=(--aovs) ;;
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
@@ -60,6 +70,7 @@ for a in "$@"; do
     --skin-texture) EXTRA+=(--skin-texture) ;;
     --tint) EXTRA+=(--tint) ;;
     --fur-tint) EXTRA+=(--fur-tint) ;;
+    --move) MOVE=1 ;;
     \#*) break ;;
     *) echo "unknown option $a (see the top of gaffer.sh)"; exit 1 ;;
   esac
@@ -122,6 +133,20 @@ case "$CHUNK" in
      fi ;;
 esac
 
+MOVE_BY=${MOVE_BY:-}
+if [ -n "$MOVE_BY" ]; then
+  MOVE=1
+  if ! python3 -c 'import sys; v = float(sys.argv[1]); sys.exit(0 if -10 <= v <= 10 else 1)' "$MOVE_BY" 2>/dev/null; then
+    echo "MOVE_BY must be a number from -10 to 10 (skin widths), not $MOVE_BY."; exit 1
+  fi
+fi
+if [ "$MODE" = testmove ]; then
+  # The script's stoat where it was; gaffer_move_test.py moves it MOVE_BY.
+  EXTRA+=(--move 0)
+elif [ "$MOVE" = 1 ]; then
+  EXTRA+=(--move "${MOVE_BY:-0}")
+fi
+
 OUT=$PWD/build/gaffer-out
 mkdir -p "$OUT"
 SCRIPT="$OUT/alab_fur.gfr"
@@ -140,6 +165,10 @@ if [ "$MODE" = render ]; then
   # What the render took to fit its memory budget, and the fur it rendered.
   "$GAFFER_ROOT/bin/gaffer" env oiiotool --info -v "$OUT/alab_fur.exr" 2>/dev/null | grep -E '^ *bicycles:' || true
   exit 0
+fi
+
+if [ "$MODE" = testmove ]; then
+  exec "$GAFFER_ROOT/bin/gaffer" env python "$PWD/tools/bicycles/gaffer_move_test.py" "$SCRIPT" "$OUT/move" "${MOVE_BY:-0.3}"
 fi
 
 export GAFFER_STARTUP_PATHS="$PWD/tools/bicycles/gaffer_startup${GAFFER_STARTUP_PATHS:+:$GAFFER_STARTUP_PATHS}"

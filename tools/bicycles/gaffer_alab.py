@@ -89,6 +89,8 @@ POSITIONS = {
     # --instance
     "StoatFilter": (24, 19), "Duplicate": (8, 19), "CopyFilter": (24, 14), "CopyTransform": (8, 14),
     "CopyVisibility": (24, 10),
+    # --move
+    "MoveFilter": (40, 14), "MoveStoat": (8, 12),
     # --skin-texture
     "UvMesh": (26, 35), "CopyUvs": (8, 35), "SkinColour": (42, 31), "SkinShader": (26, 31),
     "SkinAssignment": (8, 31.5),
@@ -167,6 +169,11 @@ def main():
                          "(warm on the first, cool on the copy), which the fur's shader multiplies "
                          "strand_color by; the fur's own, unlike its skin's, taken at each placement, so the "
                          "copies still share one fur")
+    ap.add_argument("--move", type=float, default=None, metavar="FRACTION",
+                    help="a Transform node MoveStoat on the first stoat's meshes, in world space, moving them "
+                         "FRACTION times the skin's width to the right as the camera sees it (0 leaves them "
+                         "where they are, the node there to move them in the UI); the fur follows its skin, "
+                         "and in an interactive render a stoat that only moves keeps its fur and BVHs")
     ap.add_argument("--strands-per-chunk", type=int, default=0,
                     help="the fur's strandsPerChunk parameter (0 leaves it out: Bicycles' default, 1,000,000); "
                          "smaller chunks let more of the fur take the degradation ladder's linear curves rung "
@@ -435,6 +442,30 @@ def main():
                     "user:tint", tint, True, "tint", flags=Gaffer.Plug.Flags.Default | Gaffer.Plug.Flags.Dynamic))
                 stoat_out = s[name]["out"]
 
+    unmoved_out = stoat_out
+    if a.move is not None:
+        # The first stoat's meshes (not a copy's) moved in world space: the
+        # fur location's own transform is not used, the fur follows its skin.
+        with Gaffer.Context(s.context()):
+            parts = ["/root/" + str(c) for c in s["Geo"]["out"].childNames("/root")]
+            skin = s["Merge"]["out"].object(SKIN)
+            skin_world = s["Merge"]["out"].fullTransform(SKIN)
+            cam_world = s["Merge"]["out"].fullTransform(CAMERA)
+        if "P" not in skin:
+            fail("no skin mesh at %s" % SKIN)
+        right = imath.V3f()
+        cam_world.multDirMatrix(imath.V3f(1, 0, 0), right)
+        right.normalize()
+        along = [(point * skin_world).dot(right) for point in skin["P"].data]
+        s["MoveFilter"] = GafferScene.PathFilter()
+        s["MoveFilter"]["paths"].setValue(IECore.StringVectorData(parts))
+        s["MoveStoat"] = GafferScene.Transform()
+        s["MoveStoat"]["in"].setInput(stoat_out)
+        s["MoveStoat"]["filter"].setInput(s["MoveFilter"]["out"])
+        s["MoveStoat"]["space"].setValue(GafferScene.Transform.Space.World)
+        s["MoveStoat"]["transform"]["translate"].setValue(right * (a.move * (max(along) - min(along))))
+        stoat_out = s["MoveStoat"]["out"]
+
     # Lights, as in bicycles_alabtest: a soft sky and a key light.
     s["Sky"] = GafferCycles.CyclesLight()
     s["Sky"].loadShader("background_light")
@@ -554,6 +585,9 @@ def main():
         s["Aim"]["targetMode"].setValue(GafferScene.Constraint.TargetMode.BoundCenter)
         if a.instance:
             s["Aim"]["targetOffset"].setValue(offset_world * 0.5)
+        if a.move is not None:
+            # Aimed where the stoat was: the camera stays as MoveStoat moves it.
+            s["Aim"]["targetScene"].setInput(unmoved_out)
         s["Aim"]["aim"].setValue(imath.V3f(0, 0, -1))
         s["Aim"]["up"].setValue(imath.V3f(0, 1, 0))
         scene_out = s["Aim"]["out"]
