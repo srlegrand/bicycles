@@ -556,15 +556,14 @@ vector<Transform> get_matrices(PyObject *dict, const char *key, const int num_st
   return r;
 }
 
-Shader *make_surface(Scene *scene,
-                     const string &name,
-                     const float3 color,
-                     const float roughness,
-                     const float metallic,
-                     const bool strand_color)
+/* The graph of a material without a node tree: a Principled BSDF of the
+ * material's colour, roughness and metallic; with `strand_color`, the groom's
+ * per-strand colour times the colour. */
+unique_ptr<ShaderGraph> surface_graph(const float3 color,
+                                      const float roughness,
+                                      const float metallic,
+                                      const bool strand_color)
 {
-  Shader *shader = scene->create_node<Shader>();
-  shader->name = ustring(name);
   unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
   PrincipledBsdfNode *bsdf = graph->create_node<PrincipledBsdfNode>();
   bsdf->set_base_color(color);
@@ -581,9 +580,7 @@ Shader *make_surface(Scene *scene,
     graph->connect(mul->output("Vector"), bsdf->input("Base Color"));
   }
   graph->connect(bsdf->output("BSDF"), graph->output()->input("Surface"));
-  shader->set_graph(std::move(graph));
-  shader->tag_update(scene);
-  return shader;
+  return graph;
 }
 
 /* One of `names`, or InputError naming the setting and the choices. */
@@ -1081,22 +1078,6 @@ void build_graph(PyObject *g, ShaderGraph *graph, vector<string> &warnings, stri
   }
 }
 
-Shader *make_graph_shader(Scene *scene, PyObject *g, const string &name, vector<string> &warnings)
-{
-  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
-  string displacement;
-  build_graph(g, graph.get(), warnings, displacement);
-  Shader *shader = scene->create_node<Shader>();
-  shader->name = ustring(name);
-  shader->set_displacement_method(displacement == "TRUE" ? DISPLACE_TRUE :
-                                  displacement == "BOTH" ? DISPLACE_BOTH :
-                                                           DISPLACE_BUMP);
-  shader->set_graph(std::move(graph));
-  shader->tag_update(scene);
-  return shader;
-}
-
-
 /* UV maps, generated coordinates and colour attributes of a mesh, for its
  * shaders. Per triangle corner, or per vertex for generated coordinates.
  * Cycles computes the tangents of UV maps itself where shaders need them. */
@@ -1464,6 +1445,233 @@ void apply_camera(
   camera->set_farclip(c.clip_end);
 }
 
+/* Fast GI Approximation: ambient occlusion tinted by the world after
+ * `ao_bounces` bounces, replacing indirect light or added to it, with World >
+ * Ambient Occlusion's factor, as Blender's Cycles. Also the world's Ambient
+ * Occlusion distance and Mist Pass. */
+void set_world_integrator(Scene *scene, PyObject *desc)
+{
+  Integrator *integrator = scene->integrator;
+  if (item(desc, "ao_distance")) {
+    integrator->set_ao_distance(max(get_float(desc, "ao_distance", 10.0f), 1e-4f));
+  }
+  const string fast_gi = get_string(desc, "fast_gi", "");
+  const float ao_factor = get_float_in(desc, "ao_factor", 1.0f, 0.0f, 1e8f);
+  const int ao_bounces = int(get_int(desc, "ao_bounces", 1, 0, 1024));
+  if (fast_gi.empty()) {
+    integrator->set_ao_factor(0.0f);
+    integrator->set_ao_additive_factor(0.0f);
+    integrator->set_ao_bounces(0);
+  }
+  else if (fast_gi == "REPLACE" || fast_gi == "ADD") {
+    integrator->set_ao_factor(fast_gi == "REPLACE" ? ao_factor : 0.0f);
+    integrator->set_ao_additive_factor(fast_gi == "ADD" ? ao_factor : 0.0f);
+    integrator->set_ao_bounces(ao_bounces);
+  }
+  else {
+    throw InputError{"'fast_gi' must be '', 'REPLACE' or 'ADD', not '" + fast_gi + "'"};
+  }
+  if (PyObject *mist = item(desc, "mist"); mist != nullptr && mist != Py_None) {
+    /* World > Mist Pass, as Blender's Cycles reads it. */
+    scene->film->set_mist_start(get_float(mist, "start", 5.0f));
+    scene->film->set_mist_depth(max(get_float(mist, "depth", 25.0f), 0.0f));
+    scene->film->set_mist_falloff(get_float(mist, "falloff", 2.0f));
+  }
+}
+
+/* desc["world"], or nullptr for none. */
+PyObject *world_of(PyObject *desc)
+{
+  PyObject *world = item(desc, "world");
+  return world == Py_None ? nullptr : world;
+}
+
+/* The world's Sampling Method: NONE, AUTOMATIC or MANUAL. */
+string world_sampling(PyObject *world)
+{
+  const string sampling = world ? get_string(world, "sampling_method", "AUTOMATIC") : "NONE";
+  if (sampling != "NONE" && sampling != "AUTOMATIC" && sampling != "MANUAL") {
+    throw InputError{"the world's 'sampling_method' must be NONE, AUTOMATIC or MANUAL, not '" +
+                     sampling + "'"};
+  }
+  return sampling;
+}
+
+/* The world's shader: its node tree, or its colour and strength, and its
+ * volume Sampling, Interpolation and Step Size. Also its light group and Ray
+ * Visibility (its shadow setting does not apply). */
+void set_world(Scene *scene, PyObject *world)
+{
+  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+  if (PyObject *g = world ? item(world, "graph") : nullptr; g != nullptr && g != Py_None) {
+    /* The world's node tree. */
+    vector<string> warnings;
+    string displacement;
+    build_graph(g, graph.get(), warnings, displacement);
+    for (const string &w : warnings) {
+      LOG_WARNING << w;
+    }
+  }
+  else {
+    const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
+    const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
+    BackgroundNode *bg = graph->create_node<BackgroundNode>();
+    bg->set_color(color);
+    bg->set_strength(strength);
+    graph->connect(bg->output("Background"), graph->output()->input("Surface"));
+  }
+  scene->default_background->set_graph(std::move(graph));
+  set_shader_settings(scene->default_background, world, "the world", true);
+  scene->default_background->tag_update(scene);
+  /* The world's light group, as Blender's Cycles. */
+  scene->background->set_lightgroup(ustring(world ? get_string(world, "lightgroup", "") : ""));
+  scene->background->set_visibility(world ? get_visibility(world, "visibility") :
+                                            uint(PATH_RAY_VISIBILITY_ALL));
+  scene->background->tag_update(scene);
+}
+
+/* The world as a light's settings: Map Resolution (Manual) or 0 (Cycles
+ * chooses), Max Bounces, caustics and shadows. */
+void set_background_light(BackgroundLight *light, PyObject *world, const string &sampling)
+{
+  light->set_use_mis(true);
+  light->set_map_resolution(
+      sampling == "MANUAL" ? int(get_int(world, "map_resolution", 1024, 4, 8192)) : 0);
+  light->set_max_bounces(int(get_int(world, "max_bounces", 1024, 0, 1024)));
+  light->set_use_caustics(get_bool(world, "is_caustics_light", false));
+  light->set_cast_shadow(get_bool(world, "use_shadows", true));
+}
+
+/* A light of Blender's type `type`: SUN, SPOT, AREA or POINT. */
+Light *create_light(Scene *scene, const string &type)
+{
+  if (type == "SUN") {
+    return scene->create_node<SunLight>();
+  }
+  if (type == "SPOT") {
+    return scene->create_node<SpotLight>();
+  }
+  if (type == "AREA") {
+    return scene->create_node<AreaLight>();
+  }
+  if (type == "POINT") {
+    return scene->create_node<PointLight>();
+  }
+  throw InputError{"unknown light type " + type};
+}
+
+/* A light's settings, with Blender's units: colour times power, through a
+ * white emission of strength 1. `light` is of the type create_light() made for
+ * `type`. */
+void set_light(Light *light, const string &type, PyObject *l)
+{
+  if (type == "SUN") {
+    static_cast<SunLight *>(light)->set_angle(get_float(l, "angle", 0.0f));
+  }
+  else if (type == "SPOT") {
+    SpotLight *spot = static_cast<SpotLight *>(light);
+    spot->set_radius(get_float(l, "radius", 0.0f));
+    spot->set_angle(get_float(l, "spot_size", 0.785f));
+    spot->set_smooth(get_float(l, "spot_blend", 0.15f));
+    spot->set_is_sphere(get_bool(l, "is_sphere", true));
+  }
+  else if (type == "AREA") {
+    AreaLight *area = static_cast<AreaLight *>(light);
+    area->set_sizeu(get_float(l, "size_x", 1.0f));
+    area->set_sizev(get_float(l, "size_y", 1.0f));
+    area->set_ellipse(get_bool(l, "ellipse", false));
+    area->set_spread(get_float(l, "spread", M_PI_F));
+    /* A portal guides the world's sampling and does not emit. */
+    area->set_is_portal(get_bool(l, "is_portal", false));
+  }
+  else if (type == "POINT") {
+    PointLight *point = static_cast<PointLight *>(light);
+    point->set_radius(get_float(l, "radius", 0.0f));
+    point->set_is_sphere(get_bool(l, "is_sphere", true));
+  }
+  light->set_strength(get_float3(l, "color", one_float3()) * get_float(l, "energy", 10.0f));
+  light->set_cast_shadow(get_bool(l, "cast_shadow", true));
+  light->set_use_mis(get_bool(l, "use_mis", true));
+  /* Blender's Cycles' own light settings, and Normalize. */
+  light->set_max_bounces(int(get_int(l, "max_bounces", 1024, 0, 1024)));
+  light->set_use_caustics(get_bool(l, "is_caustics_light", false));
+  light->set_normalize(get_bool(l, "normalize", true));
+}
+
+/* A light's object: its names, light group, visibility and transform. */
+void set_light_object(Object *object, PyObject *l, const Transform &tfm)
+{
+  object->name = ustring(get_string(l, "name", "light"));
+  object->set_asset_name(ustring(get_string(l, "asset_name", object->name.string())));
+  object->set_lightgroup(ustring(get_string(l, "lightgroup", "")));
+  /* A light lights shadow catchers when it is one itself, as in Blender's
+   * Cycles (lights are by default). */
+  set_object_visibility(object, l);
+  object->set_tfm(tfm);
+}
+
+/* A material's shader from its description: its node tree, or a Principled
+ * BSDF of its colour, roughness and metallic (with `strand_color`, times the
+ * groom's per-strand colour); its pass index and Settings. `settings` holds
+ * the Settings (the material itself for meshes, "material_settings" for
+ * fur). */
+void set_material(Scene *scene,
+                  Shader *shader,
+                  PyObject *mat,
+                  PyObject *graph_desc,
+                  PyObject *settings,
+                  const float3 default_color,
+                  const float default_roughness,
+                  const bool strand_color,
+                  const char *pass_index_key,
+                  const string &owner)
+{
+  if (graph_desc != nullptr && graph_desc != Py_None) {
+    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+    vector<string> warnings;
+    string displacement;
+    build_graph(graph_desc, graph.get(), warnings, displacement);
+    for (const string &w : warnings) {
+      LOG_WARNING << w;
+    }
+    shader->set_displacement_method(displacement == "TRUE" ? DISPLACE_TRUE :
+                                    displacement == "BOTH" ? DISPLACE_BOTH :
+                                                             DISPLACE_BUMP);
+    shader->set_graph(std::move(graph));
+  }
+  else {
+    shader->set_graph(surface_graph(get_float3(mat, "color", default_color),
+                                    get_float(mat, "roughness", default_roughness),
+                                    get_float(mat, "metallic", 0.0f),
+                                    strand_color));
+  }
+  shader->set_pass_id(int(get_int(mat, pass_index_key, 0, 0, INT_MAX)));
+  set_shader_settings(shader, settings, owner, false);
+  shader->tag_update(scene);
+}
+
+/* What a Rendered viewport's session can change in place: the shaders of
+ * materials (by name; a material without a node tree has a shader per mesh),
+ * of furs (by fur name), the lights in the order the description gave them,
+ * and the world as a light. */
+struct ViewportShading {
+  std::map<string, vector<Shader *>> materials;
+  struct Fur {
+    Shader *shader = nullptr;
+    bool strand_color = false;
+  };
+  std::map<string, Fur> furs;
+  struct LightNodes {
+    string type;
+    string name;
+    Light *light = nullptr;
+    Object *object = nullptr;
+  };
+  vector<LightNodes> lights;
+  bool has_lights = false;
+  BackgroundLight *background_light = nullptr;
+};
+
 /* A Rendered viewport: an interactive session, kept while the view moves
  * (viewport_view resets it with the new camera) and stopped when the scene
  * changes or the viewport closes. */
@@ -1482,6 +1690,8 @@ struct ViewportSession {
   bool stopped = false;
   /* The last line of g_recent_log handed to the addon. */
   uint64_t log_seen = 0;
+  /* What viewport_update changes in place. */
+  ViewportShading shading;
 };
 
 /* Releases the GIL for its lifetime when `on`. */
@@ -1620,9 +1830,6 @@ void render(PyObject *desc,
   scene->integrator->set_sample_clamp_indirect(get_float(desc, "clamp_indirect", 10.0f));
   scene->integrator->set_use_adaptive_sampling(get_bool(desc, "use_adaptive_sampling", true));
   scene->integrator->set_adaptive_threshold(max(get_float(desc, "adaptive_threshold", 0.01f), 0.0f));
-  if (item(desc, "ao_distance")) {
-    scene->integrator->set_ao_distance(max(get_float(desc, "ao_distance", 10.0f), 1e-4f));
-  }
   /* Render > Volumes, with Blender's limits: Biased is ray marching, with its
    * Step Rate and Max Steps. */
   scene->integrator->set_volume_ray_marching(get_bool(desc, "volume_ray_marching", false));
@@ -1649,32 +1856,10 @@ void render(PyObject *desc,
     integrator->set_use_light_tree(get_bool(desc, "use_light_tree", true));
     integrator->set_light_sampling_threshold(
         get_float_in(desc, "light_sampling_threshold", 0.01f, 0.0f, 1.0f));
-    /* Fast GI Approximation: ambient occlusion tinted by the world after
-     * `ao_bounces` bounces, replacing indirect light or added to it, with
-     * World > Ambient Occlusion's factor, as Blender's Cycles. */
-    const string fast_gi = get_string(desc, "fast_gi", "");
-    const float ao_factor = get_float_in(desc, "ao_factor", 1.0f, 0.0f, 1e8f);
-    const int ao_bounces = int(get_int(desc, "ao_bounces", 1, 0, 1024));
-    if (fast_gi.empty()) {
-      integrator->set_ao_factor(0.0f);
-      integrator->set_ao_additive_factor(0.0f);
-      integrator->set_ao_bounces(0);
-    }
-    else if (fast_gi == "REPLACE" || fast_gi == "ADD") {
-      integrator->set_ao_factor(fast_gi == "REPLACE" ? ao_factor : 0.0f);
-      integrator->set_ao_additive_factor(fast_gi == "ADD" ? ao_factor : 0.0f);
-      integrator->set_ao_bounces(ao_bounces);
-    }
-    else {
-      throw InputError{"'fast_gi' must be '', 'REPLACE' or 'ADD', not '" + fast_gi + "'"};
-    }
   }
-  if (PyObject *mist = item(desc, "mist"); mist != nullptr && mist != Py_None) {
-    /* World > Mist Pass, as Blender's Cycles reads it. */
-    scene->film->set_mist_start(get_float(mist, "start", 5.0f));
-    scene->film->set_mist_depth(max(get_float(mist, "depth", 25.0f), 0.0f));
-    scene->film->set_mist_falloff(get_float(mist, "falloff", 2.0f));
-  }
+  /* Fast GI Approximation, the world's Ambient Occlusion distance and Mist
+   * Pass. */
+  set_world_integrator(scene, desc);
 
   /* Film > Transparent, as Blender's Cycles: the world is left out of the
    * Combined pass's colour and alpha, and with Transparent Glass so are
@@ -1704,51 +1889,19 @@ void render(PyObject *desc,
   }
 
   /* World. */
+  ViewportShading shading;
   {
-    PyObject *world = item(desc, "world");
-    if (world == Py_None) {
-      world = nullptr;
-    }
-    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
-    if (PyObject *g = world ? item(world, "graph") : nullptr; g != nullptr && g != Py_None) {
-      /* The world's node tree. */
-      vector<string> warnings;
-      string displacement;
-      build_graph(g, graph.get(), warnings, displacement);
-      for (const string &w : warnings) {
-        LOG_WARNING << w;
-      }
-    }
-    else {
-      const float3 color = world ? get_float3(world, "color", make_float3(0.05f)) : make_float3(0.05f);
-      const float strength = world ? get_float(world, "strength", 1.0f) : 1.0f;
-      BackgroundNode *bg = graph->create_node<BackgroundNode>();
-      bg->set_color(color);
-      bg->set_strength(strength);
-      graph->connect(bg->output("Background"), graph->output()->input("Surface"));
-    }
-    scene->default_background->set_graph(std::move(graph));
-    /* The world's volume Sampling, Interpolation and Step Size. */
-    set_shader_settings(scene->default_background, world, "the world", true);
-    scene->default_background->tag_update(scene);
+    PyObject *world = world_of(desc);
+    set_world(scene, world);
     /* The world as a light, as Blender's Cycles makes it for any world unless
      * its Sampling Method is None: importance sampled through a map of
      * Map Resolution (Manual) or of a size Cycles chooses (Auto). Cycles turns
      * the sampling off for a world that does not vary, unless a portal needs
      * it. */
-    const string sampling = world ? get_string(world, "sampling_method", "AUTOMATIC") : "NONE";
-    if (sampling != "NONE" && sampling != "AUTOMATIC" && sampling != "MANUAL") {
-      throw InputError{"the world's 'sampling_method' must be NONE, AUTOMATIC or MANUAL, not '" +
-                       sampling + "'"};
-    }
+    const string sampling = world_sampling(world);
     if (sampling != "NONE") {
       BackgroundLight *light = scene->create_node<BackgroundLight>();
-      light->set_use_mis(true);
-      light->set_map_resolution(
-          sampling == "MANUAL" ? int(get_int(world, "map_resolution", 1024, 4, 8192)) : 0);
-      light->set_max_bounces(int(get_int(world, "max_bounces", 1024, 0, 1024)));
-      light->set_use_caustics(get_bool(world, "is_caustics_light", false));
-      light->set_cast_shadow(get_bool(world, "use_shadows", true));
+      set_background_light(light, world, sampling);
       /* The light emits through the world's shader. */
       array<Node *> used_shaders;
       used_shaders.push_back_slow(scene->default_background);
@@ -1760,15 +1913,11 @@ void render(PyObject *desc,
       /* As Blender's Cycles: the world lights shadow catchers. */
       object->set_is_shadow_catcher(true);
       object->set_geometry(light);
+      shading.background_light = light;
     }
     /* The view layer's Filter > Environment: off, the world neither shows
      * nor lights, as Blender's Cycles. */
     scene->background->set_use_shader(get_bool(desc, "use_sky", true));
-    /* The world's light group, as Blender's Cycles. */
-    scene->background->set_lightgroup(ustring(world ? get_string(world, "lightgroup", "") : ""));
-    /* The world's Ray Visibility (its shadow setting does not apply). */
-    scene->background->set_visibility(world ? get_visibility(world, "visibility") :
-                                              uint(PATH_RAY_VISIBILITY_ALL));
   }
 
   /* Lights, with Blender's units: colour times power, through a white
@@ -1789,62 +1938,20 @@ void render(PyObject *desc,
     if (!PyList_Check(lights)) {
       throw InputError{"'lights' must be a list"};
     }
+    shading.has_lights = true;
     for (Py_ssize_t i = 0; i < PyList_Size(lights); i++) {
       PyObject *l = PyList_GetItem(lights, i);
       const string type = get_string(l, "type", "POINT");
       const vector<Transform> m = get_matrices(l, "matrices", num_steps);
-      Light *light = nullptr;
-      if (type == "SUN") {
-        SunLight *sun = scene->create_node<SunLight>();
-        sun->set_angle(get_float(l, "angle", 0.0f));
-        light = sun;
-      }
-      else if (type == "SPOT") {
-        SpotLight *spot = scene->create_node<SpotLight>();
-        spot->set_radius(get_float(l, "radius", 0.0f));
-        spot->set_angle(get_float(l, "spot_size", 0.785f));
-        spot->set_smooth(get_float(l, "spot_blend", 0.15f));
-        spot->set_is_sphere(get_bool(l, "is_sphere", true));
-        light = spot;
-      }
-      else if (type == "AREA") {
-        AreaLight *area = scene->create_node<AreaLight>();
-        area->set_sizeu(get_float(l, "size_x", 1.0f));
-        area->set_sizev(get_float(l, "size_y", 1.0f));
-        area->set_ellipse(get_bool(l, "ellipse", false));
-        area->set_spread(get_float(l, "spread", M_PI_F));
-        /* A portal guides the world's sampling and does not emit. */
-        area->set_is_portal(get_bool(l, "is_portal", false));
-        light = area;
-      }
-      else if (type == "POINT") {
-        PointLight *point = scene->create_node<PointLight>();
-        point->set_radius(get_float(l, "radius", 0.0f));
-        point->set_is_sphere(get_bool(l, "is_sphere", true));
-        light = point;
-      }
-      else {
-        throw InputError{"unknown light type " + type};
-      }
-      light->set_strength(get_float3(l, "color", one_float3()) * get_float(l, "energy", 10.0f));
-      light->set_cast_shadow(get_bool(l, "cast_shadow", true));
-      light->set_use_mis(get_bool(l, "use_mis", true));
-      /* Blender's Cycles' own light settings, and Normalize. */
-      light->set_max_bounces(int(get_int(l, "max_bounces", 1024, 0, 1024)));
-      light->set_use_caustics(get_bool(l, "is_caustics_light", false));
-      light->set_normalize(get_bool(l, "normalize", true));
+      Light *light = create_light(scene, type);
+      set_light(light, type, l);
       array<Node *> shaders;
       shaders.push_back_slow(light_shader);
       light->set_used_shaders(shaders);
       Object *object = scene->create_node<Object>();
-      object->name = ustring(get_string(l, "name", "light"));
-      object->set_asset_name(ustring(get_string(l, "asset_name", object->name.string())));
-      object->set_lightgroup(ustring(get_string(l, "lightgroup", "")));
-      /* A light lights shadow catchers when it is one itself, as in Blender's
-       * Cycles (lights are by default). */
-      set_object_visibility(object, l);
+      set_light_object(object, l, m[m.size() / 2]);
       object->set_geometry(light);
-      object->set_tfm(m[m.size() / 2]);
+      shading.lights.push_back({type, object->name.string(), light, object});
     }
   }
 
@@ -1922,30 +2029,27 @@ void render(PyObject *desc,
           }
           for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
             PyObject *mat = PyList_GetItem(mats, k);
-            if (PyObject *g = item(mat, "graph"); g != nullptr && g != Py_None) {
+            const string mat_name = get_string(mat, "name", name);
+            PyObject *g = item(mat, "graph");
+            const bool has_graph = g != nullptr && g != Py_None;
+            if (has_graph) {
               /* One shader per material, shared by every mesh using it. */
-              const string mat_name = get_string(mat, "name", name);
               Shader *&shared = graph_shaders[mat_name];
               if (shared == nullptr) {
-                vector<string> warnings;
-                shared = make_graph_shader(scene, g, mat_name, warnings);
-                shared->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
-                set_shader_settings(shared, mat, "material " + mat_name, false);
-                for (const string &w : warnings) {
-                  LOG_WARNING << w;
-                }
+                shared = scene->create_node<Shader>();
+                shared->name = ustring(mat_name);
+                set_material(scene, shared, mat, g, mat, make_float3(0.8f), 0.5f, false, "pass_index",
+                             "material " + mat_name);
+                shading.materials[mat_name].push_back(shared);
               }
               shaders.push_back_slow(shared);
               continue;
             }
-            Shader *flat = make_surface(scene,
-                                        get_string(mat, "name", name),
-                                        get_float3(mat, "color", make_float3(0.8f)),
-                                        get_float(mat, "roughness", 0.5f),
-                                        get_float(mat, "metallic", 0.0f),
-                                        false);
-            flat->set_pass_id(int(get_int(mat, "pass_index", 0, 0, INT_MAX)));
-            set_shader_settings(flat, mat, "material " + get_string(mat, "name", name), false);
+            Shader *flat = scene->create_node<Shader>();
+            flat->name = ustring(mat_name);
+            set_material(scene, flat, mat, nullptr, mat, make_float3(0.8f), 0.5f, false, "pass_index",
+                         "material " + mat_name);
+            shading.materials[mat_name].push_back(flat);
             shaders.push_back_slow(flat);
           }
         }
@@ -2310,25 +2414,27 @@ void render(PyObject *desc,
         has_strand_color = !groom.strand_color.empty();
         fur->set_groom(std::move(groom));
       }
-      if (PyObject *g = item(d, "graph"); g != nullptr && g != Py_None) {
+      {
         /* The fur's material: its node tree reads the groom's strand_color
-         * through an Attribute node, as any curve attribute. */
-        vector<string> warnings;
-        /* Named after the material, as Cryptomatte Material lists it. */
-        fur->set_shader(make_graph_shader(scene, g, get_string(d, "material_name", name), warnings));
-        fur->get_shader()->set_pass_id(int(get_int(d, "material_pass_index", 0, 0, INT_MAX)));
-        set_shader_settings(fur->get_shader(), item(d, "material_settings"), "fur " + name + "'s material", false);
-        for (const string &w : warnings) {
-          LOG_WARNING << w;
-        }
-      }
-      else {
-        fur->set_shader(make_surface(scene,
-                                     name,
-                                     get_float3(d, "color", one_float3()),
-                                     get_float(d, "roughness", 1.0f),
-                                     0.0f,
-                                     has_strand_color));
+         * through an Attribute node, as any curve attribute; without one, the
+         * Fur object's colour times strand_color. Named after the material,
+         * as Cryptomatte Material lists it. */
+        PyObject *g = item(d, "graph");
+        const bool has_graph = g != nullptr && g != Py_None;
+        Shader *shader = scene->create_node<Shader>();
+        shader->name = ustring(has_graph ? get_string(d, "material_name", name) : name);
+        set_material(scene,
+                     shader,
+                     d,
+                     g,
+                     item(d, "material_settings"),
+                     one_float3(),
+                     1.0f,
+                     has_strand_color,
+                     "material_pass_index",
+                     "fur " + name + "'s material");
+        fur->set_shader(shader);
+        shading.furs[name] = {shader, has_strand_color};
       }
       FurResult r;
       r.node = fur;
@@ -2381,6 +2487,7 @@ void render(PyObject *desc,
     viewport->width = width;
     viewport->height = height;
     viewport->samples = samples;
+    viewport->shading = std::move(shading);
     viewport->session = std::move(session);
     viewport->session->reset(session_params, buffer_params);
     viewport->session->start();
@@ -2877,6 +2984,141 @@ PyObject *py_viewport_view(PyObject * /*self*/, PyObject *args)
 }
 
 /* viewport_poll(session, seq) -> dict: the latest pixels when newer than seq. */
+/* Why `desc`'s lights or world cannot change the session's in place (their
+ * number, order, names or types differ, or the world's importance sampling
+ * comes or goes), or "" when they can. */
+string viewport_update_mismatch(const ViewportShading &shading, PyObject *desc)
+{
+  PyObject *lights = item(desc, "lights");
+  if (lights != nullptr && !PyList_Check(lights)) {
+    throw InputError{"'lights' must be a list"};
+  }
+  const size_t num_lights = lights ? size_t(PyList_Size(lights)) : 0;
+  if ((lights != nullptr) != shading.has_lights || num_lights != shading.lights.size()) {
+    return string_printf("the scene's lights went from %zu to %zu", shading.lights.size(), num_lights);
+  }
+  for (size_t i = 0; i < num_lights; i++) {
+    PyObject *l = PyList_GetItem(lights, Py_ssize_t(i));
+    const ViewportShading::LightNodes &n = shading.lights[i];
+    if (get_string(l, "type", "POINT") != n.type || get_string(l, "name", "light") != n.name) {
+      return "light " + n.name + " changed its type or its place among the lights";
+    }
+  }
+  const bool sampled = world_sampling(world_of(desc)) != "NONE";
+  if (sampled != (shading.background_light != nullptr)) {
+    return "the world's Sampling Method changed to or from None";
+  }
+  return "";
+}
+
+/* Changes a Rendered viewport's materials, furs' materials, world and lights in
+ * place, the fur and every BVH kept, and starts sampling again. */
+PyObject *py_viewport_update(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr, *desc = nullptr;
+  if (!PyArg_ParseTuple(args, "OO!", &capsule, &PyDict_Type, &desc)) {
+    return nullptr;
+  }
+  ViewportSession *vp = viewport_from(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  std::unique_lock<std::mutex> lock(vp->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return PyUnicode_FromString("busy");
+  }
+  if (vp->stopped || !vp->session) {
+    PyErr_SetString(PyExc_RuntimeError, "the viewport session has stopped");
+    return nullptr;
+  }
+  Scene *scene = vp->session->scene.get();
+  /* The session's thread holds the scene while it updates it: try again at
+   * the next redraw rather than wait. */
+  std::unique_lock<thread_mutex> scene_lock(scene->mutex, std::try_to_lock);
+  if (!scene_lock.owns_lock()) {
+    return PyUnicode_FromString("busy");
+  }
+  ViewportShading &shading = vp->shading;
+  try {
+    const string mismatch = viewport_update_mismatch(shading, desc);
+    if (!mismatch.empty()) {
+      return PyUnicode_FromString(("rebuild: " + mismatch).c_str());
+    }
+    set_world_integrator(scene, desc);
+    PyObject *world = world_of(desc);
+    set_world(scene, world);
+    if (shading.background_light) {
+      set_background_light(shading.background_light, world, world_sampling(world));
+      shading.background_light->tag_update(scene);
+    }
+    if (PyObject *lights = item(desc, "lights")) {
+      for (size_t i = 0; i < shading.lights.size(); i++) {
+        PyObject *l = PyList_GetItem(lights, Py_ssize_t(i));
+        const ViewportShading::LightNodes &n = shading.lights[i];
+        const vector<Transform> m = get_matrices(l, "matrices", 1);
+        set_light(n.light, n.type, l);
+        set_light_object(n.object, l, m[m.size() / 2]);
+        n.light->tag_update(scene);
+        n.object->tag_update(scene);
+      }
+    }
+    /* Materials by name; one the session does not hold (used by no object
+     * it renders) is left out. */
+    if (PyObject *mats = item(desc, "materials"); mats != nullptr && mats != Py_None) {
+      if (!PyList_Check(mats)) {
+        throw InputError{"'materials' must be a list"};
+      }
+      for (Py_ssize_t k = 0; k < PyList_Size(mats); k++) {
+        PyObject *mat = PyList_GetItem(mats, k);
+        const string mat_name = get_string(mat, "name", "");
+        auto it = shading.materials.find(mat_name);
+        if (it == shading.materials.end()) {
+          continue;
+        }
+        PyObject *g = item(mat, "graph");
+        for (Shader *shader : it->second) {
+          set_material(scene, shader, mat, g, mat, make_float3(0.8f), 0.5f, false, "pass_index",
+                       "material " + mat_name);
+        }
+      }
+    }
+    if (PyObject *furs = item(desc, "furs"); furs != nullptr && furs != Py_None) {
+      if (!PyList_Check(furs)) {
+        throw InputError{"'furs' must be a list"};
+      }
+      for (Py_ssize_t k = 0; k < PyList_Size(furs); k++) {
+        PyObject *d = PyList_GetItem(furs, k);
+        const string name = get_string(d, "name", "");
+        auto it = shading.furs.find(name);
+        if (it == shading.furs.end()) {
+          continue;
+        }
+        /* A Hair Info attribute the new material reads and the fur has not
+         * written makes Cycles make the fur again (Shader::tag_update tags
+         * the procedurals when the shader's attributes change), its groom
+         * still bound. */
+        set_material(scene,
+                     it->second.shader,
+                     d,
+                     item(d, "graph"),
+                     item(d, "material_settings"),
+                     one_float3(),
+                     1.0f,
+                     it->second.strand_color,
+                     "material_pass_index",
+                     "fur " + name + "'s material");
+      }
+    }
+  }
+  catch (const InputError &e) {
+    PyErr_SetString(PyExc_ValueError, e.message.c_str());
+    return nullptr;
+  }
+  scene_lock.unlock();
+  vp->session->reset(vp->session_params, vp->buffer_params);
+  return PyUnicode_FromString("applied");
+}
+
 PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
 {
   PyObject *capsule = nullptr;
@@ -3032,6 +3274,18 @@ PyMethodDef methods[] = {
      "viewport_view(session, camera: dict, width, height) -> bool\n\n"
      "Moves the session's camera and size and starts sampling again. False when the\n"
      "session is busy (updating its scene, stopping): try again later."},
+    {"viewport_update",
+     py_viewport_update,
+     METH_VARARGS,
+     "viewport_update(session, shading: dict) -> str\n\n"
+     "Changes the session's materials ('materials', by name), furs' materials ('furs',\n"
+     "by fur name), world ('world', 'ao_distance', 'ao_factor', 'fast_gi',\n"
+     "'ao_bounces', 'mist') and lights ('lights', in the order the scene gave them) in\n"
+     "place, keeping the fur and the BVHs, and starts sampling again. 'applied';\n"
+     "'busy' when the session is updating its scene (try again later); or\n"
+     "'rebuild: <why>' when the lights or the world's importance sampling no longer\n"
+     "match the session's, which then needs viewport_start again. Raises ValueError\n"
+     "for a bad description, after which the session needs viewport_start again."},
     {"viewport_poll",
      py_viewport_poll,
      METH_VARARGS,
