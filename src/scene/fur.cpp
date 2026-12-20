@@ -762,6 +762,67 @@ size_t FurProcedural::follow_placements(Scene *scene)
   return moved;
 }
 
+bool FurProcedural::apply_placement_settings(Scene *scene, const size_t k, Object *object)
+{
+  const Object *place = placements_[k];
+  const OwnSettings &own = placement_own_[k];
+  object->set_visibility(fur_visibility_at(place, own));
+  object->set_use_holdout(own.holdout >= 0 ? own.holdout != 0 : place->get_use_holdout());
+  object->set_is_shadow_catcher(own.shadow_catcher >= 0 ? own.shadow_catcher != 0 :
+                                                          place->get_is_shadow_catcher());
+  if (object->is_shadow_catcher_is_modified()) {
+    scene->tag_shadow_catcher_modified();
+  }
+  object->set_asset_name(place->get_asset_name());
+  object->set_pass_id(pass_id >= 0 ? pass_id : place->get_pass_id());
+  object->set_lightgroup(own.lightgroup.empty() ? place->get_lightgroup() : own.lightgroup);
+  object->set_ao_distance(ao_distance >= 0.0f ? ao_distance : place->get_ao_distance());
+  object->set_is_caustics_caster(caustics_caster >= 0 ? caustics_caster != 0 :
+                                                        place->get_is_caustics_caster());
+  object->set_is_caustics_receiver(caustics_receiver >= 0 ? caustics_receiver != 0 :
+                                                            place->get_is_caustics_receiver());
+  /* Object Info: the fur is part of the furred object, so Alpha and Random
+   * are its skin's at this placement, Color too unless the fur has its own.
+   * Before, every fur object had colour, alpha and random 0. */
+  object->set_color(has_color(own.color) ? own.color : place->get_color());
+  object->set_alpha(place->get_alpha());
+  object->set_random_id(place->get_random_id());
+  /* Texture Coordinate From Instancer: the placement's, as the fur is part of
+   * the instanced furred object. */
+  object->set_dupli_generated(place->get_dupli_generated());
+  object->set_dupli_uv(place->get_dupli_uv());
+  /* Object attributes: the skin's at this placement, then the fur's own. */
+  vector<ParamValue> object_attributes = placement_attributes(place, own);
+  bool attributes_changed = false;
+  if (!same_attributes(object->attributes, object_attributes)) {
+    object->attributes = std::move(object_attributes);
+    object->tag_update(scene);
+    attributes_changed = true;
+  }
+  return attributes_changed || object->is_modified();
+}
+
+size_t FurProcedural::follow_placement_settings(Scene *scene)
+{
+  size_t changed = 0;
+  for (Chunk &chunk : chunks_) {
+    const size_t n = std::min(chunk.objects.size(), placements_.size());
+    for (size_t k = 0; k < n; k++) {
+      Object *object = chunk.objects[k];
+      if (apply_placement_settings(scene, k, object)) {
+        object->tag_update(scene);
+        changed++;
+      }
+    }
+  }
+  return changed;
+}
+
+bool FurProcedural::same_placements() const
+{
+  return find_placements(nullptr, nullptr) == placements_;
+}
+
 void FurProcedural::generate(Scene *scene, Progress &progress)
 {
   /* The fur's settings are taken from here on, so they no longer count as
@@ -1075,45 +1136,13 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
      * and its settings wherever the fur takes the skin's. */
     for (size_t k = 0; k < placements_.size(); k++) {
       const Object *place = placements_[k];
-      const OwnSettings &own = placement_own_[k];
       Object *object = chunk.objects[k];
       object->name = placement_names_[k];
       object->set_tfm(place->get_tfm());
       /* Socket array setters take over the array: hand over a copy. */
       array<Transform> motion = place->get_motion();
       object->set_motion(motion);
-      object->set_visibility(fur_visibility_at(place, own));
-      object->set_use_holdout(own.holdout >= 0 ? own.holdout != 0 : place->get_use_holdout());
-      object->set_is_shadow_catcher(own.shadow_catcher >= 0 ? own.shadow_catcher != 0 :
-                                                              place->get_is_shadow_catcher());
-      if (object->is_shadow_catcher_is_modified()) {
-        scene->tag_shadow_catcher_modified();
-      }
-      object->set_asset_name(place->get_asset_name());
-      object->set_pass_id(pass_id >= 0 ? pass_id : place->get_pass_id());
-      object->set_lightgroup(own.lightgroup.empty() ? place->get_lightgroup() : own.lightgroup);
-      object->set_ao_distance(ao_distance >= 0.0f ? ao_distance : place->get_ao_distance());
-      object->set_is_caustics_caster(caustics_caster >= 0 ? caustics_caster != 0 :
-                                                            place->get_is_caustics_caster());
-      object->set_is_caustics_receiver(caustics_receiver >= 0 ?
-                                           caustics_receiver != 0 :
-                                           place->get_is_caustics_receiver());
-      /* Object Info: the fur is part of the furred object, so Alpha and
-       * Random are its skin's at this placement, Color too unless the fur has
-       * its own. Before, every fur object had colour, alpha and random 0. */
-      object->set_color(has_color(own.color) ? own.color : place->get_color());
-      object->set_alpha(place->get_alpha());
-      object->set_random_id(place->get_random_id());
-      /* Texture Coordinate From Instancer: the placement's, as the fur is part
-       * of the instanced furred object. */
-      object->set_dupli_generated(place->get_dupli_generated());
-      object->set_dupli_uv(place->get_dupli_uv());
-      /* Object attributes: the skin's at this placement, then the fur's own. */
-      vector<ParamValue> object_attributes = placement_attributes(place, own);
-      if (!same_attributes(object->attributes, object_attributes)) {
-        object->attributes = std::move(object_attributes);
-        object->tag_update(scene);
-      }
+      apply_placement_settings(scene, k, object);
     }
 
     num_strands_rendered_ += chunk.count;

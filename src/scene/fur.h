@@ -407,6 +407,17 @@ class FurProcedural : public Procedural {
    * from the camera) are not chosen again, as for a camera move. Returns how
    * many of the fur's objects moved. */
   size_t follow_placements(Scene *scene);
+  /* Gives the fur's objects their placements' settings again (visibility,
+   * holdout, shadow catcher, pass index, light group, Object Info, object
+   * attributes and the rest, wherever the fur takes its skin's), as the
+   * chunks were made, and tags those that changed; the keys and the BVHs are
+   * kept. A host that changed a skin's settings in place (a Rendered
+   * viewport) calls it. Returns how many objects changed. */
+  size_t follow_placement_settings(Scene *scene);
+  /* Whether the skin and instance objects the fur would be placed on now (a
+   * placement no ray sees has no fur) are the ones it was made for. When they
+   * are not, the fur has to be made again. */
+  bool same_placements() const;
 
   /* Keeps the host data in final renders, for tests reading the fur back. */
   void set_keep_host_data(const bool keep)
@@ -415,6 +426,10 @@ class FurProcedural : public Procedural {
   }
 
  private:
+  /* Sets the fur object at placement `k` from that placement's object and
+   * the fur's own settings there, its transform aside; returns whether
+   * anything changed. */
+  bool apply_placement_settings(Scene *scene, size_t k, Object *object);
   struct Chunk {
     Hair *hair = nullptr;
     /* One object per placement (`placements_`), all sharing `hair`. */
