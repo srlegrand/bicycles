@@ -14,6 +14,11 @@
 #                          skin's, and time each edit showing with the fur kept (its chunks take the new shader
 #                          in place) against the fur grade with the fur made again; pictures in
 #                          build/gaffer-out/shader
+#   ./gaffer.sh --test-ui  drive Gaffer's UI on the stoat (under Xvfb when xvfb-run is installed, else on this
+#                          display): start, pause, move and stop the interactive render while the fur is being
+#                          made, render to the fur, point the fur at another mesh and back, and check the UI
+#                          never stops answering and Bicycles' warning shows in the InteractiveRender's
+#                          messages; screenshots and a log in build/gaffer-out/ui
 #   --lightgroups          also put the key light and the sky in light groups key and sky, and with
 #                          --render write their light group passes (alab_fur_key.exr, alab_fur_sky.exr)
 #   --cryptomatte          also render Cryptomatte Object, Material and Asset, with --render into
@@ -68,6 +73,7 @@ for a in "$@"; do
     --test) MODE=test ;;
     --test-move) MODE=testmove ;;
     --test-shader) MODE=testshader ;;
+    --test-ui) MODE=testui ;;
     --lightgroups) EXTRA+=(--lightgroups) ;;
     --aovs) EXTRA+=(--aovs) ;;
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
@@ -148,7 +154,7 @@ if [ -n "$MOVE_BY" ]; then
     echo "MOVE_BY must be a number from -10 to 10 (skin widths), not $MOVE_BY."; exit 1
   fi
 fi
-if [ "$MODE" = testmove ]; then
+if [ "$MODE" = testmove ] || [ "$MODE" = testui ]; then
   # The script's stoat where it was; gaffer_move_test.py moves it MOVE_BY.
   EXTRA+=(--move 0)
 elif [ "$MOVE" = 1 ]; then
@@ -184,4 +190,32 @@ if [ "$MODE" = testmove ]; then
 fi
 
 export GAFFER_STARTUP_PATHS="$PWD/tools/bicycles/gaffer_startup${GAFFER_STARTUP_PATHS:+:$GAFFER_STARTUP_PATHS}"
+
+if [ "$MODE" = testui ]; then
+  export GAFFER_STARTUP_PATHS="$PWD/tools/bicycles/gaffer_ui_test:$GAFFER_STARTUP_PATHS"
+  export BICYCLES_UI_TEST_OUT="$OUT/ui"
+  rm -rf "$BICYCLES_UI_TEST_OUT" && mkdir -p "$BICYCLES_UI_TEST_OUT"
+  command -v import >/dev/null || { echo "The UI test takes its screenshots with ImageMagick's import: install imagemagick and run again."; exit 1; }
+  if command -v xvfb-run >/dev/null; then
+    RUN=(xvfb-run -a -s "-screen 0 1920x1080x24")
+  elif [ -n "${DISPLAY:-}" ]; then
+    echo "xvfb-run is not installed: the UI test runs on this display ($DISPLAY); leave it alone until it is done."
+    RUN=()
+  else
+    echo "The UI test needs a display: install xvfb (it then runs headless) or run it from a desktop session."
+    exit 1
+  fi
+  set +e
+  timeout 3600 ${RUN[@]+"${RUN[@]}"} "$GAFFER_ROOT/bin/gaffer" gui "$SCRIPT"
+  CODE=$?
+  set -e
+  if [ "$CODE" = 124 ]; then
+    echo "The UI test did not finish within an hour (Gaffer hung?): see $BICYCLES_UI_TEST_OUT/ui_test.log"
+    exit 1
+  fi
+  echo "UI test log and screenshots in $BICYCLES_UI_TEST_OUT"
+  tail -n 1 "$BICYCLES_UI_TEST_OUT/ui_test.log" 2>/dev/null || true
+  exit "$CODE"
+fi
+
 exec "$GAFFER_ROOT/bin/gaffer" gui "$SCRIPT"
