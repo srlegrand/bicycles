@@ -1670,6 +1670,13 @@ struct ViewportShading {
   vector<LightNodes> lights;
   bool has_lights = false;
   BackgroundLight *background_light = nullptr;
+  /* What viewport_transforms moves in place: the mesh objects by the names
+   * the description gave them, and the furs, whose objects follow their
+   * skins. */
+  std::map<string, Object *> objects;
+  /* A name two mesh objects share: no transform can be matched to it. */
+  string duplicate_name;
+  vector<FurProcedural *> fur_nodes;
 };
 
 /* A Rendered viewport: an interactive session, kept while the view moves
@@ -2149,6 +2156,9 @@ void render(PyObject *desc,
         object->set_motion(motion);
       }
       mesh_objects.push_back(object);
+      if (!shading.objects.emplace(name, object).second && shading.duplicate_name.empty()) {
+        shading.duplicate_name = name;
+      }
     }
   }
 
@@ -2436,6 +2446,7 @@ void render(PyObject *desc,
         fur->set_shader(shader);
         shading.furs[name] = {shader, has_strand_color};
       }
+      shading.fur_nodes.push_back(fur);
       FurResult r;
       r.node = fur;
       r.name = name;
@@ -3119,6 +3130,93 @@ PyObject *py_viewport_update(PyObject * /*self*/, PyObject *args)
   return PyUnicode_FromString("applied");
 }
 
+/* Moves a Rendered viewport's mesh objects in place, by name, the furs
+ * following their skins, the meshes, the fur's keys and every object's BVH
+ * kept (only the scene's top level BVH is built again), and starts sampling
+ * again. Lights move through viewport_update. */
+PyObject *py_viewport_transforms(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr, *objects = nullptr;
+  if (!PyArg_ParseTuple(args, "OO!", &capsule, &PyList_Type, &objects)) {
+    return nullptr;
+  }
+  ViewportSession *vp = viewport_from(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  /* Read and checked whole before anything moves: a bad description leaves
+   * the session as it was. */
+  std::map<string, Transform> wanted;
+  try {
+    for (Py_ssize_t i = 0; i < PyList_Size(objects); i++) {
+      PyObject *d = PyList_GetItem(objects, i);
+      if (!PyDict_Check(d)) {
+        throw InputError{"the objects must be dicts"};
+      }
+      const string name = get_string(d, "name", "");
+      if (name.empty()) {
+        throw InputError{"an object has no name"};
+      }
+      const vector<Transform> m = get_matrices(d, "matrices", 1);
+      wanted[name] = m[0];
+    }
+  }
+  catch (const InputError &e) {
+    PyErr_SetString(PyExc_ValueError, e.message.c_str());
+    return nullptr;
+  }
+  std::unique_lock<std::mutex> lock(vp->mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return PyUnicode_FromString("busy");
+  }
+  if (vp->stopped || !vp->session) {
+    PyErr_SetString(PyExc_RuntimeError, "the viewport session has stopped");
+    return nullptr;
+  }
+  const ViewportShading &shading = vp->shading;
+  if (!shading.duplicate_name.empty()) {
+    return PyUnicode_FromString(
+        ("rebuild: two objects are named " + shading.duplicate_name).c_str());
+  }
+  for (const auto &[name, object] : shading.objects) {
+    if (wanted.find(name) == wanted.end()) {
+      return PyUnicode_FromString(("rebuild: object " + name + " is gone").c_str());
+    }
+  }
+  Scene *scene = vp->session->scene.get();
+  /* The session's thread holds the scene while it updates it: try again at
+   * the next redraw rather than wait. */
+  std::unique_lock<thread_mutex> scene_lock(scene->mutex, std::try_to_lock);
+  if (!scene_lock.owns_lock()) {
+    return PyUnicode_FromString("busy");
+  }
+  size_t moved = 0;
+  for (const auto &[name, object] : shading.objects) {
+    object->set_tfm(wanted[name]);
+    /* Viewports render without motion blur: one transform per object. */
+    array<Transform> no_motion;
+    object->set_motion(no_motion);
+    if (object->tfm_is_modified() || object->motion_is_modified()) {
+      object->tag_update(scene);
+      moved++;
+    }
+  }
+  size_t fur_moved = 0;
+  if (moved > 0) {
+    for (FurProcedural *fur : shading.fur_nodes) {
+      fur_moved += fur->follow_placements(scene);
+    }
+  }
+  scene_lock.unlock();
+  if (moved == 0) {
+    return PyUnicode_FromString("unchanged");
+  }
+  LOG_INFO << "Bicycles viewport: moved " << moved << " object(s) and " << fur_moved
+           << " fur object(s) in place.";
+  vp->session->reset(vp->session_params, vp->buffer_params);
+  return PyUnicode_FromString("applied");
+}
+
 PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
 {
   PyObject *capsule = nullptr;
@@ -3286,6 +3384,18 @@ PyMethodDef methods[] = {
      "'rebuild: <why>' when the lights or the world's importance sampling no longer\n"
      "match the session's, which then needs viewport_start again. Raises ValueError\n"
      "for a bad description, after which the session needs viewport_start again."},
+    {"viewport_transforms",
+     py_viewport_transforms,
+     METH_VARARGS,
+     "viewport_transforms(session, objects: list) -> str\n\n"
+     "Moves the session's mesh objects in place: each a dict with 'name' (the name\n"
+     "the scene description gave it) and 'matrices' (one 4x4 matrix); every object\n"
+     "of the session must be there, others are left out. Furs follow their skins,\n"
+     "their keys and the BVHs kept, and sampling starts again. 'applied';\n"
+     "'unchanged' when nothing moved; 'busy' when the session is updating its scene\n"
+     "(try again later); or 'rebuild: <why>' when an object of the session is not\n"
+     "given or two share a name, which then needs viewport_start again. Raises\n"
+     "ValueError for a bad description, leaving the session as it was."},
     {"viewport_poll",
      py_viewport_poll,
      METH_VARARGS,

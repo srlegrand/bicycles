@@ -741,6 +741,27 @@ uint FurProcedural::fur_visibility() const
   return fur_visibility_at(skin_object, own_settings(-1));
 }
 
+size_t FurProcedural::follow_placements(Scene *scene)
+{
+  size_t moved = 0;
+  for (Chunk &chunk : chunks_) {
+    const size_t n = std::min(chunk.objects.size(), placements_.size());
+    for (size_t k = 0; k < n; k++) {
+      const Object *place = placements_[k];
+      Object *object = chunk.objects[k];
+      object->set_tfm(place->get_tfm());
+      /* Socket array setters take over the array: hand over a copy. */
+      array<Transform> motion = place->get_motion();
+      object->set_motion(motion);
+      if (object->tfm_is_modified() || object->motion_is_modified()) {
+        object->tag_update(scene);
+        moved++;
+      }
+    }
+  }
+  return moved;
+}
+
 void FurProcedural::generate(Scene *scene, Progress &progress)
 {
   /* Every path below makes the chunks again or clears them. */

@@ -392,6 +392,14 @@ class FurProcedural : public Procedural {
    * a host editing the scene), the fur is made again first. Returns the bytes
    * freed. */
   size_t release_keys_before_bvh();
+  /* Moves the fur's objects to their placements' (the skin objects')
+   * current transform and motion, the keys and BVHs kept: for an interactive
+   * edit that only moved objects (the Blender addon's Rendered viewport). The
+   * chunks' shapes (the degradation ladder's linear curves, chosen by distance
+   * from the camera) are not chosen again, as for a camera move. Returns how
+   * many of the fur's objects moved. */
+  size_t follow_placements(Scene *scene);
+
   /* Keeps the host data in final renders, for tests reading the fur back. */
   void set_keep_host_data(const bool keep)
   {
