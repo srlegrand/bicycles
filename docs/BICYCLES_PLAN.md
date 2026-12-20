@@ -70,7 +70,7 @@ Status: blocked on srlegrand (binding schema and primvars, skin rest pose source
 
 ### 5a. ALab test (test only)
 Render the ALab stoat's baked USD fur through FurProcedural, bound at one frame by closest point in test code, and compare with the baked fur at other frames.
-Status: slice 3 done 19/12/2026 (see Done): bound at 1024, rendered and compared at 1044 (20 frames, another payload file); `bicycles_alabtest` renders with motion blur from version 3 files. Slice 2 done 16/12/2026 (see Done): bound at 1024, rendered and compared at 1030.
+Status: slice 4 (frames before the bind frame and the clip's last frames, payloads 1014 and 1054) in progress 20/12/2026 02:24 UTC. Slice 3 done 19/12/2026 (see Done): bound at 1024, rendered and compared at 1044 (20 frames, another payload file); `bicycles_alabtest` renders with motion blur from version 3 files. Slice 2 done 16/12/2026 (see Done): bound at 1024, rendered and compared at 1030.
 Open:
 - Other frames and gaps: frames before the bind frame (payloads 1004 and 1014) and the last ones (payload 1054, 1.9 GB) not tried. The tail tuft's secondary motion is item 8.
 - Motion blur through `bicycles_alabtest` roughly doubles the ALab render's anonymous peak (5392 against 2814 MiB at 3 motion steps, 19/12/2026) and takes the `spill` rung on the 6 GB test box with `BICYCLES_MEMORY_HEADROOM_GB=0.5`; the picture is the same.
