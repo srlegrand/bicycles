@@ -78,7 +78,9 @@ static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
     /* A BVH of its own (instanced geometry) that this update keeps as it is.
      * The scene's BVH is always built again. */
     if (geom->is_hair() && static_cast<const Hair *>(geom)->embree_shared_keys != nullptr &&
-        geom->is_instanced() && !geom->is_modified() && !geom->need_update_bvh_for_offset)
+        geom->is_instanced() &&
+        (!geom->is_modified() || static_cast<const Hair *>(geom)->keep_bvh_for_shaders) &&
+        !geom->need_update_bvh_for_offset)
     {
       still_shared = true;
     }
@@ -116,6 +118,48 @@ static bool fill_attributes_before_bvh_for_embree(const Scene *scene,
     return still_shared;
   }
   return true;
+}
+
+/* Bicycles (plan item 6, slice 16): whether the curve key table, when it is
+ * tagged for reallocation, is filled again at the size it has, a BVH kept
+ * from an earlier update reading keys from it: no hair added or removed, and
+ * every hair unchanged but for its shaders (its used shaders, its curves'
+ * shader index), its keys and their layout as they were. */
+static bool curve_key_table_keeps_size(const Scene *scene, const uint32_t update_flags)
+{
+  if (update_flags & (GeometryManager::HAIR_ADDED | GeometryManager::HAIR_REMOVED)) {
+    return false;
+  }
+  static const ustring used_shaders_socket("used_shaders");
+  static const ustring curve_shader_socket("curve_shader");
+  bool shared = false;
+  for (const Geometry *geom : scene->geometry) {
+    if (!geom->is_hair()) {
+      continue;
+    }
+    const Hair *hair = static_cast<const Hair *>(geom);
+    if (hair->need_update_rebuild || hair->need_update_bvh_for_offset ||
+        hair->host_keys_released)
+    {
+      return false;
+    }
+    for (const SocketType &socket : hair->type->inputs) {
+      if (hair->socket_is_modified(socket) && socket.name != used_shaders_socket &&
+          socket.name != curve_shader_socket)
+      {
+        return false;
+      }
+    }
+    for (const Attribute &attr : hair->attributes.attributes) {
+      if (attr.modified && (attr.std == ATTR_STD_POSITION || attr.std == ATTR_STD_RADIUS)) {
+        return false;
+      }
+    }
+    if (hair->embree_shared_keys != nullptr) {
+      shared = true;
+    }
+  }
+  return shared;
 }
 
 /* Hairs whose kept BVH shares keys the table no longer holds at that address:
@@ -1065,8 +1109,20 @@ void GeometryManager::device_update(Device *device,
     scene->object_manager->device_update_flags(device, dscene, scene, progress, false);
   }
 
-  /* Device update. */
-  device_free(device, dscene, false);
+  /* Device update. Bicycles (plan item 6, slice 16): the curve key table is
+   * filled again in place when no hair changed but for its shaders. A shader whose
+   * attribute requests change (any new shader that reads an attribute, which
+   * GafferBicycles makes at every shader edit) tags every attribute table for
+   * reallocation; freeing the curve key table moved it, and every BVH whose
+   * Embree geometry reads keys from it (plan item 3) was refitted for it: 15
+   * of the 16 s an edit to the ALab stoat's fur shader took to show. Any
+   * other change to a hair frees it as before. */
+  for (Geometry *geom : scene->geometry) {
+    if (geom->is_hair()) {
+      static_cast<Hair *>(geom)->keep_bvh_for_shaders = fur_chunk_keeps_bvh(scene, geom);
+    }
+  }
+  device_free(device, dscene, false, curve_key_table_keeps_size(scene, update_flags));
 
   const BVHLayout bvh_layout = BVHParams::best_bvh_layout(
       scene->params.bvh_layout, device->get_bvh_layout_mask(dscene->data.kernel_features));
@@ -1255,6 +1311,15 @@ void GeometryManager::device_update(Device *device,
     size_t i = 0;
     size_t num_bvh = 0;
     for (Geometry *geom : scene->geometry) {
+      /* Bicycles (plan item 6, slice 16): a fur chunk that only took a new
+       * shader keeps its BVH; the scene's BVH is built again all the same. */
+      if (geom->is_hair() && static_cast<Hair *>(geom)->keep_bvh_for_shaders) {
+        static_cast<Hair *>(geom)->keep_bvh_for_shaders = false;
+        if (!geom->need_update_bvh_for_offset) {
+          need_update_scene_bvh = true;
+          continue;
+        }
+      }
       if (geom->is_modified() || geom->need_update_bvh_for_offset) {
         need_update_scene_bvh = true;
 
@@ -1413,7 +1478,10 @@ void GeometryManager::device_update(Device *device,
   dscene->attributes_normal.clear_modified();
 }
 
-void GeometryManager::device_free(Device *device, DeviceScene *dscene, bool force_free)
+void GeometryManager::device_free(Device *device,
+                                  DeviceScene *dscene,
+                                  bool force_free,
+                                  const bool keep_curve_keys)
 {
   dscene->bvh_nodes.free_if_need_realloc(force_free);
   dscene->bvh_leaf_nodes.free_if_need_realloc(force_free);
@@ -1427,7 +1495,9 @@ void GeometryManager::device_free(Device *device, DeviceScene *dscene, bool forc
   dscene->tri_vindex.free_if_need_realloc(force_free);
   dscene->tri_verts.free_if_need_realloc(force_free);
   dscene->curves.free_if_need_realloc(force_free);
-  dscene->curve_keys.free_if_need_realloc(force_free);
+  if (force_free || !keep_curve_keys || dscene->curve_keys.size() == 0) {
+    dscene->curve_keys.free_if_need_realloc(force_free);
+  }
   dscene->curve_segments.free_if_need_realloc(force_free);
   dscene->points.free_if_need_realloc(force_free);
   dscene->points_shader.free_if_need_realloc(force_free);

@@ -268,7 +268,14 @@ class GeometryManager {
   /* Device Updates */
   void device_update_preprocess(Device *device, Scene *scene, Progress &progress);
   void device_update(Device *device, DeviceScene *dscene, Scene *scene, Progress &progress);
-  void device_free(Device *device, DeviceScene *dscene, bool force_free);
+  /* Bicycles (plan item 6, slice 16): with `keep_curve_keys`, the curve key
+   * table is not freed when it is to be filled again: it keeps its address
+   * when it is filled at the same size (device_vector::alloc), so BVHs whose
+   * Embree geometry reads keys from it (plan item 3) are kept. */
+  void device_free(Device *device,
+                   DeviceScene *dscene,
+                   bool force_free,
+                   bool keep_curve_keys = false);
 
   /* Updates */
   void tag_update(Scene *scene, const uint32_t flag);

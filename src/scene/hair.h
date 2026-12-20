@@ -104,6 +104,11 @@ class Hair : public Geometry {
    * (`FurProcedural::release_keys_before_bvh`). The attributes keep their size
    * and motion steps but hold no data; the bounds computed before stay. */
   bool host_keys_released = false;
+  /* Bicycles (plan item 6, slice 16): set at the start of a geometry update
+   * for a fur chunk whose only change is its shaders (fur_chunk_keeps_bvh),
+   * read before the attribute tables are filled (filling them marks every
+   * attribute modified): its BVH is kept. */
+  bool keep_bvh_for_shaders = false;
 
   /* Keys of one motion step in the device tables: with the extra keys when
    * padded. */
