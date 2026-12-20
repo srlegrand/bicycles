@@ -143,19 +143,27 @@ class CaptureOutputDriver : public OutputDriver {
     if (!progressive || tile.size.x <= 0 || tile.size.y <= 0) {
       return false;
     }
+    /* A viewport's first passes after a view move (and every pass with a
+     * pixel size above 1) render at a lower resolution: the pixels come at
+     * that size, to be drawn over the tile's whole size. The buffer is the
+     * tile's size, as Cycles writes into it. */
+    const int2 pass_size = make_int2(clamp(tile.pass_size.x, 1, tile.size.x),
+                                     clamp(tile.pass_size.y, 1, tile.size.y));
     vector<float> part(size_t(tile.size.x) * size_t(tile.size.y) * 4);
     if (!tile.get_pass_pixels("combined", 4, part.data())) {
       return false;
     }
+    part.resize(size_t(pass_size.x) * size_t(pass_size.y) * 4);
     std::lock_guard<std::mutex> lock(update_mutex);
     update_pixels.swap(part);
-    update_rect = make_int4(tile.offset.x, tile.offset.y, tile.size.x, tile.size.y);
+    update_rect = make_int4(tile.offset.x, tile.offset.y, pass_size.x, pass_size.y);
+    update_size = tile.size;
     update_seq++;
     return true;
   }
 
   /* Takes the latest partial result if it is newer than `seq`. */
-  bool take_update(uint64_t &seq, int4 &rect, vector<float> &r_pixels)
+  bool take_update(uint64_t &seq, int4 &rect, vector<float> &r_pixels, int2 *r_size = nullptr)
   {
     std::lock_guard<std::mutex> lock(update_mutex);
     if (update_seq == seq) {
@@ -163,6 +171,9 @@ class CaptureOutputDriver : public OutputDriver {
     }
     seq = update_seq;
     rect = update_rect;
+    if (r_size) {
+      *r_size = update_size;
+    }
     r_pixels.swap(update_pixels);
     update_pixels.clear();
     return true;
@@ -198,6 +209,9 @@ class CaptureOutputDriver : public OutputDriver {
   std::mutex update_mutex;
   vector<float> update_pixels;
   int4 update_rect = make_int4(0, 0, 0, 0);
+  /* The size the update's pixels cover: its rect's size, or larger when they
+   * were rendered at a lower resolution. */
+  int2 update_size = make_int2(0, 0);
   uint64_t update_seq = 0;
 };
 
@@ -1555,11 +1569,16 @@ void render(PyObject *desc,
   SessionParams session_params;
   /* A viewport renders as Blender's Cycles renders its viewport: an
    * interactive session that waits for the next view once its samples are
-   * done. Every pixel at full resolution from the first sample (no resolution
-   * divider). */
+   * done. After each reset (a view move) its first passes render at a lower
+   * resolution, as Cycles' render scheduler chooses from the time a sample
+   * takes, down to Performance > Viewport > Pixel Size (`pixel_size`, 1, 2, 4
+   * or 8, Blender's `get_preview_pixel_size`). `resolution_divider` False
+   * renders every pixel from the first pass. Final renders: every pixel. */
   session_params.background = viewport == nullptr;
   session_params.headless = viewport == nullptr && get_bool(desc, "headless", false);
-  session_params.use_resolution_divider = false;
+  session_params.use_resolution_divider = viewport != nullptr &&
+                                          get_bool(desc, "resolution_divider", true);
+  session_params.pixel_size = viewport != nullptr ? int(get_int(desc, "pixel_size", 1, 1, 8)) : 1;
   session_params.samples = samples;
   session_params.threads = threads;
   if (viewport && tile_size > 0) {
@@ -2882,8 +2901,9 @@ PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
   string error = vp->session->progress.get_error_message();
   uint64_t new_seq = seq;
   int4 rect = make_int4(0, 0, 0, 0);
+  int2 full = make_int2(0, 0);
   vector<float> pixels;
-  const bool fresh = vp->capture->take_update(new_seq, rect, pixels) &&
+  const bool fresh = vp->capture->take_update(new_seq, rect, pixels, &full) &&
                      pixels.size() == size_t(rect.z) * size_t(rect.w) * 4;
   /* Done once the render of the latest view has finished (Cycles' status
    * still says "Rendering Done" for a while after a reset). */
@@ -2944,10 +2964,18 @@ PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
       return nullptr;
     }
     PyObject *rr = Py_BuildValue("(iiii)", rect.x, rect.y, rect.z, rect.w);
+    /* The size the pixels cover: rect's own, or larger when they were
+     * rendered at a lower resolution (the resolution divider). */
+    PyObject *fs = Py_BuildValue("(ii)", max(full.x, rect.z), max(full.y, rect.w));
     PyDict_SetItemString(r, "pixels", bytes);
     PyDict_SetItemString(r, "rect", rr);
+    if (fs) {
+      PyDict_SetItemString(r, "size", fs);
+    }
     Py_DECREF(bytes);
     Py_XDECREF(rr);
+    Py_XDECREF(fs);
+    PyErr_Clear();
   }
   return r;
 }

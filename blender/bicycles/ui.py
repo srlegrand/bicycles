@@ -35,7 +35,6 @@ class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
         sub.prop(s, "adaptive_threshold", text="")
         layout.prop(s, "samples")
         layout.prop(s, "seed")
-        layout.prop(s, "threads")
         # The Rendered viewport's own, as Blender's Cycles has them.
         layout.separator()
         row = layout.row(heading="Viewport Noise Threshold")
@@ -171,9 +170,37 @@ class RENDER_PT_bicycles_volumes(BicyclesPanel, bpy.types.Panel):
             layout.prop(s, "volume_max_steps", text="Max Steps")
 
 
+class RENDER_PT_bicycles_performance(BicyclesPanel, bpy.types.Panel):
+    """Performance, as Blender's Cycles lays it out: Threads, then Memory and
+    Viewport."""
+    bl_label = "Performance"
+    bl_context = "render"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.prop(context.scene.bicycles, "threads")
+
+
+class RENDER_PT_bicycles_performance_viewport(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Viewport"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_performance"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        # The Rendered viewport's lowest resolution: its passes after a view
+        # move start lower and end at this pixel size, as Blender's Cycles.
+        layout.prop(context.scene.render, "preview_pixel_size", text="Pixel Size")
+
+
 class RENDER_PT_bicycles_memory(BicyclesPanel, bpy.types.Panel):
     bl_label = "Memory"
     bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_performance"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -788,7 +815,8 @@ def unregister():
 classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_sampling_lights, RENDER_PT_bicycles_light_paths,
            RENDER_PT_bicycles_light_paths_max_bounces, RENDER_PT_bicycles_light_paths_clamping,
            RENDER_PT_bicycles_light_paths_caustics, RENDER_PT_bicycles_light_paths_fast_gi,
-           RENDER_PT_bicycles_volumes, RENDER_PT_bicycles_memory, RENDER_PT_bicycles_motion_blur,
+           RENDER_PT_bicycles_volumes, RENDER_PT_bicycles_performance, RENDER_PT_bicycles_memory,
+           RENDER_PT_bicycles_performance_viewport, RENDER_PT_bicycles_motion_blur,
            RENDER_PT_bicycles_film, WORLD_PT_bicycles_settings, WORLD_PT_bicycles_settings_volume,
            WORLD_PT_bicycles_ray_visibility,
            DATA_PT_bicycles_light, DATA_PT_bicycles_light_settings, VIEWLAYER_PT_bicycles_filter,

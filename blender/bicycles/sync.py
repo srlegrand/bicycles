@@ -536,6 +536,25 @@ def render_border(r, width, height):
     return np.array([x0, y0, x1 - x0, y1 - y0], dtype=np.int32)
 
 
+_PIXEL_SIZES = {'1': 1, '2': 2, '4': 4, '8': 8}
+
+
+def preview_pixel_size(engine, scene):
+    """Performance > Viewport > Pixel Size as Blender's Cycles takes it: the
+    render engine's get_preview_pixel_size (Automatic follows the interface's
+    pixel size), or, without an engine (tests), the setting itself."""
+    if engine is not None and hasattr(engine, "get_preview_pixel_size"):
+        try:
+            return max(1, min(8, int(engine.get_preview_pixel_size(scene))))
+        except (TypeError, ValueError, RuntimeError):
+            pass
+    size = _PIXEL_SIZES.get(scene.render.preview_pixel_size)
+    if size is None:
+        # Automatic, as Blender: 2 on a high DPI display, else 1.
+        size = 2 if bpy.context.preferences.system.pixel_size > 1.5 else 1
+    return size
+
+
 def scene_description(engine, depsgraph, module, view=None):
     """The dict module.render() takes. Raises SyncError for a scene that cannot
     render. With `view` (a Rendered viewport: its camera, width and height, see
@@ -655,7 +674,10 @@ def scene_description(engine, depsgraph, module, view=None):
         # The viewport's own samples and noise threshold (Sampling >
         # Viewport), the whole region, no tiles, no passes: Combined only, as
         # Blender's Cycles draws its viewport.
+        # Its first passes after each view move at a lower resolution, as
+        # Blender's Cycles, down to Performance > Viewport > Pixel Size.
         desc.update({"border": None, "tile_size": 0, "headless": False, "samples": int(settings.preview_samples),
+                     "pixel_size": preview_pixel_size(engine, scene), "resolution_divider": True,
                      "use_adaptive_sampling": bool(settings.use_preview_adaptive_sampling),
                      "adaptive_threshold": float(settings.preview_adaptive_threshold),
                      "passes": [], "lightgroups": [], "cryptomatte": {"types": [], "layers": 0}})

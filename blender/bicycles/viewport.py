@@ -132,7 +132,10 @@ def settings_signature(depsgraph):
     furs = tuple((ob.name, _props(ob.bicycles_fur)) for ob in scene.objects
                  if getattr(ob, "bicycles_fur", None) is not None and ob.bicycles_fur.enabled)
     r = scene.render
-    return (scene.frame_current, _props(scene.bicycles), _props(getattr(view_layer, "bicycles", None)), furs,
+    # Performance > Viewport > Pixel Size (Automatic follows the interface's
+    # pixel size): a new session, as in Blender's Cycles.
+    pixel_size = (r.preview_pixel_size, bpy.context.preferences.system.pixel_size)
+    return (scene.frame_current, pixel_size, _props(scene.bicycles), _props(getattr(view_layer, "bicycles", None)), furs,
             r.film_transparent, view_layer.samples, view_layer.use_sky, view_layer.use_solid,
             view_layer.material_override.name if view_layer.material_override else "",
             scene.world.name if scene.world else "", view_layer.world_override.name
@@ -254,8 +257,15 @@ class ViewportState:
         self.status = ""
         self.done = False
         self.seq = 0
-        self.frame = None  # (width, height, float32 RGBA pixels)
+        # (width, height, float32 RGBA pixels, drawn width, drawn height): the
+        # drawn size is larger while the session renders at a lower
+        # resolution.
+        self.frame = None
         self.frame_new = False
+        # The frames taken since the session started or the view last moved
+        # (the first 32): (width, height, drawn width, drawn height, seconds
+        # after).
+        self.frames_since_reset = []
         self.view = None  # the view the session renders
         self.reset_time = 0.0
         self.seq_at_reset = 0
@@ -325,6 +335,7 @@ class ViewportState:
                 self.view = view_key(view)
                 self.seq = 0
                 self.seq_at_reset = 0
+                self.frames_since_reset = []
                 self.log = []
                 self.reset_time = time.monotonic()
         if session is not None:
@@ -371,6 +382,7 @@ class ViewportState:
                 self.view = key
                 self.reset_time = now
                 self.seq_at_reset = self.seq
+                self.frames_since_reset = []
                 self.done = False
         r = module.viewport_poll(session, self.seq)
         if r is None:
@@ -384,10 +396,17 @@ class ViewportState:
         self.done = bool(r.get("done")) and self.view == key
         if "pixels" in r:
             x, y, w, h = r["rect"]
+            # The size the pixels cover: larger than w x h while the session
+            # renders at a lower resolution (its first passes after a view
+            # move, or a pixel size above 1).
+            full_w, full_h = r.get("size", (w, h))
             self.seq = r["seq"]
             if x == 0 and y == 0 and w > 0 and h > 0:
-                self.frame = (w, h, r["pixels"])
+                self.frame = (w, h, r["pixels"], max(full_w, w), max(full_h, h))
                 self.frame_new = True
+                if len(self.frames_since_reset) < 32:
+                    self.frames_since_reset.append((w, h, max(full_w, w), max(full_h, h),
+                                                    time.monotonic() - self.reset_time))
 
 
 def stop_all():
@@ -405,11 +424,13 @@ class ViewportDraw:
         self.texture = None
         self.size = None
 
-    def update(self, w, h, pixels):
+    def update(self, w, h, pixels, full_w=None, full_h=None):
+        """A frame of w x h pixels, drawn over full_w x full_h (larger when it
+        was rendered at a lower resolution)."""
         import gpu
         data = gpu.types.Buffer('FLOAT', w * h * 4, np.frombuffer(pixels, dtype=np.float32))
         self.texture = gpu.types.GPUTexture((w, h), format='RGBA16F', data=data)
-        self.size = (w, h)
+        self.size = (full_w or w, full_h or h)
 
     def draw(self):
         if self.texture is None:
