@@ -70,6 +70,7 @@ run viewport_updates
 run viewport_update_kind
 run viewport_inplace
 run viewport_inplace_wrong
+run viewport_lights
 run viewport_move_objects
 run viewport_move_instances
 run viewport_move_wrong

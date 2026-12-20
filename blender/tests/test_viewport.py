@@ -10,6 +10,7 @@ viewport_poll, viewport_stop) and the addon's ViewportState. The UI itself is
 tried by viewport_ui.sh under Xvfb."""
 
 import gc
+import math
 import os
 import threading
 import time
@@ -799,6 +800,148 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         st.start(desc, view, files)
         return module, st
 
+    def kind_and_update(state, fn):
+        """Runs `fn`, then updates the state as the addon does for the
+        update_kind Blender's updates give, and for a change of
+        shading_signature (the world's and lights' own settings, which
+        Blender changes without an update): the shading in place, then the
+        move. Returns (kind, shading result, move result)."""
+        seen = []
+        sig = viewport.shading_signature(bpy.context.evaluated_depsgraph_get())
+
+        def handler(sc, dg):
+            seen.append(viewport.update_kind(dg))
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+        try:
+            fn()
+            bpy.context.view_layer.update()
+        finally:
+            bpy.app.handlers.depsgraph_update_post.remove(handler)
+        got = [k for k in seen if k is not None]
+        if viewport.shading_signature(bpy.context.evaluated_depsgraph_get()) != sig:
+            got.append("shading")
+        if "scene" in got:
+            return "scene", None, None
+        kind = " ".join(k for k in ("shading", "transform", "object") if any(k in g for g in got)) or None
+        shade = shading_update(state) if kind and "shading" in kind else None
+        move = move_update(state) if kind and ("transform" in kind or "object" in kind) else None
+        return kind, shade, move
+
+    if case == "viewport_lights":
+        # Lights added, hidden, shown, renamed, of another type and removed
+        # while the viewport renders, and the world's importance sampling
+        # turned off and on: changed in place (no new build, the fur and the
+        # BVHs kept), each giving the picture a new session gives for the
+        # edited scene. A light added in a furred scene used to build the
+        # whole scene again.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        # A world that varies, so it is importance sampled (Cycles leaves a
+        # world of one colour unsampled): its Sampling Method shows.
+        wt = scene.world.node_tree
+        grad = wt.nodes.new("ShaderNodeTexGradient")
+        ramp = wt.nodes.new("ShaderNodeMix")
+        ramp.data_type = 'RGBA'
+        ramp.inputs["A"].default_value = (0.02, 0.02, 0.03, 1.0)
+        ramp.inputs["B"].default_value = (1.5, 1.3, 1.0, 1.0)
+        wt.links.new(grad.outputs["Fac"], ramp.inputs["Factor"])
+        wt.links.new(ramp.outputs["Result"], wt.nodes["Background"].inputs["Color"])
+        bpy.context.view_layer.update()
+        view = scene_view(scene, 160, 120)
+        module, state = placed_state(scene, view)
+        before = state_frame(state, view)
+        steps = {}
+        prev = [before]
+
+        def edit(name, fn, changes=True, move="unchanged"):
+            t0 = time.monotonic()
+            kind, shade, move_result = kind_and_update(state, fn)
+            f = state_frame(state, view)
+            seconds = round(time.monotonic() - t0, 2)
+            ref = fresh_frame(scene, view)
+            steps[name] = {"kind": kind, "shading": shade, "move": move_result, "move_want": move, "seconds": seconds,
+                           "diff_to_fresh": float(np.abs(f - ref).mean()) if f is not None and ref is not None
+                           else None,
+                           "change": float(np.abs(f - prev[0]).mean()) if f is not None and prev[0] is not None
+                           else None, "changes": changes}
+            prev[0] = f
+
+        def add_light():
+            bpy.ops.object.light_add(type='POINT', location=(-2.0, -2.5, 1.5))
+            ob = bpy.context.active_object
+            ob.name = "rim"
+            ob.data.energy = 400.0
+            ob.data.color = (1.0, 0.4, 0.2)
+        edit("light added", add_light)
+        rim = scene.objects["rim"]
+        # Disable in Renders: the viewport still shows the light, as Blender's
+        # Cycles' viewport does; only a final render leaves it out.
+        edit("light disabled in renders", lambda: setattr(rim, "hide_render", True), changes=False)
+        edit("light enabled in renders", lambda: setattr(rim, "hide_render", False), changes=False)
+        edit("light hidden in viewport", lambda: setattr(rim, "hide_viewport", True))
+        edit("light shown in viewport", lambda: setattr(rim, "hide_viewport", False))
+        edit("light renamed", lambda: setattr(rim, "name", "rim_renamed"), changes=False, move=None)
+        def to_spot():
+            rim.data.type = 'SPOT'
+            # Aimed at the furred skin.
+            rim.rotation_mode = 'QUATERNION'
+            rim.rotation_quaternion = (-rim.location).to_track_quat('-Z', 'Y')
+            rim.data.spot_size = math.radians(50.0)
+        edit("light retyped", to_spot, move=None)
+        # Every ray visibility off: left out of the scene, as Blender's Cycles
+        # leaves it out.
+        edit("light unseen", lambda: [setattr(rim, a, False) for a in (
+            "visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission",
+            "visible_volume_scatter", "visible_shadow")], move=None)
+        edit("light seen", lambda: [setattr(rim, a, True) for a in (
+            "visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission",
+            "visible_volume_scatter", "visible_shadow")], move=None)
+        # A setting of the addon's own, which Blender changes without a
+        # depsgraph update (shading_signature): the picture checked against a
+        # new session's, not for a change (this scene shows none).
+        edit("light max bounces", lambda: setattr(rim.data.bicycles, "max_bounces", 0), changes=False, move=None)
+        edit("light removed", lambda: bpy.data.objects.remove(rim))
+        rim = None
+        edit("world sampling none", lambda: setattr(scene.world.bicycles, "sampling_method", 'NONE'), move=None)
+        edit("world sampling auto", lambda: setattr(scene.world.bicycles, "sampling_method", 'AUTOMATIC'),
+             move=None)
+        # Two lights at once, one of them a copy sharing the other's light.
+        def add_two():
+            add_light()
+            a = bpy.context.active_object
+            b = a.copy()
+            b.location = (2.0, -2.5, 1.5)
+            scene.collection.objects.link(b)
+        edit("two lights added", add_two)
+        # The wrong way: lights added, hidden and removed 20 times in a row
+        # while the session renders, without waiting for it. Each applies (or
+        # is busy and applies at the next try), never a crash, and the last
+        # picture is a new session's.
+        rapid = []
+        for i in range(20):
+            fn = (add_light, lambda: setattr(bpy.context.active_object, "hide_viewport", True),
+                  lambda: bpy.data.objects.remove(bpy.context.active_object))[i % 3]
+            kind, shade, move_result = kind_and_update(state, fn)
+            rapid.append(shade)
+            time.sleep((0.0, 0.01, 0.05)[i % 3])
+        last = state_frame(state, view)
+        rapid_diff = float(np.abs(last - fresh_frame(scene, view)).mean()) if last is not None else None
+        builds = state.builds
+        state.stop()
+        res = {"steps": steps, "builds": builds, "updates": state.updates, "rapid": rapid,
+               "rapid_diff_to_fresh": rapid_diff}
+        bad = {}
+        for k, v in steps.items():
+            good = v["shading"] == "applied" and v["move"] == v["move_want"] and \
+                v["kind"] is not None and "scene" not in v["kind"] and \
+                v["diff_to_fresh"] is not None and v["diff_to_fresh"] < 1e-3 and \
+                (not v["changes"] or v["change"] > 1e-5)
+            if not good:
+                bad[k] = v
+        res["bad"] = bad
+        ok = before is not None and builds == 1 and not bad and all(r == "applied" for r in rapid) and \
+            rapid_diff is not None and rapid_diff < 1e-3
+        return ok, "", res
+
     if case == "viewport_move_objects":
         # Objects moved while the viewport renders move in place: no new
         # build, the fur follows its skin (its keys and BVHs kept), and the
@@ -973,15 +1116,16 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         run("cube seen again", lambda: [setattr(cube, a, True) for a in (
             "visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow",
             "visible_volume_scatter")])
-        # Blender updates the collections with a holdout change, so the addon
-        # builds the scene again for it ("scene"); changed in place, it gives
-        # a new session's picture too.
-        run("cube holdout", lambda: setattr(cube, "is_holdout", True), kind_want="scene")
+        # Blender updates the collections with a holdout change: the lights
+        # are matched again and the move compares the objects ("shading
+        # object"); changed in place, it gives a new session's picture.
+        run("cube holdout", lambda: setattr(cube, "is_holdout", True), kind_want="shading object")
         run("skin colour and move", lambda: (setattr(skin, "color", (0.2, 0.3, 0.9, 1.0)),
                                              setattr(skin, "location", (0.3, 0.0, 0.2))))
         run("skin pass index", lambda: setattr(skin, "pass_index", 3), changes=False)
-        run("skin holdout", lambda: setattr(skin, "is_holdout", True), want="rebuild", kind_want="scene")
-        run("skin holdout off", lambda: setattr(skin, "is_holdout", False), want="rebuild", kind_want="scene")
+        run("skin holdout", lambda: setattr(skin, "is_holdout", True), want="rebuild", kind_want="shading object")
+        run("skin holdout off", lambda: setattr(skin, "is_holdout", False), want="rebuild",
+            kind_want="shading object")
         run("nothing", lambda: None, want="unchanged", changes=False)
         bpy.app.handlers.depsgraph_update_post.remove(handler)
         builds = sum(1 for v in steps.values() if v["result"] == "rebuild") + 1
@@ -1247,10 +1391,12 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         return ok, "", res
 
     if case == "viewport_inplace_wrong":
-        # The wrong way: lights added, the world's importance sampling turned
-        # off, bad descriptions, a stopped session, a session not built yet,
-        # a fur rendering bald, 20 updates in a row. Each is a rebuild, a
-        # Python error or applied, never a crash, and the session keeps
+        # The wrong way: lights renamed, retyped and added straight through
+        # the module, two lights of one name, an unknown light type, the
+        # world's importance sampling turned off, bad descriptions, a stopped
+        # session, a session not built yet, a fur rendering bald, 20 updates
+        # in a row. Each is a rebuild, a Python error or applied, never a
+        # crash; a bad description changes nothing, and the session keeps
         # rendering.
         scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials(strands=100)
         view = scene_view(scene, 160, 120)
@@ -1279,13 +1425,26 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             session, dict(good, world=dict(good["world"], sampling_method="SOMETIMES"))))
         expect("not a dict", TypeError, lambda: module.viewport_update(session, []))
         expect("capsule", TypeError, lambda: module.viewport_update(object(), good))
+        # An unknown light type after a good second light: nothing changes,
+        # the second light is not made.
+        expect("unknown light type", ValueError, lambda: module.viewport_update(
+            session, dict(good, lights=[good["lights"][0], dict(good["lights"][0], name="laser", type="LASER")])))
         checks["unknown material"] = module.viewport_update(
             session, dict(good, materials=[{"name": "no_such_material", "color": (1, 0, 0)}]))
-        checks["light renamed"] = module.viewport_update(
-            session, dict(good, lights=[dict(good["lights"][0], name="other")]))
-        checks["light retyped"] = module.viewport_update(
-            session, dict(good, lights=[dict(good["lights"][0], type="SUN")]))
-        checks["no lights key"] = module.viewport_update(session, {k: v for k, v in good.items() if k != "lights"})
+        def until_not_busy(d):
+            # An applied update starts the session updating its scene, which
+            # makes the next call busy for a moment.
+            t0 = time.monotonic()
+            while True:
+                r = module.viewport_update(session, d)
+                if r != "busy" or time.monotonic() - t0 > 30:
+                    return r
+                time.sleep(0.02)
+        checks["light renamed"] = until_not_busy(dict(good, lights=[dict(good["lights"][0], name="other")]))
+        checks["light retyped"] = until_not_busy(dict(good, lights=[dict(good["lights"][0], type="SUN")]))
+        checks["two lights one name"] = until_not_busy(
+            dict(good, lights=[good["lights"][0], dict(good["lights"][0], type="SPOT")]))
+        checks["no lights key"] = until_not_busy({k: v for k, v in good.items() if k != "lights"})
         # Still renders after the bad calls, and a good update applies.
         checks["good after bad"] = shading_update(state)
         after_bad = state_frame(state, view)
@@ -1299,16 +1458,18 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             time.sleep((0.0, 0.01, 0.05)[i % 3])
         last = state_frame(state, view)
         rapid_diff = float(np.abs(last - fresh_frame(scene, view)).mean()) if last is not None else None
-        # A second light: the scene is built again.
+        # A second light, then removed, and the world's importance sampling
+        # off: changed in place, the picture a new session's.
         bpy.ops.object.light_add(type='POINT', location=(2.0, -2.0, 3.0))
         bpy.context.view_layer.update()
         checks["light added"] = shading_update(state)
-        checks["light added reason"] = state.rebuild_reason
         bpy.data.objects.remove(bpy.context.active_object)
         scene.world.bicycles.sampling_method = 'NONE'
         bpy.context.view_layer.update()
         checks["world sampling none"] = shading_update(state)
-        checks["world sampling reason"] = state.rebuild_reason
+        sampling_none = state_frame(state, view)
+        sampling_none_diff = float(np.abs(sampling_none - fresh_frame(scene, view)).mean()) \
+            if sampling_none is not None else None
         builds = state.builds
         state.stop()
         # A stopped session, and a state whose scene is still being built.
@@ -1334,20 +1495,27 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         bpy.context.view_layer.update()
         checks["bald"] = shading_update(st3)
         bald = state_frame(st3, view)
+        # A light added to it in place, and the session stopped at once, while
+        # it updates its scene for the light.
+        bpy.ops.object.light_add(type='POINT', location=(-2.0, -2.0, 2.0))
+        bpy.context.view_layer.update()
+        checks["bald light"] = shading_update(st3)
         st3.stop()
-        res = {"checks": checks, "rapid": rapid, "rapid_diff_to_fresh": rapid_diff, "builds": builds}
+        res = {"checks": checks, "rapid": rapid, "rapid_diff_to_fresh": rapid_diff, "builds": builds,
+               "sampling_none_diff_to_fresh": sampling_none_diff}
         errors_ok = all(checks[k].startswith("ok") for k in (
             "lights not a list", "materials not a list", "bad graph", "bad light matrices", "bad world sampling",
-            "not a dict", "capsule", "stopped session"))
+            "not a dict", "capsule", "stopped session", "unknown light type"))
         ok = errors_ok and checks["unknown material"] == "applied" and \
-            checks["light renamed"].startswith("rebuild") and checks["light retyped"].startswith("rebuild") and \
+            checks["light renamed"] == "applied" and checks["light retyped"] == "applied" and \
+            checks["two lights one name"] == "applied" and \
             checks["no lights key"].startswith("rebuild") and checks["good after bad"] == "applied" and \
             after_bad is not None and all(r == "applied" for r in rapid) and rapid_diff is not None and \
-            rapid_diff < 1e-3 and checks["light added"] == "rebuild" and "lights" in checks["light added reason"] and \
-            checks["world sampling none"] == "rebuild" and "Sampling" in checks["world sampling reason"] and \
-            checks["after stop"] == "rebuild" and \
+            rapid_diff < 1e-3 and checks["light added"] == "applied" and \
+            checks["world sampling none"] == "applied" and sampling_none_diff is not None and \
+            sampling_none_diff < 1e-3 and checks["after stop"] == "rebuild" and \
             checks["while building"] == "busy" and checks["no session"] == "rebuild" and \
-            checks["bald"] == "applied" and bald is not None and builds == 1
+            checks["bald"] == "applied" and bald is not None and checks["bald light"] == "applied" and builds == 1
         return ok, "", res
 
     if case == "viewport_update_kind":
@@ -1400,6 +1568,23 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         other = bpy.data.materials.new("other")
         step("material slot added", lambda: skin.data.materials.append(other))
         step("hide light", lambda: setattr(light, "hide_render", True))
+        step("show light", lambda: setattr(light, "hide_render", False))
+        step("light hidden in viewport", lambda: setattr(light, "hide_viewport", True))
+        step("light shown in viewport", lambda: setattr(light, "hide_viewport", False))
+        step("light added", lambda: bpy.ops.object.light_add(type='SPOT', location=(2.0, 2.0, 2.0)))
+        spot = bpy.context.active_object
+        step("light renamed", lambda: setattr(spot, "name", "spot_renamed"))
+        step("light retyped", lambda: setattr(spot.data, "type", 'AREA'))
+        step("light removed", lambda: bpy.data.objects.remove(spot))
+        step("skin holdout", lambda: setattr(skin, "is_holdout", True))
+        step("mesh added", lambda: bpy.ops.mesh.primitive_cube_add(location=(3.0, 0.0, 0.0)))
+        # A Curves object (the addon renders none, as ALab's whiskers): a
+        # light hidden with it in the scene still changes in place.
+        curves = bpy.data.objects.new("whisker", bpy.data.hair_curves.new("whisker"))
+        scene.collection.objects.link(curves)
+        bpy.context.view_layer.update()
+        step("light hidden beside Curves", lambda: setattr(light, "hide_viewport", True))
+        step("Curves object colour", lambda: setattr(curves, "color", (1, 0, 0, 1)))
         bpy.app.handlers.depsgraph_update_post.remove(handler)
         res = kinds
         want = {"select": None, "camera move": None, "skin material colour": "shading",
@@ -1408,10 +1593,21 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
                 "world colour": "shading", "world ao distance": "shading", "skin move": "transform",
                 "fur object move": "transform", "skin move and colour edit": "shading transform",
                 "skin colour": "object", "skin pass index": "object", "skin camera visibility": "object",
-                # A Fur object's own settings reach the viewport through
-                # settings_signature, not the depsgraph.
-                "fur object colour": "scene", "fur strand step": None,
-                "skin vertex": "scene", "material slot added": "scene", "hide light": "scene"}
+                # A Fur object's own settings: the move compares them with
+                # the session's (and builds the scene again); its fur
+                # settings reach the viewport through settings_signature, not
+                # the depsgraph.
+                "fur object colour": "object", "fur strand step": None,
+                "skin vertex": "scene", "material slot added": "scene",
+                # Blender updates the collections, and every object, when an
+                # object is added, removed, hidden or shown or a holdout
+                # changes: the lights change in place, the move compares the
+                # rest.
+                "hide light": "shading object", "show light": "shading object",
+                "light hidden in viewport": "shading object", "light shown in viewport": "shading object",
+                "light added": "shading object", "light renamed": "shading", "light retyped": "shading",
+                "light removed": "shading object", "skin holdout": "shading object", "mesh added": "scene",
+                "light hidden beside Curves": "shading object", "Curves object colour": None}
         res["wrong"] = {k: kinds.get(k) for k, v in want.items() if kinds.get(k) != v}
         ok = not res["wrong"]
         return ok, "", res

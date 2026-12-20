@@ -442,6 +442,51 @@ class Driver:
                   hidden=self.hidden,
                   first_picture_seconds=round(frames[0][4], 2) if frames else None,
                   done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
+            # A warm rim light added beside the furred character: the lights
+            # change in place, the fur and the BVHs kept.
+            self.updates, self.before_light = s.updates, px.copy()
+            self.add_rim_light(scene)
+            area.tag_redraw()
+            self.next("light")
+            return 0.5
+
+        if self.stage in ("light", "light_hidden"):
+            s = self.wait_done()
+            if s is None or s.updates == self.updates:
+                if self.timed_out():
+                    check("a light added or hidden changes in place" if self.stage == "light" else
+                          "a light hidden changes in place", False,
+                          status=[x.status for x in states()], updates=[x.updates for x in states()],
+                          builds=[x.builds for x in states()], rebuild=[x.rebuild_reason for x in states()])
+                    return self.end()
+                return 0.1
+            px = self.frame_of(s)
+            seconds = time.monotonic() - self.t0
+            frames = list(s.frames_since_reset)
+            same = s.generation == self.generation and s.builds == self.builds and \
+                s.updates == self.updates + 1 and not s.error
+            if self.stage == "light":
+                screenshot("viewport_light.png")
+                diff = float(np.abs(px[:, :, :3] - self.before_light[:, :, :3]).mean())
+                check("a light added changes in place", same and diff > 1e-3,
+                      generation=s.generation, first=self.generation, builds=s.builds, updates=s.updates,
+                      diff=diff, first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                      done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
+                # Hidden again (Disable in Viewports; Disable in Renders
+                # leaves it in the viewport, as in Blender's Cycles): the
+                # picture before it.
+                self.updates, self.light_diff = s.updates, diff
+                scene.objects["bicycles_ui_rim"].hide_viewport = True
+                area.tag_redraw()
+                self.next("light_hidden")
+                return 0.5
+            screenshot("viewport_light_hidden.png")
+            back = float(np.abs(px[:, :, :3] - self.before_light[:, :, :3]).mean())
+            check("a light hidden changes in place, giving the picture before it", same and back < 1e-3,
+                  generation=s.generation, first=self.generation, builds=s.builds, updates=s.updates,
+                  diff_to_before_light=back, light_diff=self.light_diff,
+                  first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                  done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
             self.edit(scene)
             area.tag_redraw()
             self.next("edit")
@@ -554,6 +599,28 @@ class Driver:
         nt.links.new(next(x for x in tint.outputs if x.identifier == "Result_Color"), base)
         light = next(o for o in scene.objects if o.type == 'LIGHT')
         light.data.energy *= 0.6
+
+    def add_rim_light(self, scene):
+        """A warm point light beside the furred character, between it and
+        the camera's left, about as strong there as the scene's key."""
+        skin = self.fur(scene).bicycles_fur.skin
+        corners = [skin.matrix_world @ Vector(c) for c in skin.bound_box]
+        lo = Vector([min(c[i] for c in corners) for i in range(3)])
+        hi = Vector([max(c[i] for c in corners) for i in range(3)])
+        center, size = (lo + hi) * 0.5, (hi - lo).length
+        cam = scene.camera.matrix_world
+        right = cam.to_3x3() @ Vector((1.0, 0.0, 0.0))
+        toward = (cam.translation - center).normalized()
+        up = cam.to_3x3() @ Vector((0.0, 1.0, 0.0))
+        location = center + (toward * 0.6 - right * 0.8 + up * 0.3).normalized() * size
+        data = bpy.data.lights.new("bicycles_ui_rim", 'POINT')
+        data.color = (1.0, 0.45, 0.2)
+        data.shadow_soft_size = size * 0.1
+        # Watts: a point light lights at 1/(4 pi d^2) of its power.
+        data.energy = 4.0 * math.pi * size * size * 8.0
+        ob = bpy.data.objects.new("bicycles_ui_rim", data)
+        ob.location = location
+        scene.collection.objects.link(ob)
 
     def edit(self, scene):
         fur = self.fur(scene)
