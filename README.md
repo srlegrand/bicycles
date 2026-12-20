@@ -193,7 +193,7 @@ The same shot with the fur colour graded in the fur material by curve nodes: an 
 
 ![The ALab stoat at frame 1030 through the shot camera, rendered by Bicycles in Blender 5.2.0](docs/blender_alab_stoat_1030_shot.png)
 
-Through the shot camera itself (`./blender.sh --render OUT.png --zoom 0`), same settings, 57 s. Only the stoat's geocache is loaded, not the lab set. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+Through the shot camera itself (`./blender.sh --render OUT.png --zoom 0`), same settings, 57 s. Only the stoat's geocache is loaded, not the lab set. Rendered again on 20/12/2026 after the addon's scene sync was reorganised for the viewport's in-place moves (plan item 7 slice 21): all 3,936,441 strands, `degradation` none, 53.5 s of rendering on the 2-core test box with `BICYCLES_MEMORY_HEADROOM_GB=0.5`; against the previous picture, mean absolute difference 0.7 of 255, 0.7 % of pixels more than 10 of 255 apart (sampling noise), the same look. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ### The Blender UI
 
@@ -230,6 +230,14 @@ The first picture after that orbit, as Blender's Cycles shows it (20/12/2026): B
 ![The same orbited viewport after the fur material was tinted pale blue and the key light dimmed in place: the fur blue, the skin unchanged, the scene not built again](docs/blender_alab_ui_viewport_material_edit.png)
 
 A material and a light edited while the viewport renders (20/12/2026, under Xvfb on the 2-core test box): a Mix node multiplying the groom's colour by a pale blue added to the fur's material, and the key sun dimmed to 0.6 of its power. Bicycles now changes the session's materials, world and lights in place, as Blender's Cycles syncs only what changed: the fur and every BVH are kept, the new picture shows at a lower resolution 0.38 s after the edit and is finished at 32 samples after 36 s. Before, any material or light edit read and bound the groom again and built the whole scene: an edit that still does (the Fur object's radius scale) took 98 s on the same run. The skin, untouched by the edit, keeps its shade; mean brightness 156.2 against 157.6 of 255 before the edit. On the test sphere every in-place edit gives the picture a new session gives for the edited scene, to the pixel. All 3,936,441 strands. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![Stock Blender 5.2.0's Rendered viewport after the ALab stoat was moved to the right: Bicycles moved the stoat and its fur in place, the scene not built again](docs/blender_alab_ui_viewport_move.png)
+
+The stoat moved while the viewport renders (20/12/2026, under Xvfb on the 2-core test box, `BICYCLES_MEMORY_HEADROOM_GB=0.5`): its meshes' topmost parent, under an Empty the test adds, moved to the right by a tenth of the stoat's width. Bicycles now moves objects in place, as Blender's Cycles syncs only what changed: the session's objects take their new transforms and the fur's objects follow their skin, the meshes, all 3,936,441 strands' keys and every object's BVH kept, only the scene's top level BVH built again. The moved picture shows 0.4 s after the move and is finished at 32 samples at 41 s; building the scene again, as every move did before, takes 102 s. Viewports render without motion blur, as Blender's Cycles; F12 renders with it. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The viewport before and after the move, side by side: the stoat and its fur moved together](docs/blender_alab_ui_viewport_move_before_after.png)
+
+Before (left, after the in-place material edit above) and after the move (right). On the test sphere the moved picture is identical to the picture of a new session built for the moved scene (skin moved, rotated and scaled, its parent moved, another mesh moved, a collection instance moved with its shared fur). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ### Render passes through Blender 5.2.0
 
