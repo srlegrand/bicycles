@@ -54,7 +54,7 @@ Open:
 
 ### 4. Release host Hair attributes
 Free `Hair` host attributes after upload and BVH build in final renders.
-Status: slice 2 done 19/12/2026 (see Done): final renders free the fur's keys before the BVH build when Embree reads them from the curve key table; every ladder rung frees the failed build's chunk BVHs. Slice 1 done 19/12/2026 (see Done): final renders free the fur's Hair host data after the scene update.
+Status: slice 3 (Embree's memory after a failed BVH build, once its BVHs are freed: measured, kept from growing) in progress 20/12/2026 13:25 UTC. Slice 2 done 19/12/2026 (see Done): final renders free the fur's keys before the BVH build when Embree reads them from the curve key table; every ladder rung frees the failed build's chunk BVHs. Slice 1 done 19/12/2026 (see Done): final renders free the fur's Hair host data after the scene update.
 Open:
 - Keys are freed early only when Embree reads them from the curve key table (`BICYCLES_EMBREE_SHARE_KEYS` on, the table filled before the BVH build, which needs the shared keys at least as large as the rest of the attribute tables). Otherwise they stay until the scene update ends, as in slice 1.
 - After a failed BVH build, a fur whose keys were freed early makes them again from its groom and skin for the next rung (the ladder frees the failed build's chunk BVHs and the curve key table first, so the room is there). With the keys kept, the old buffers were reused. In `furtest_test.sh`'s sweeps the freed fur rendered at every cap where the kept one did, and under lower ones; not every cap was tried.
