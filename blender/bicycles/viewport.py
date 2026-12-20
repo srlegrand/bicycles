@@ -123,11 +123,19 @@ def _value(v):
         return v
 
 
-def _props(group):
+def _props(group, skip=()):
     if group is None:
         return ()
     return tuple((p.identifier, _value(getattr(group, p.identifier)))
-                 for p in group.bl_rna.properties if p.identifier != "rna_type")
+                 for p in group.bl_rna.properties if p.identifier != "rna_type" and p.identifier not in skip)
+
+
+# The scene's settings only final renders read: the viewport has its own
+# samples and noise threshold, Fast GI bounces and volume step rate, no tiles,
+# no motion blur and no view layer samples. Changing them leaves the Rendered
+# viewport as it is, as in Blender's Cycles (a Render sampling preset, say).
+FINAL_ONLY = frozenset(("samples", "use_adaptive_sampling", "adaptive_threshold", "use_auto_tile", "tile_size",
+                        "volume_step_rate", "ao_bounces_render", "motion_steps", "use_layer_samples"))
 
 
 def settings_signature(depsgraph):
@@ -141,7 +149,7 @@ def settings_signature(depsgraph):
     # Performance > Viewport > Pixel Size (Automatic follows the interface's
     # pixel size): a new session, as in Blender's Cycles.
     pixel_size = (r.preview_pixel_size, bpy.context.preferences.system.pixel_size)
-    return (scene.frame_current, pixel_size, _props(scene.bicycles), _props(getattr(view_layer, "bicycles", None)), furs,
+    return (scene.frame_current, pixel_size, _props(scene.bicycles, FINAL_ONLY), _props(getattr(view_layer, "bicycles", None)), furs,
             r.film_transparent, view_layer.samples, view_layer.use_sky, view_layer.use_solid,
             view_layer.material_override.name if view_layer.material_override else "",
             scene.world.name if scene.world else "", view_layer.world_override.name

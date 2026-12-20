@@ -2,12 +2,18 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Panels and the Add Fur operator."""
+"""Panels, preset menus and the Add Fur operator."""
+
+import os
 
 import bpy
+from bl_operators.presets import AddPresetBase
+from bl_ui.utils import PresetPanel
 from bl_ui.properties_view_layer import ViewLayerAOVPanelHelper, ViewLayerLightgroupsPanelHelper
 
 ENGINE = "BICYCLES"
+# presets/bicycles/... next to this file: the presets the addon ships.
+PRESETS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 class BicyclesPanel:
@@ -20,32 +26,165 @@ class BicyclesPanel:
         return context.engine in cls.COMPAT_ENGINES
 
 
+def shipped_preset(path):
+    """Whether a preset file is one of those the addon ships."""
+    root = os.path.join(os.path.realpath(PRESETS_ROOT), "presets", "")
+    return os.path.realpath(path).startswith(root)
+
+
+class BicyclesPresetPanel(PresetPanel, bpy.types.Panel):
+    """A preset menu in a panel's header, as Blender's Cycles has them. The
+    presets the addon ships are in presets/bicycles/ next to this file;
+    presets the user adds go to Blender's user presets folder
+    (presets/bicycles/...)."""
+    COMPAT_ENGINES = {ENGINE}
+    preset_operator = "script.execute_preset"
+
+    @staticmethod
+    def post_cb(context, _filepath):
+        # As Blender's Cycles: change a scene property Blender knows, so the
+        # depsgraph updates (addon properties set by a preset do not tell it).
+        render = context.scene.render
+        render.filter_size = render.filter_size
+
+
+class RENDER_PT_bicycles_sampling_presets(BicyclesPresetPanel):
+    bl_label = "Sampling Presets"
+    preset_subdir = "bicycles/sampling"
+    preset_add_operator = "render.bicycles_sampling_preset_add"
+
+
+class RENDER_PT_bicycles_viewport_sampling_presets(BicyclesPresetPanel):
+    bl_label = "Viewport Sampling Presets"
+    preset_subdir = "bicycles/viewport_sampling"
+    preset_add_operator = "render.bicycles_viewport_sampling_preset_add"
+
+
+class RENDER_PT_bicycles_integrator_presets(BicyclesPresetPanel):
+    bl_label = "Integrator Presets"
+    preset_subdir = "bicycles/integrator"
+    preset_add_operator = "render.bicycles_integrator_preset_add"
+
+
+class BicyclesAddPreset(AddPresetBase):
+    """Adds a preset to Blender's user presets folder, or removes one the
+    user added. The presets the addon ships are kept, as Blender keeps its
+    bundled ones: the addon runs from a folder the user can write to, which
+    Blender would not refuse."""
+    preset_defines = ["bicycles = bpy.context.scene.bicycles"]
+
+    def execute(self, context):
+        if self.remove_active or self.remove_name:
+            name = getattr(bpy.types, self.preset_menu).bl_label if self.remove_active else self.name
+            path = bpy.utils.preset_find(name, self.preset_subdir) or \
+                bpy.utils.preset_find(name, self.preset_subdir, display_name=True)
+            if path and shipped_preset(path):
+                self.report({'WARNING'}, "Unable to remove default presets")
+                return {'CANCELLED'}
+        return super().execute(context)
+
+
+class RENDER_OT_bicycles_integrator_preset_add(BicyclesAddPreset, bpy.types.Operator):
+    """Add an Integrator Preset"""
+    bl_idname = "render.bicycles_integrator_preset_add"
+    bl_label = "Add Integrator Preset"
+    preset_menu = "RENDER_PT_bicycles_integrator_presets"
+    preset_subdir = "bicycles/integrator"
+    # As Blender's Cycles' integrator presets.
+    preset_values = ["bicycles." + k for k in (
+        "max_bounces", "diffuse_bounces", "glossy_bounces", "transmission_bounces", "volume_bounces",
+        "transparent_max_bounces", "caustics_reflective", "caustics_refractive", "blur_glossy", "use_fast_gi",
+        "ao_bounces", "ao_bounces_render")]
+
+
+class RENDER_OT_bicycles_sampling_preset_add(BicyclesAddPreset, bpy.types.Operator):
+    """Add a Sampling Preset"""
+    bl_idname = "render.bicycles_sampling_preset_add"
+    bl_label = "Add Sampling Preset"
+    preset_menu = "RENDER_PT_bicycles_sampling_presets"
+    preset_subdir = "bicycles/sampling"
+    # Blender's Cycles' sampling presets also hold Min Samples, Time Limit and
+    # denoising, which Bicycles does not have.
+    preset_values = ["bicycles." + k for k in ("use_adaptive_sampling", "samples", "adaptive_threshold")]
+
+
+class RENDER_OT_bicycles_viewport_sampling_preset_add(BicyclesAddPreset, bpy.types.Operator):
+    """Add a Viewport Sampling Preset"""
+    bl_idname = "render.bicycles_viewport_sampling_preset_add"
+    bl_label = "Add Viewport Sampling Preset"
+    preset_menu = "RENDER_PT_bicycles_viewport_sampling_presets"
+    preset_subdir = "bicycles/viewport_sampling"
+    preset_values = ["bicycles." + k for k in ("use_preview_adaptive_sampling", "preview_samples",
+                                               "preview_adaptive_threshold")]
+
+
+def draw_noise_threshold(layout, s, use, threshold, samples):
+    heading = layout.column(align=True, heading="Noise Threshold")
+    row = heading.row(align=True)
+    row.prop(s, use, text="")
+    sub = row.row()
+    sub.active = getattr(s, use)
+    sub.prop(s, threshold, text="")
+    layout.prop(s, samples, text="Max Samples" if getattr(s, use) else "Samples")
+
+
 class RENDER_PT_bicycles_sampling(BicyclesPanel, bpy.types.Panel):
-    bl_label = "Bicycles"
+    """Sampling, as Blender's Cycles lays it out: Viewport, Render and
+    Advanced, Viewport and Render with their presets in the header."""
+    bl_label = "Sampling"
     bl_context = "render"
+
+    def draw(self, context):
+        pass
+
+
+class RENDER_PT_bicycles_sampling_viewport(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Viewport"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_sampling"
+
+    def draw_header_preset(self, context):
+        RENDER_PT_bicycles_viewport_sampling_presets.draw_panel_header(self.layout)
 
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
-        s = context.scene.bicycles
-        row = layout.row(heading="Noise Threshold")
-        row.prop(s, "use_adaptive_sampling", text="")
-        sub = row.row()
-        sub.active = s.use_adaptive_sampling
-        sub.prop(s, "adaptive_threshold", text="")
-        layout.prop(s, "samples")
-        layout.prop(s, "seed")
+        layout.use_property_decorate = False
         # The Rendered viewport's own, as Blender's Cycles has them.
-        layout.separator()
-        row = layout.row(heading="Viewport Noise Threshold")
-        row.prop(s, "use_preview_adaptive_sampling", text="")
-        sub = row.row()
-        sub.active = s.use_preview_adaptive_sampling
-        sub.prop(s, "preview_adaptive_threshold", text="")
-        layout.prop(s, "preview_samples")
+        draw_noise_threshold(layout, context.scene.bicycles, "use_preview_adaptive_sampling",
+                             "preview_adaptive_threshold", "preview_samples")
+
+
+class RENDER_PT_bicycles_sampling_render(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Render"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_sampling"
+
+    def draw_header_preset(self, context):
+        RENDER_PT_bicycles_sampling_presets.draw_panel_header(self.layout)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        draw_noise_threshold(layout, context.scene.bicycles, "use_adaptive_sampling", "adaptive_threshold",
+                             "samples")
+
+
+class RENDER_PT_bicycles_sampling_advanced(BicyclesPanel, bpy.types.Panel):
+    bl_label = "Advanced"
+    bl_context = "render"
+    bl_parent_id = "RENDER_PT_bicycles_sampling"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.bicycles
+        layout.prop(s, "seed")
         # As Blender's Cycles: shown once a view layer overrides the samples.
         if any(vl.samples > 0 for vl in context.scene.view_layers):
-            layout.separator()
             layout.row().prop(s, "use_layer_samples")
 
 
@@ -72,6 +211,9 @@ class RENDER_PT_bicycles_light_paths(BicyclesPanel, bpy.types.Panel):
     bl_label = "Light Paths"
     bl_context = "render"
     bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header_preset(self, context):
+        RENDER_PT_bicycles_integrator_presets.draw_panel_header(self.layout)
 
     def draw(self, context):
         pass
@@ -144,12 +286,17 @@ class RENDER_PT_bicycles_light_paths_fast_gi(BicyclesPanel, bpy.types.Panel):
         layout.active = s.use_fast_gi
         col = layout.column(align=True)
         col.prop(s, "fast_gi_method", text="Method")
-        col.prop(s, "ao_bounces_render", text="Render Bounces")
         world = context.scene.world
         if world:
             col = layout.column(align=True)
             col.prop(world.light_settings, "ao_factor", text="AO Factor")
             col.prop(world.light_settings, "distance", text="AO Distance")
+        # As Blender's Cycles: the bounces only matter when AO replaces
+        # indirect light.
+        if s.fast_gi_method == 'REPLACE':
+            col = layout.column(align=True)
+            col.prop(s, "ao_bounces", text="Viewport Bounces")
+            col.prop(s, "ao_bounces_render", text="Render Bounces")
 
 
 class RENDER_PT_bicycles_volumes(BicyclesPanel, bpy.types.Panel):
@@ -167,6 +314,7 @@ class RENDER_PT_bicycles_volumes(BicyclesPanel, bpy.types.Panel):
         col.prop(s, "volume_biased", text="Biased")
         if s.volume_biased:
             col.prop(s, "volume_step_rate", text="Step Rate Render")
+            col.prop(s, "volume_preview_step_rate", text="Viewport")
             layout.prop(s, "volume_max_steps", text="Max Steps")
 
 
@@ -774,6 +922,7 @@ _shared_panels = []
 
 
 def register():
+    bpy.utils.register_preset_path(PRESETS_ROOT)
     for name in dir(bpy.types):
         panel = getattr(bpy.types, name)
         engines = getattr(panel, "COMPAT_ENGINES", None)
@@ -811,9 +960,14 @@ def unregister():
     for panel in _shared_panels:
         panel.COMPAT_ENGINES.discard(ENGINE)
     _shared_panels.clear()
+    bpy.utils.unregister_preset_path(PRESETS_ROOT)
 
 
-classes = [RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_sampling_lights, RENDER_PT_bicycles_light_paths,
+classes = [RENDER_PT_bicycles_sampling_presets, RENDER_PT_bicycles_viewport_sampling_presets,
+           RENDER_PT_bicycles_integrator_presets, RENDER_OT_bicycles_integrator_preset_add,
+           RENDER_OT_bicycles_sampling_preset_add, RENDER_OT_bicycles_viewport_sampling_preset_add,
+           RENDER_PT_bicycles_sampling, RENDER_PT_bicycles_sampling_viewport, RENDER_PT_bicycles_sampling_render,
+           RENDER_PT_bicycles_sampling_advanced, RENDER_PT_bicycles_sampling_lights, RENDER_PT_bicycles_light_paths,
            RENDER_PT_bicycles_light_paths_max_bounces, RENDER_PT_bicycles_light_paths_clamping,
            RENDER_PT_bicycles_light_paths_caustics, RENDER_PT_bicycles_light_paths_fast_gi,
            RENDER_PT_bicycles_volumes, RENDER_PT_bicycles_performance, RENDER_PT_bicycles_memory,

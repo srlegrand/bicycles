@@ -5,7 +5,7 @@
 #                [--border MIN_X MAX_X MIN_Y MAX_Y [--crop]] [--tile-size N] [--fur-shader principled|hair] [--fur-grade]
 #                [--passes] [--cryptomatte] [--lightgroups] [--aovs] [--shadow-catcher] [--fast-gi] [--clay]
 #                [--instance [--instance-unseen] [--tint [--fur-tint]]] [--fur-no-shadow]
-#                [--motion-steps N] [--chunk N] [--viewport]
+#                [--motion-steps N] [--chunk N] [--light-paths PRESET] [--viewport]
 #   --render OUT.exr writes a multilayer EXR; with --passes it holds every render pass and Bicycles' metadata,
 #   with --cryptomatte the Cryptomatte Object, Material and Asset passes and their manifests.
 #   --lightgroups puts the key sun and the sky in light groups (passes Combined_key, Combined_sky);
@@ -26,6 +26,8 @@
 #   --fur-no-shadow turns the Fur object's own Ray Visibility > Shadow off: the fur casts no shadow, the skin still
 #              does. With --instance --instance-unseen the instancers differ as well and the stoats still share
 #              one fur, the Fur object's settings given to it per placement.
+#   --light-paths PRESET applies one of Render > Light Paths' presets as its menu does: "Direct Light",
+#              "Limited Global Illumination", "Fast Global Illumination", "Full Global Illumination" or "Default".
 #   --viewport opens with the 3D viewport in Rendered shading through the camera: Bicycles renders the viewport,
 #              fur included, keeping its scene while the view moves (no motion blur there, as in Cycles' viewport).
 #   ./blender.sh --test [OUT_DIR]     runs the Blender addon tests (blender/tests/run_tests.sh)

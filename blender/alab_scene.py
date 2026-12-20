@@ -112,6 +112,9 @@ def main():
                     help="strands per chunk of the Fur object (each chunk its own Hair node and BVH; default the "
                          "Fur object's own, 500,000)")
     ap.add_argument("--render", help="render to this file and quit (.exr: multilayer EXR with every pass)")
+    ap.add_argument("--light-paths", metavar="PRESET",
+                    help="apply one of Render > Light Paths' presets (Direct Light, Limited Global Illumination, "
+                         "Fast Global Illumination, Full Global Illumination, Default), as its menu does")
     ap.add_argument("--viewport", action="store_true",
                     help="open with the 3D viewport in Rendered shading, looking through the camera: Bicycles "
                          "renders the viewport, fur included (no motion blur there, as in Cycles' viewport)")
@@ -126,6 +129,16 @@ def main():
         fail("--fur-tint needs --instance --tint")
     if a.viewport and a.render:
         fail("--viewport is for the UI; --render renders without it")
+    light_paths = None
+    if a.light_paths:
+        # The Light Paths presets the addon ships.
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bicycles", "presets", "bicycles",
+                              "integrator")
+        names = {f[:-3].replace("_", " ").lower(): os.path.join(folder, f)
+                 for f in sorted(os.listdir(folder)) if f.endswith(".py")}
+        light_paths = names.get(a.light_paths.replace("_", " ").lower())
+        if light_paths is None:
+            fail("--light-paths takes one of: %s" % ", ".join(n.title() for n in sorted(names)))
 
     for rel in (GEOCACHE, CAMERA):
         if not os.path.isfile(os.path.join(a.alab, rel)):
@@ -416,6 +429,9 @@ def setup(a):
         out_value.aov_name = "intercept"
         out_value.location = (0, -350)
         nt.links.new(info.outputs["Intercept"], out_value.inputs["Value"])
+
+    if light_paths:
+        bpy.ops.script.execute_preset(filepath=light_paths, menu_idname="RENDER_PT_bicycles_integrator_presets")
 
     if a.fast_gi:
         scene.bicycles.use_fast_gi = True

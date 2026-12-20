@@ -110,6 +110,11 @@ class BicyclesSceneSettings(bpy.types.PropertyGroup):
                                       "number of bounces"),
                ('ADD', "Add", "Add ambient occlusion to diffuse surfaces")),
         description="Fast GI approximation method")
+    # The Rendered viewport's own, as Blender's Cycles has it.
+    ao_bounces: IntProperty(
+        name="AO Bounces", default=1, min=0, max=1024,
+        description="After this number of light bounces, use approximate global illumination. 0 disables this "
+                    "feature")
     ao_bounces_render: IntProperty(
         name="AO Bounces Render", default=1, min=0, max=1024,
         description="After this number of light bounces, use approximate global illumination. 0 disables this "
@@ -122,14 +127,18 @@ class BicyclesSceneSettings(bpy.types.PropertyGroup):
         name="Light Threshold", default=0.01, min=0.0, max=1.0,
         description="Probabilistically terminate light samples when the light contribution is below this "
                     "threshold (more noise but faster rendering). Zero disables the test and never ignores lights")
-    # Render > Volumes, as Blender's Cycles (the viewport step rate is left
-    # out: the addon renders final frames only).
+    # Render > Volumes, as Blender's Cycles: Step Rate Render for final
+    # renders, Viewport for the Rendered viewport.
     volume_biased: BoolProperty(
         name="Biased", default=False,
         description="Default volume rendering uses null scattering, which is unbiased and has less artifacts, "
                     "but could be noisier. Biased option uses ray marching, with controls for steps size and max "
                     "steps")
     volume_step_rate: FloatProperty(
+        name="Step Rate", default=1.0, min=0.01, max=100.0, soft_min=0.1, soft_max=10.0, precision=2,
+        description="Globally adjust detail for volume rendering, on top of automatically estimated step size. "
+                    "Higher values reduce render time, lower values render with more detail")
+    volume_preview_step_rate: FloatProperty(
         name="Step Rate", default=1.0, min=0.01, max=100.0, soft_min=0.1, soft_max=10.0, precision=2,
         description="Globally adjust detail for volume rendering, on top of automatically estimated step size. "
                     "Higher values reduce render time, lower values render with more detail")

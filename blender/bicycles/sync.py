@@ -812,13 +812,14 @@ def fur_material_description(fur, material_override, warnings):
     return d
 
 
-def world_integrator(scene, world):
+def world_integrator(scene, world, viewport=False):
     """The settings the world gives the integrator and the film: Fast GI
-    Approximation (it needs a world, as in Blender's Cycles), the Ambient
+    Approximation (it needs a world, as in Blender's Cycles) with its Render
+    Bounces, or its Viewport Bounces in the Rendered viewport, the Ambient
     Occlusion distance and factor, and the Mist Pass."""
     settings = scene.bicycles
     d = {"fast_gi": settings.fast_gi_method if settings.use_fast_gi and world is not None else "",
-         "ao_bounces": settings.ao_bounces_render}
+         "ao_bounces": settings.ao_bounces if viewport else settings.ao_bounces_render}
     if world is not None:
         mist = world.mist_settings
         d["mist"] = {"start": float(mist.start), "depth": float(mist.depth),
@@ -839,7 +840,7 @@ def shading_description(depsgraph):
     world = render_world(scene, view_layer)
     shading.begin_layer(scene, view_layer)
     desc = {"world": world_with_graph(world, warnings), "lights": [], "materials": [], "furs": []}
-    desc.update(world_integrator(scene, world))
+    desc.update(world_integrator(scene, world, viewport=True))
     material_override = getattr(view_layer, "material_override", None)
     cache = {}
     for inst in depsgraph.object_instances:
@@ -1053,12 +1054,14 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
         # Blender's Cycles draws its viewport.
         # Its first passes after each view move at a lower resolution, as
         # Blender's Cycles, down to Performance > Viewport > Pixel Size.
+        # Render > Volumes > Viewport, the viewport's own step rate.
         desc.update({"border": None, "tile_size": 0, "headless": False, "samples": int(settings.preview_samples),
+                     "volume_step_rate": float(settings.volume_preview_step_rate),
                      "pixel_size": preview_pixel_size(engine, scene), "resolution_divider": True,
                      "use_adaptive_sampling": bool(settings.use_preview_adaptive_sampling),
                      "adaptive_threshold": float(settings.preview_adaptive_threshold),
                      "passes": [], "lightgroups": [], "cryptomatte": {"types": [], "layers": 0}})
-    desc.update(world_integrator(scene, world))
+    desc.update(world_integrator(scene, world, viewport=view is not None))
 
     # Meshes by object name and instance group (instance_group()).
     mesh_index = {}
