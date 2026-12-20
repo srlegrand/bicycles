@@ -259,6 +259,14 @@ An object's own settings changed while the viewport renders (20/12/2026, under X
 
 Before (left, after the move above) and after (right). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+![Stock Blender 5.2.0's Rendered viewport after a warm point light was added beside the ALab stoat: Bicycles made the light in the session's scene in place, the fur kept](docs/blender_alab_ui_viewport_light.png)
+
+A light added while the viewport renders (20/12/2026, under Xvfb on the 2-core test box, `BICYCLES_MEMORY_HEADROOM_GB=0.5`): a warm point light between the stoat and the camera's left, its outfit still hidden from the camera by the step above. Bicycles now makes and deletes lights in the session's scene in place, as Blender's Cycles' sync does: lights added, removed, hidden or shown, renamed or of another type, and the world's Sampling Method going to or from None. All 3,936,441 strands' keys and every BVH are kept; the new picture shows 0.78 s after the light was added and is finished at 32 samples after 48 s. Before, adding or hiding a light read and bound the groom again and built the whole scene: an edit that still does (the Fur object's radius scale) took 91 s in the same run. Hidden again (Disable in Viewports), the light is deleted in place and the picture is the one before it, pixel for pixel. On the test sphere every such edit gives the picture a new session gives for the edited scene, pixel for pixel. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The viewport before and after the light was added, side by side: the stoat's face, arms and fur warmed on the light's side](docs/blender_alab_ui_viewport_light_before_after.png)
+
+Without the light (left, after it was hidden again) and with it (right). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### Render passes through Blender 5.2.0
 
 ![Nine render passes of the ALab stoat at frame 1030 from one multilayer EXR rendered by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_passes.png)
