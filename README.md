@@ -245,6 +245,14 @@ The stoat moved while the viewport renders (20/12/2026, under Xvfb on the 2-core
 
 Before (left, after the in-place material edit above) and after the move (right). On the test sphere the moved picture is identical to the picture of a new session built for the moved scene (skin moved, rotated and scaled, its parent moved, another mesh moved, a collection instance moved with its shared fur). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+![Stock Blender 5.2.0's Rendered viewport after the ALab stoat's outfit and gear were hidden from camera rays: Bicycles changed the objects' settings in place, the fur kept](docs/blender_alab_ui_viewport_settings.png)
+
+An object's own settings changed while the viewport renders (20/12/2026, under Xvfb on the 2-core test box, `BICYCLES_MEMORY_HEADROOM_GB=0.5`): Ray Visibility > Camera turned off on the stoat's 243 meshes other than its furred body (by their mesh names: helmet, goggles, belt, radio and camera parts, wires, leaves, eyes and the rest). Bicycles now changes an object's own settings in place, as it moves objects: Object Info colour, pass index, Visibility, shadow catcher, light group, object attributes and shading settings, an instancer's too, the fur taking its skin's again wherever it follows them. All 3,936,441 strands' keys and every BVH are kept; the new picture shows 0.48 s after the edit and is finished at 32 samples at 56 s, where any such edit built the whole scene again before (about 100 s on this stoat). The hidden meshes still cast their shadows, as they do in Blender's Cycles. On the test sphere every setting changed in place gives the picture a new session gives for the edited scene, to the pixel. A holdout change, a material slot changed, or a skin setting that changes which of its settings its fur takes still builds the scene again. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The viewport before and after, side by side: the outfit and gear gone from the camera's view, the fur unchanged](docs/blender_alab_ui_viewport_settings_before_after.png)
+
+Before (left, after the move above) and after (right). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### Render passes through Blender 5.2.0
 
 ![Nine render passes of the ALab stoat at frame 1030 from one multilayer EXR rendered by Bicycles through Blender 5.2.0](docs/blender_alab_stoat_1030_passes.png)
