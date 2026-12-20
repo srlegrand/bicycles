@@ -1164,7 +1164,9 @@ int main(const int argc, const char **argv)
   printf("Peak anonymous RSS %.1f MiB\n", double(peak_sampler.peak()) / double(1 << 20));
 #endif
 
+  printf("Embree after render %zu bytes\n", MemoryGovernor::instance().embree_bytes());
   session.reset();
+  printf("Embree after the session ended %zu bytes\n", MemoryGovernor::instance().embree_bytes());
   if (!error.empty()) {
     return 2;
   }

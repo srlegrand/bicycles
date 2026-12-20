@@ -751,6 +751,14 @@ bool Scene::update(Progress &progress)
        * so the budget sees it. */
       MemoryGovernor::instance().release_free_heap();
     }
+    /* Plan item 4: what Embree holds once the failed build's BVHs are freed
+     * is what the BVHs the step down keeps hold (geometry it does not change,
+     * built in their own BVH: a skin with motion blur, an instanced mesh).
+     * Measured on 20/12/2026: nothing of the failed build is left in Embree,
+     * and the same is held at every rung of one render; tests read this line. */
+    LOG_INFO_IMPORTANT << "Bicycles: degradation ladder: Embree holds "
+                       << MemoryGovernor::instance().embree_bytes()
+                       << " bytes once the failed build's BVHs are freed.";
     procedural_manager->tag_update();
     object_manager->tag_update(this, ObjectManager::GEOMETRY_MANAGER);
   }

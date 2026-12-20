@@ -706,7 +706,9 @@ int main(const int argc, const char **argv)
     }
   }
 
+  printf("Embree after render %zu bytes\n", MemoryGovernor::instance().embree_bytes());
   session.reset();
+  printf("Embree after the session ended %zu bytes\n", MemoryGovernor::instance().embree_bytes());
   if (!render_error.empty()) {
     return 2;
   }
