@@ -183,13 +183,18 @@ if [ "$TEST" = 1 ]; then
   }
   if [ -f "$ALAB_DIR/stoat_1030_from_1024.balb" ]; then
     mkdir -p build/linux/out/alab
-    # Standalone with motion blur, bound at 1024: frame 1030 and frame 1044, a
-    # 20 frame gap in another payload file. Each compares the fur with ALab's
-    # baked fur of that frame (the numbers go to the log next to the image).
-    if [ ! -f "$ALAB_DIR/stoat_1044_from_1024_motion.balb" ]; then
-      echo "No motion blur exports in $ALAB_DIR yet: run tools/bicycles/alab_prepare.sh again (3.4 GB more)."
-    fi
-    for F in 1030 1044; do
+    # Standalone with motion blur, bound at 1024: frame 1030, frame 1044 (a 20
+    # frame gap in another payload file) and frame 1014 (10 frames before the
+    # bind frame). Each compares the fur with ALab's baked fur of that frame (the
+    # numbers go to the log next to the image). Frame 1057, the clip's last, is
+    # tried by alab_frames_test.sh below: the stoat's animation cycles every 27
+    # frames, so it renders the same pixels as frame 1030.
+    for F in 1044 1014 1057; do
+      if [ ! -f "$ALAB_DIR/stoat_${F}_from_1024_motion.balb" ]; then
+        echo "No motion blur export of frame $F in $ALAB_DIR yet: run tools/bicycles/alab_prepare.sh again (5.3 GB more for the payloads of frames 1014 and 1057)."
+      fi
+    done
+    for F in 1030 1044 1014; do
       in=stoat_${F}_from_1024_motion.balb
       [ "$F" = 1030 ] && [ ! -f "$ALAB_DIR/$in" ] && in=stoat_1030_from_1024.balb
       [ -f "$ALAB_DIR/$in" ] || continue
@@ -203,6 +208,16 @@ if [ "$TEST" = 1 ]; then
         echo "bicycles_alabtest on the ALab stoat at frame $F failed (exit code $?), see ${out%.png}.log."
       fi
     done
+    # Bound at 1024 and rendered before it and at the clip's end, the right way and
+    # the wrong way (the exporter on this machine's python3, the renders in the container).
+    if [ -f "$ALAB_DIR/stoat_1057_from_1024_motion.balb" ] && python3 -c "import pxr" 2>/dev/null; then
+      if RUNNER="$ENGINE run --rm ${USER_ARGS[*]} -v $PWD:$PWD:Z -v $ALAB_DIR:$ALAB_DIR:ro,Z -w $PWD $IMAGE" \
+        tools/bicycles/alab_frames_test.sh "$ALAB_DIR" build/linux/bin build/linux/out/alab_frames; then
+        echo "ALab frame cases exit code 0 (every case passed)."
+      else
+        echo "ALab frame cases exit code $? (0 means every case passed), see build/linux/out/alab_frames."
+      fi
+    fi
     # Through stock Blender 5.2.0 and the addon, with motion blur: the shot and a close look.
     if find_blender "$PWD"; then
       for view in shot closeup; do
