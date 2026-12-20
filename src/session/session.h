@@ -17,6 +17,7 @@
 #include "util/progress.h"
 
 #include <atomic>
+#include <thread>
 #include "util/stats.h"
 #include "util/thread.h"
 #include "util/unique_ptr.h"
@@ -140,6 +141,12 @@ class Session {
   void wait();
 
   bool ready_to_reset();
+
+  /* Bicycles: true on the thread this session renders and updates its scene on,
+   * so a host can tell its own messages from that thread (Gaffer's messages of
+   * one render) from those of other threads. */
+  bool is_session_thread() const;
+
   void reset(const SessionParams &session_params, const BufferParams &buffer_params);
 
   /* Bicycles: resets asked for so far, and the last of them whose render has
@@ -247,6 +254,7 @@ class Session {
    * controlling the sessions. The thread is created and destroyed along with
    * the session. */
   unique_ptr<thread> session_thread_ = nullptr;
+  std::atomic<std::thread::id> session_thread_id_;
   thread_condition_variable session_thread_cond_;
   thread_mutex session_thread_mutex_;
   enum {

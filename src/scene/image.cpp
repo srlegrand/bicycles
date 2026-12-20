@@ -519,9 +519,9 @@ void ImageManager::device_load_image(Device *device,
         img->metadata.height > 0 && !progress.get_cancel() &&
         !is_nanovdb_type(img->metadata.type))
     {
-      LOG_WARNING << "Image " << img->loader->name()
-                  << ": its pixels could not be read (the file may be cut short or damaged), "
-                     "rendering it as a missing image.";
+      LOG_BICYCLES_WARNING << "Image " << img->loader->name()
+                           << ": its pixels could not be read (the file may be cut short or damaged), "
+                              "rendering it as a missing image.";
       load_failure_num++;
     }
   }

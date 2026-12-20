@@ -1409,8 +1409,8 @@ void GeometryManager::device_update(Device *device,
   {
     const size_t num_moved = tag_moved_shared_curve_keys(scene);
     if (num_moved > 0) {
-      LOG_WARNING << "Bicycles: the curve key table moved after " << num_moved
-                  << " BVHs started reading it; building them again.";
+      LOG_BICYCLES_WARNING << "Bicycles: the curve key table moved after " << num_moved
+                           << " BVHs started reading it; building them again.";
       for (Geometry *geom : scene->geometry) {
         if (geom->need_update_bvh_for_offset) {
           geom->compute_bvh(device, dscene, &scene->params, &progress, 0, 1);

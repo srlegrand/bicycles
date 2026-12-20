@@ -112,6 +112,11 @@ Session::~Session()
   TaskScheduler::exit();
 }
 
+bool Session::is_session_thread() const
+{
+  return std::this_thread::get_id() == session_thread_id_.load();
+}
+
 void Session::start()
 {
   {
@@ -240,6 +245,8 @@ void Session::run_main_render_loop()
 
 void Session::thread_run()
 {
+  session_thread_id_ = std::this_thread::get_id();
+
   while (true) {
     {
       thread_scoped_lock session_thread_lock(session_thread_mutex_);

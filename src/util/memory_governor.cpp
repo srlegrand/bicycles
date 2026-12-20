@@ -561,8 +561,8 @@ bool MemoryGovernor::embree_monitor(const int64_t bytes)
                              std::max<int64_t>(0, embree_since_refresh_.load());
     embree_heap_at_refusal_ = int64_t(memory_read_heap_in_use());
     if (!embree_refused_.exchange(true)) {
-      LOG_WARNING << "Bicycles: refused Embree allocation of "
-                  << string_human_readable_size(size_t(bytes)) << ". " << describe();
+      LOG_BICYCLES_WARNING << "Bicycles: refused Embree allocation of "
+                           << string_human_readable_size(size_t(bytes)) << ". " << describe();
     }
     return false;
   }

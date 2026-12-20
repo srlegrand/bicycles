@@ -696,18 +696,18 @@ bool Scene::update(Progress &progress)
       break;
     }
     if (fur_reduce_motion_keys(this)) {
-      LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
-                     "close) instead of one per motion step of its skin, so the scene fits its "
-                     "memory budget. Updating the scene again.";
+      LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
+                              "close) instead of one per motion step of its skin, so the scene fits its "
+                              "memory budget. Updating the scene again.";
       /* The fur's keys are made again at 2 steps, so its curves are
        * reallocated and Cycles drops the scene's BVH before building it again
        * anyway. Drop it now, as for the rungs below. */
       bvh.reset();
     }
     else if (fur_use_linear_curves(this)) {
-      LOG_WARNING << "Bicycles: degradation ladder: fur far enough from the camera renders as "
-                     "linear curves instead of Catmull-Rom curves, so the scene fits its memory "
-                     "budget. Updating the scene again.";
+      LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur far enough from the camera renders as "
+                              "linear curves instead of Catmull-Rom curves, so the scene fits its memory "
+                              "budget. Updating the scene again.";
       /* The fur's chunks change shape, not size, so Cycles keeps the scene's
        * BVH from the failed build until the new one replaces it: Embree's
        * memory from that attempt would sit beside the new build (and beside
@@ -717,10 +717,10 @@ bool Scene::update(Progress &progress)
       bvh.reset();
     }
     else if (fur_use_strand_lod(this)) {
-      LOG_WARNING << "Bicycles: degradation ladder: fur renders every second strand of those it "
-                     "rendered, each twice as wide (strand LOD, allowed by "
-                     "BICYCLES_STRAND_LOD_KEEP), so the scene fits its memory budget. Updating "
-                     "the scene again.";
+      LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur renders every second strand of those it "
+                              "rendered, each twice as wide (strand LOD, allowed by "
+                              "BICYCLES_STRAND_LOD_KEEP), so the scene fits its memory budget. Updating "
+                              "the scene again.";
       /* The fur's chunks shrink, so Cycles would drop the scene's BVH before
        * building it again anyway (curve data reallocated, see
        * GeometryManager::device_update_preprocess). Drop it now, before the

@@ -53,9 +53,9 @@ void Mesh::tessellate(SubdParams &params)
     const size_t num_cage_verts = attr_P ? size_t(attr_P->size) : 0;
     for (const int corner : subd_face_corners) {
       if (corner < 0 || size_t(corner) >= num_cage_verts) {
-        LOG_WARNING << "Mesh " << name << ": subdivision face corner " << corner
-                    << " is not one of its " << num_cage_verts
-                    << " cage vertices, rendering it without faces.";
+        LOG_BICYCLES_WARNING << "Mesh " << name << ": subdivision face corner " << corner
+                             << " is not one of its " << num_cage_verts
+                             << " cage vertices, rendering it without faces.";
         return;
       }
     }
@@ -63,8 +63,8 @@ void Mesh::tessellate(SubdParams &params)
       if (subd_start_corner[f] < 0 || subd_num_corners[f] < 0 ||
           size_t(subd_start_corner[f]) + size_t(subd_num_corners[f]) > subd_face_corners.size())
       {
-        LOG_WARNING << "Mesh " << name << ": subdivision face " << f
-                    << " points outside its corners, rendering it without faces.";
+        LOG_BICYCLES_WARNING << "Mesh " << name << ": subdivision face " << f
+                             << " points outside its corners, rendering it without faces.";
         return;
       }
     }

@@ -183,8 +183,8 @@ void *spill_alloc(const size_t size)
   std::string reason;
   const int fd = scratch_file(governor.scratch_dir(), mapped, reason);
   if (fd < 0) {
-    LOG_WARNING << "Bicycles: cannot spill " << string_human_readable_size(size) << ": "
-                << reason << ".";
+    LOG_BICYCLES_WARNING << "Bicycles: cannot spill " << string_human_readable_size(size) << ": "
+                         << reason << ".";
     return nullptr;
   }
 
@@ -451,8 +451,8 @@ size_t spill_migrate(const size_t want, std::string *r_reason)
     }
     if (!migrate_one(c.ptr, c.size, c.written, dir, reason)) {
       /* A full disk stays full: stop at the first failure. */
-      LOG_WARNING << "Bicycles: could not move " << string_human_readable_size(c.size)
-                  << " to disk: " << reason << ".";
+      LOG_BICYCLES_WARNING << "Bicycles: could not move " << string_human_readable_size(c.size)
+                           << " to disk: " << reason << ".";
       break;
     }
     SpillEntry &entry = spill_registry()[c.ptr];

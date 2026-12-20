@@ -112,6 +112,15 @@ extern LogLevel LOG_LEVEL;
  * not be evaulated if logging for that level is disabled. */
 #define LOG_IS_ON(level) ((level) <= LOG_LEVEL)
 
+/* Bicycles: its own warnings (a fur rendered without strands or with some dropped, the
+ * degradation ladder's rungs, buffers moved to disk, data that renders without faces or
+ * pixels instead of crashing). They are written whenever errors are, so a host that keeps
+ * Cycles' log at errors only (Gaffer's default) still shows why a render has no fur or less
+ * of it. Cycles' own warnings keep the host's level. */
+#define LOG_BICYCLES_WARNING \
+  if (UNLIKELY(LOG_LEVEL_ERROR <= LOG_LEVEL)) \
+  LogMessage(LOG_LEVEL_WARNING, __FILE__ ":" LOG_STRINGIFY(__LINE__), __func__).stream()
+
 /* Check if expression and conditions hold true, failure will exit the program. */
 #define CHECK(expression) LOG_IF(LOG_LEVEL_FATAL, !(expression))
 #define CHECK_OP(op, a, b) LOG_IF(LOG_LEVEL_FATAL, !((a)op(b)))

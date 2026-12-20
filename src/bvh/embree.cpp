@@ -163,9 +163,9 @@ void BVHEmbree::build(Progress &progress,
     }
     if (error_code == RTC_ERROR_NONE) {
       if (attempt > 0) {
-        LOG_WARNING << "Bicycles: BVH build fitted after moving "
-                    << string_human_readable_size(moved_total) << " to disk in " << attempt
-                    << (attempt == 1 ? " retry. " : " retries. ") << governor.describe();
+        LOG_BICYCLES_WARNING << "Bicycles: BVH build fitted after moving "
+                             << string_human_readable_size(moved_total) << " to disk in " << attempt
+                             << (attempt == 1 ? " retry. " : " retries. ") << governor.describe();
       }
       return;
     }
@@ -205,18 +205,18 @@ void BVHEmbree::build(Progress &progress,
         shortfall = governor.ram_shortfall(needed > still_held ? needed - still_held : 0);
         retry_as_is = shortfall == 0;
         if (!retry_as_is) {
-          LOG_WARNING << "Bicycles: the failed BVH build grew this process by "
-                      << string_human_readable_size(grew) << " (RSS "
-                      << string_human_readable_size(rss_grew) << ", heap in use "
-                      << ((heap_before > 0) ?
+          LOG_BICYCLES_WARNING << "Bicycles: the failed BVH build grew this process by "
+                               << string_human_readable_size(grew) << " (RSS "
+                               << string_human_readable_size(rss_grew) << ", heap in use "
+                               << ((heap_before > 0) ?
                               string_human_readable_size(heap_grew) :
                               string("unknown on ") +
                                   memory_heap_allocator_name(memory_heap_allocator()))
-                      << ", Embree "
-                      << string_human_readable_size(embree_grew)
-                      << ") before it was refused; building it again needs "
-                      << string_human_readable_size(shortfall) << " more room. "
-                      << governor.describe();
+                               << ", Embree "
+                               << string_human_readable_size(embree_grew)
+                               << ") before it was refused; building it again needs "
+                               << string_human_readable_size(shortfall) << " more room. "
+                               << governor.describe();
         }
       }
       else {
@@ -226,9 +226,9 @@ void BVHEmbree::build(Progress &progress,
       }
       if (retry_as_is && trims < max_trims) {
         trims++;
-        LOG_WARNING << "Bicycles: BVH build ran out of memory budget, gave "
-                    << string_human_readable_size(released)
-                    << " of freed memory back to the system, retrying. " << governor.describe();
+        LOG_BICYCLES_WARNING << "Bicycles: BVH build ran out of memory budget, gave "
+                             << string_human_readable_size(released)
+                             << " of freed memory back to the system, retrying. " << governor.describe();
         continue;
       }
       if (target == 0) {
@@ -245,9 +245,9 @@ void BVHEmbree::build(Progress &progress,
          * could free is still short of the room the build needs, building again
          * would fail at the same point: the ladder steps down at once. */
         if (moved >= shortfall) {
-          LOG_WARNING << "Bicycles: BVH build ran out of memory budget, moved "
-                      << string_human_readable_size(moved) << " to disk, retrying. "
-                      << governor.describe();
+          LOG_BICYCLES_WARNING << "Bicycles: BVH build ran out of memory budget, moved "
+                               << string_human_readable_size(moved) << " to disk, retrying. "
+                               << governor.describe();
           continue;
         }
         not_moved = "moving buffers to disk freed " + string_human_readable_size(moved) +
@@ -266,7 +266,7 @@ void BVHEmbree::build(Progress &progress,
       if (DegradationLadder::request_step_down(&progress, message, ladder_message)) {
         /* A lower rung of the degradation ladder is left: Scene::update takes it
          * and updates the scene again, so this is not the end of the render. */
-        LOG_WARNING << "Bicycles: " << message << " Stepping down the degradation ladder.";
+        LOG_BICYCLES_WARNING << "Bicycles: " << message << " Stepping down the degradation ladder.";
         progress.set_error(ladder_message);
         return;
       }
@@ -756,10 +756,10 @@ bool BVHEmbree::set_curve_vertex_buffer(RTCGeometry geom_id, const Hair *hair, c
        * without this time step's vertices makes Embree read buffers it never
        * got (a crash in rtcCommitGeometry, seen through Blender after the
        * degradation ladder's linear curves rung, 19/12/2026). */
-      LOG_WARNING << "Bicycles: the memory budget refused Embree a curve vertex buffer of "
-                  << string_human_readable_size(sizeof(float) * 4 * num_keys_embree)
-                  << " (motion step " << (t + 1) << " of " << num_motion_steps
-                  << "); this BVH build attempt fails before its geometry is committed.";
+      LOG_BICYCLES_WARNING << "Bicycles: the memory budget refused Embree a curve vertex buffer of "
+                           << string_human_readable_size(sizeof(float) * 4 * num_keys_embree)
+                           << " (motion step " << (t + 1) << " of " << num_motion_steps
+                           << "); this BVH build attempt fails before its geometry is committed.";
       return false;
     }
     {
@@ -822,10 +822,10 @@ bool BVHEmbree::set_point_vertex_buffer(RTCGeometry geom_id,
 
     if (rtc_verts == nullptr) {
       /* Bicycles: refused by the memory governor, as for curves. */
-      LOG_WARNING << "Bicycles: the memory budget refused Embree a point vertex buffer of "
-                  << string_human_readable_size(sizeof(float) * 4 * num_points)
-                  << " (motion step " << (t + 1) << " of " << num_motion_steps
-                  << "); this BVH build attempt fails before its geometry is committed.";
+      LOG_BICYCLES_WARNING << "Bicycles: the memory budget refused Embree a point vertex buffer of "
+                           << string_human_readable_size(sizeof(float) * 4 * num_points)
+                           << " (motion step " << (t + 1) << " of " << num_motion_steps
+                           << "); this BVH build attempt fails before its geometry is committed.";
       return false;
     }
     {

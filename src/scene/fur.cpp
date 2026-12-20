@@ -402,8 +402,8 @@ bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
   }
   num_strands_dropped_ = num_strands - valid.size();
   if (num_strands_dropped_ > 0) {
-    LOG_WARNING << "Fur: dropped " << num_strands_dropped_
-                << " strands with a binding outside the skin.";
+    LOG_BICYCLES_WARNING << "Fur: dropped " << num_strands_dropped_
+                         << " strands with a binding outside the skin.";
   }
 
   /* Control points in their root frame. */
@@ -726,9 +726,9 @@ vector<Object *> FurProcedural::find_placements(vector<ustring> *r_names,
         !(skin != nullptr && skin->is_mesh() &&
           same_skin_cage(static_cast<const Mesh *>(skin), object->get_geometry())))
     {
-      LOG_WARNING << "Fur " << name << ": instance object " << object->name
-                  << " does not hold the skin object's mesh or a mesh with the same cage, no "
-                     "fur there.";
+      LOG_BICYCLES_WARNING << "Fur " << name << ": instance object " << object->name
+                           << " does not hold the skin object's mesh or a mesh with the same cage, no "
+                              "fur there.";
       continue;
     }
     add(object, i < instance_names.size() ? instance_names[i] : ustring(), own_settings(int(i)));
@@ -921,7 +921,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       !skin_object->get_geometry()->is_mesh())
   {
     /* As stock Cycles does with missing data: warn and render without fur. */
-    LOG_WARNING << "Fur " << name << ": no skin mesh to bind the groom to, rendering without fur.";
+    LOG_BICYCLES_WARNING << "Fur " << name << ": no skin mesh to bind the groom to, rendering without fur.";
     clear_chunks(scene);
     return;
   }
@@ -938,12 +938,12 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   SkinSurface surface;
   string surface_error;
   if (!skin_surface(skin, surface, surface_error)) {
-    LOG_WARNING << "Fur " << name << ": " << surface_error << ", rendering without fur.";
+    LOG_BICYCLES_WARNING << "Fur " << name << ": " << surface_error << ", rendering without fur.";
     clear_chunks(scene);
     return;
   }
   if (surface.P == nullptr || surface.num_verts == 0 || surface.triangles->empty()) {
-    LOG_WARNING << "Fur " << name << ": the skin mesh has no faces, rendering without fur.";
+    LOG_BICYCLES_WARNING << "Fur " << name << ": the skin mesh has no faces, rendering without fur.";
     clear_chunks(scene);
     return;
   }
@@ -955,9 +955,9 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
      * subdivided share their triangles, so switching between them keeps it. */
     bound_ = false;
     if (filepath.empty()) {
-      LOG_WARNING << "Fur " << name
-                  << ": the skin's topology changed and the groom was given without a file to "
-                     "read it again, rendering without fur.";
+      LOG_BICYCLES_WARNING << "Fur " << name
+                           << ": the skin's topology changed and the groom was given without a file to "
+                              "read it again, rendering without fur.";
       clear_chunks(scene);
       return;
     }
@@ -970,7 +970,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     return;
   }
   if (groom_.num_strands() == 0) {
-    LOG_WARNING << "Fur " << name << ": the groom has no strands, rendering without fur.";
+    LOG_BICYCLES_WARNING << "Fur " << name << ": the groom has no strands, rendering without fur.";
     clear_chunks(scene);
     return;
   }
@@ -1231,22 +1231,22 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   }
 
   if (linear_curves_) {
-    LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
-                << num_chunks_linear_ << " of " << chunks_.size() << " chunks ("
-                << num_strands_linear_ << " of " << num_strands_rendered_
-                << " strands) as linear curves: those far enough from the camera that linear "
-                   "curves stay within "
-                << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves"
-                << (scene->params.hair_shape == CURVE_RIBBON ?
+    LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
+                         << num_chunks_linear_ << " of " << chunks_.size() << " chunks ("
+                         << num_strands_linear_ << " of " << num_strands_rendered_
+                         << " strands) as linear curves: those far enough from the camera that linear "
+                            "curves stay within "
+                         << fur_linear_curve_pixels() << " pixel(s) of the Catmull-Rom curves"
+                         << (scene->params.hair_shape == CURVE_RIBBON ?
                         " (ribbons become round linear curves, shaded as ribbons are)." :
                         ".");
   }
   if (lod_level_ > 0) {
-    LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
-                << num_strands_rendered_ << " of " << num_strands_rendered_ + num_strands_lod_
-                << " strands (strand LOD level " << lod_level_ << ": 1 in "
-                << (size_t(1) << lod_level_) << ", " << (size_t(1) << lod_level_)
-                << " times as wide).";
+    LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur " << name << " renders "
+                         << num_strands_rendered_ << " of " << num_strands_rendered_ + num_strands_lod_
+                         << " strands (strand LOD level " << lod_level_ << ": 1 in "
+                         << (size_t(1) << lod_level_) << ", " << (size_t(1) << lod_level_)
+                         << " times as wide).";
   }
   num_times_made_++;
   need_make_ = false;
@@ -1396,10 +1396,10 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
     moved = spill_migrate(governor.ram_shortfall(need), &not_moved);
   }
   if (moved > 0) {
-    LOG_WARNING << "Bicycles: fur " << name << " needs " << string_human_readable_size(need)
-                << " of RAM for its keys at " << steps << " motion step(s): moved "
-                << string_human_readable_size(moved) << " of other buffers to disk. "
-                << governor.describe();
+    LOG_BICYCLES_WARNING << "Bicycles: fur " << name << " needs " << string_human_readable_size(need)
+                         << " of RAM for its keys at " << steps << " motion step(s): moved "
+                         << string_human_readable_size(moved) << " of other buffers to disk. "
+                         << governor.describe();
   }
   if (governor.fits_in_ram(need)) {
     return true;
@@ -1412,13 +1412,13 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
     const size_t need_2 = ram_bytes_for_keys(2, spill_usable, lod_level_);
     if (governor.fits_in_ram(need_2)) {
       motion_keys_reduced_ = true;
-      LOG_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
-                     "close) instead of "
-                  << steps << " for " << name << ", chosen before its keys were made: they need "
-                  << string_human_readable_size(need) << " of RAM at " << steps << " keys and "
-                  << string_human_readable_size(need_2)
-                  << " at 2, and the memory budget does not leave room for "
-                  << string_human_readable_size(need) << ". " << governor.describe();
+      LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur uses 2 motion keys (shutter open and "
+                              "close) instead of "
+                           << steps << " for " << name << ", chosen before its keys were made: they need "
+                           << string_human_readable_size(need) << " of RAM at " << steps << " keys and "
+                           << string_human_readable_size(need_2)
+                           << " at 2, and the memory budget does not leave room for "
+                           << string_human_readable_size(need) << ". " << governor.describe();
       return true;
     }
     need = need_2;
@@ -1434,14 +1434,14 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
       if (final_steps < steps) {
         motion_keys_reduced_ = true;
       }
-      LOG_WARNING << "Bicycles: degradation ladder: fur " << name << " renders 1 in "
-                  << (size_t(1) << level) << " strands (strand LOD level " << level
-                  << ") at " << final_steps
-                  << " motion key(s), chosen before its keys were made: they need "
-                  << string_human_readable_size(need) << " of RAM"
-                  << " at strand LOD level " << lod_level_ << " and "
-                  << string_human_readable_size(need_lod) << " at level " << level << ". "
-                  << governor.describe();
+      LOG_BICYCLES_WARNING << "Bicycles: degradation ladder: fur " << name << " renders 1 in "
+                           << (size_t(1) << level) << " strands (strand LOD level " << level
+                           << ") at " << final_steps
+                           << " motion key(s), chosen before its keys were made: they need "
+                           << string_human_readable_size(need) << " of RAM"
+                           << " at strand LOD level " << lod_level_ << " and "
+                           << string_human_readable_size(need_lod) << " at level " << level << ". "
+                           << governor.describe();
       lod_level_ = level;
       return true;
     }
@@ -1514,8 +1514,8 @@ float fur_linear_curve_pixels()
     errno = 0;
     const float f = strtof(v, &end);
     if (end == v || *end != '\0' || errno != 0 || !std::isfinite(f) || f < 0.0f || f > 1000.0f) {
-      LOG_WARNING << "Bicycles: BICYCLES_LINEAR_CURVE_PIXELS=" << v
-                  << " is not a number of pixels from 0 to 1000, using 0.5.";
+      LOG_BICYCLES_WARNING << "Bicycles: BICYCLES_LINEAR_CURVE_PIXELS=" << v
+                           << " is not a number of pixels from 0 to 1000, using 0.5.";
       return 0.5f;
     }
     return f;
@@ -1812,8 +1812,8 @@ int fur_strand_lod_max_level()
     if (end == v || *end != '\0' || errno != 0 || !std::isfinite(keep) || !(keep > 0.0) ||
         keep > 1.0)
     {
-      LOG_WARNING << "Bicycles: BICYCLES_STRAND_LOD_KEEP=" << v
-                  << " is not a fraction of strands above 0 and at most 1, strand LOD stays off.";
+      LOG_BICYCLES_WARNING << "Bicycles: BICYCLES_STRAND_LOD_KEEP=" << v
+                           << " is not a fraction of strands above 0 and at most 1, strand LOD stays off.";
       return 0;
     }
     /* Each level halves the strands: the most levels whose fraction kept is at
