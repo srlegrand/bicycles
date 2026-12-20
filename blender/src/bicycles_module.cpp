@@ -525,6 +525,113 @@ void set_object_visibility(Object *object, PyObject *d)
   object->set_is_shadow_catcher(get_bool(d, "shadow_catcher", false));
 }
 
+/* A mesh object's settings, its transform and mesh aside, as the description
+ * gives them (sync.placement): read whole before any is set, so a bad
+ * description changes nothing. */
+struct ObjectSettings {
+  string object_name;
+  string asset_name;
+  int pass_id = 0;
+  uint visibility = PATH_RAY_VISIBILITY_ALL;
+  bool holdout = false;
+  bool shadow_catcher = false;
+  float shadow_terminator_shading_offset = 0.0f;
+  float shadow_terminator_geometry_offset = 0.1f;
+  float ao_distance = 0.0f;
+  bool caustics_caster = false;
+  bool caustics_receiver = false;
+  string lightgroup;
+  float4 color = one_float4();
+  bool has_random_id = false;
+  uint random_id = 0;
+  float3 dupli_generated = zero_float3();
+  float2 dupli_uv = zero_float2();
+  vector<ParamValue> attributes;
+};
+
+ObjectSettings read_object_settings(PyObject *d, const string &name)
+{
+  ObjectSettings s;
+  /* Cryptomatte Object and Asset names, as Blender's Cycles: the object's
+   * name (instances share it) and its topmost parent's. */
+  s.object_name = get_string(d, "object_name", name);
+  s.asset_name = get_string(d, "asset_name", s.object_name);
+  s.pass_id = int(get_int(d, "pass_index", 0, 0, INT_MAX));
+  s.visibility = get_visibility(d, "visibility");
+  s.holdout = get_bool(d, "holdout", false);
+  s.shadow_catcher = get_bool(d, "shadow_catcher", false);
+  /* Shading settings, as Blender's Cycles reads them from the object. */
+  s.shadow_terminator_shading_offset = get_float_in(
+      d, "shadow_terminator_shading_offset", 0.0f, 0.0f, 1.0f);
+  s.shadow_terminator_geometry_offset = get_float_in(
+      d, "shadow_terminator_geometry_offset", 0.1f, 0.0f, 1.0f);
+  s.ao_distance = get_float_in(d, "ao_distance", 0.0f, 0.0f, FLT_MAX);
+  s.caustics_caster = get_bool(d, "is_caustics_caster", false);
+  s.caustics_receiver = get_bool(d, "is_caustics_receiver", false);
+  /* Emission of the object goes to its light group's pass. */
+  s.lightgroup = get_string(d, "lightgroup", "");
+  /* Object Info Color, Alpha and Random, and Texture Coordinate's From
+   * Instancer, as Blender's Cycles sets them: the object's colour; an
+   * instance's random number from Blender, else one hashed from the object's
+   * name. */
+  s.color = get_float4(d, "object_color", one_float4());
+  if (item(d, "random_id")) {
+    s.has_random_id = true;
+    s.random_id = uint(get_int(d, "random_id", 0, 0, long(UINT_MAX)));
+  }
+  if (item(d, "dupli_generated")) {
+    s.dupli_generated = 0.5f * get_float3(d, "dupli_generated", zero_float3()) -
+                        make_float3(0.5f, 0.5f, 0.5f);
+  }
+  if (PyObject *uv = item(d, "dupli_uv"); uv != nullptr && uv != Py_None) {
+    const float4 duv = get_float4(d, "dupli_uv", zero_float4());
+    s.dupli_uv = make_float2(duv.x, duv.y);
+  }
+  /* Attribute nodes of type Object and Instancer read these. */
+  s.attributes = get_object_attributes(d, "object_attributes");
+  return s;
+}
+
+/* Sets an object's settings; returns whether any changed. A new object takes
+ * them all; a Rendered viewport's object changed in place is tagged. */
+bool apply_object_settings(Object *object, const ObjectSettings &s)
+{
+  const ustring object_name(s.object_name);
+  bool changed = object->name != object_name;
+  object->name = object_name;
+  object->set_asset_name(ustring(s.asset_name));
+  object->set_pass_id(s.pass_id);
+  object->set_visibility(s.visibility);
+  object->set_use_holdout(s.holdout);
+  object->set_is_shadow_catcher(s.shadow_catcher);
+  object->set_shadow_terminator_shading_offset(s.shadow_terminator_shading_offset);
+  object->set_shadow_terminator_geometry_offset(s.shadow_terminator_geometry_offset);
+  object->set_ao_distance(s.ao_distance);
+  object->set_is_caustics_caster(s.caustics_caster);
+  object->set_is_caustics_receiver(s.caustics_receiver);
+  object->set_lightgroup(ustring(s.lightgroup));
+  object->set_color(make_float3(s.color.x, s.color.y, s.color.z));
+  object->set_alpha(s.color.w);
+  object->set_random_id(s.has_random_id ? s.random_id :
+                                          hash_uint2(hash_string(object->name.c_str()), 0));
+  object->set_dupli_generated(s.dupli_generated);
+  object->set_dupli_uv(s.dupli_uv);
+  if (!FurProcedural::same_attributes(object->attributes, s.attributes)) {
+    object->attributes = s.attributes;
+    changed = true;
+  }
+  return changed || object->asset_name_is_modified() || object->pass_id_is_modified() ||
+         object->visibility_is_modified() || object->use_holdout_is_modified() ||
+         object->is_shadow_catcher_is_modified() ||
+         object->shadow_terminator_shading_offset_is_modified() ||
+         object->shadow_terminator_geometry_offset_is_modified() ||
+         object->ao_distance_is_modified() || object->is_caustics_caster_is_modified() ||
+         object->is_caustics_receiver_is_modified() || object->lightgroup_is_modified() ||
+         object->color_is_modified() || object->alpha_is_modified() ||
+         object->random_id_is_modified() || object->dupli_generated_is_modified() ||
+         object->dupli_uv_is_modified();
+}
+
 Transform to_transform(const float *m)
 {
   Transform t;
@@ -2106,46 +2213,8 @@ void render(PyObject *desc,
       mesh_nodes.push_back(mesh);
 
       Object *object = scene->create_node<Object>();
-      /* Cryptomatte Object and Asset names, as Blender's Cycles: the object's
-       * name (instances share it) and its topmost parent's. */
-      object->name = ustring(get_string(d, "object_name", name));
-      object->set_asset_name(ustring(get_string(d, "asset_name", object->name.string())));
       object->set_geometry(mesh);
-      object->set_pass_id(int(get_int(d, "pass_index", 0, 0, INT_MAX)));
-      set_object_visibility(object, d);
-      /* Shading settings, as Blender's Cycles reads them from the object. */
-      object->set_shadow_terminator_shading_offset(
-          get_float_in(d, "shadow_terminator_shading_offset", 0.0f, 0.0f, 1.0f));
-      object->set_shadow_terminator_geometry_offset(
-          get_float_in(d, "shadow_terminator_geometry_offset", 0.1f, 0.0f, 1.0f));
-      object->set_ao_distance(get_float_in(d, "ao_distance", 0.0f, 0.0f, FLT_MAX));
-      object->set_is_caustics_caster(get_bool(d, "is_caustics_caster", false));
-      object->set_is_caustics_receiver(get_bool(d, "is_caustics_receiver", false));
-      /* Emission of the object goes to its light group's pass. */
-      object->set_lightgroup(ustring(get_string(d, "lightgroup", "")));
-      /* Object Info Color, Alpha and Random, and Texture Coordinate's From
-       * Instancer, as Blender's Cycles sets them: the object's colour; an
-       * instance's random number from Blender, else one hashed from the
-       * object's name. */
-      const float4 object_color = get_float4(d, "object_color", one_float4());
-      object->set_color(make_float3(object_color.x, object_color.y, object_color.z));
-      object->set_alpha(object_color.w);
-      if (item(d, "random_id")) {
-        object->set_random_id(uint(get_int(d, "random_id", 0, 0, long(UINT_MAX))));
-      }
-      else {
-        object->set_random_id(hash_uint2(hash_string(object->name.c_str()), 0));
-      }
-      if (item(d, "dupli_generated")) {
-        object->set_dupli_generated(0.5f * get_float3(d, "dupli_generated", zero_float3()) -
-                                    make_float3(0.5f, 0.5f, 0.5f));
-      }
-      if (PyObject *uv = item(d, "dupli_uv"); uv != nullptr && uv != Py_None) {
-        const float4 duv = get_float4(d, "dupli_uv", zero_float4());
-        object->set_dupli_uv(make_float2(duv.x, duv.y));
-      }
-      /* Attribute nodes of type Object and Instancer read these. */
-      object->attributes = get_object_attributes(d, "object_attributes");
+      apply_object_settings(object, read_object_settings(d, name));
       object->set_tfm(m[m.size() / 2]);
       if (num_steps > 1 && m.size() > 1) {
         array<Transform> motion;
@@ -3130,10 +3199,12 @@ PyObject *py_viewport_update(PyObject * /*self*/, PyObject *args)
   return PyUnicode_FromString("applied");
 }
 
-/* Moves a Rendered viewport's mesh objects in place, by name, the furs
- * following their skins, the meshes, the fur's keys and every object's BVH
- * kept (only the scene's top level BVH is built again), and starts sampling
- * again. Lights move through viewport_update. */
+/* Moves a Rendered viewport's mesh objects in place, by name, and gives them
+ * the settings each description holds (sync.placement: pass index, Object
+ * Info, visibility and the rest; a description without them changes only the
+ * transform), the furs following their skins, the meshes, the fur's keys and
+ * every object's BVH kept (only the scene's top level BVH is built again),
+ * and starts sampling again. Lights move through viewport_update. */
 PyObject *py_viewport_transforms(PyObject * /*self*/, PyObject *args)
 {
   PyObject *capsule = nullptr, *objects = nullptr;
@@ -3146,7 +3217,12 @@ PyObject *py_viewport_transforms(PyObject * /*self*/, PyObject *args)
   }
   /* Read and checked whole before anything moves: a bad description leaves
    * the session as it was. */
-  std::map<string, Transform> wanted;
+  struct Wanted {
+    Transform tfm;
+    bool has_settings = false;
+    ObjectSettings settings;
+  };
+  std::map<string, Wanted> wanted;
   try {
     for (Py_ssize_t i = 0; i < PyList_Size(objects); i++) {
       PyObject *d = PyList_GetItem(objects, i);
@@ -3157,8 +3233,13 @@ PyObject *py_viewport_transforms(PyObject * /*self*/, PyObject *args)
       if (name.empty()) {
         throw InputError{"an object has no name"};
       }
-      const vector<Transform> m = get_matrices(d, "matrices", 1);
-      wanted[name] = m[0];
+      Wanted &w = wanted[name];
+      w.tfm = get_matrices(d, "matrices", 1)[0];
+      /* The settings come whole, with the pass index among them. */
+      w.has_settings = item(d, "pass_index") != nullptr;
+      if (w.has_settings) {
+        w.settings = read_object_settings(d, name);
+      }
     }
   }
   catch (const InputError &e) {
@@ -3190,29 +3271,43 @@ PyObject *py_viewport_transforms(PyObject * /*self*/, PyObject *args)
   if (!scene_lock.owns_lock()) {
     return PyUnicode_FromString("busy");
   }
-  size_t moved = 0;
+  size_t moved = 0, changed = 0;
   for (const auto &[name, object] : shading.objects) {
-    object->set_tfm(wanted[name]);
+    const Wanted &w = wanted[name];
+    object->set_tfm(w.tfm);
     /* Viewports render without motion blur: one transform per object. */
     array<Transform> no_motion;
     object->set_motion(no_motion);
-    if (object->tfm_is_modified() || object->motion_is_modified()) {
+    const bool is_moved = object->tfm_is_modified() || object->motion_is_modified();
+    const bool is_changed = w.has_settings && apply_object_settings(object, w.settings);
+    if (is_moved || is_changed) {
       object->tag_update(scene);
-      moved++;
     }
+    moved += is_moved;
+    changed += is_changed;
   }
-  size_t fur_moved = 0;
-  if (moved > 0) {
+  size_t fur_moved = 0, fur_changed = 0;
+  if (moved > 0 || changed > 0) {
     for (FurProcedural *fur : shading.fur_nodes) {
+      if (changed > 0 && !fur->same_placements()) {
+        /* A skin no ray saw is seen now, or the other way round: the fur
+         * is made again for its new placements. */
+        return PyUnicode_FromString(
+            ("rebuild: fur " + fur->name.string() + " is placed on other objects").c_str());
+      }
       fur_moved += fur->follow_placements(scene);
+      if (changed > 0) {
+        fur_changed += fur->follow_placement_settings(scene);
+      }
     }
   }
   scene_lock.unlock();
-  if (moved == 0) {
+  if (moved == 0 && changed == 0) {
     return PyUnicode_FromString("unchanged");
   }
   LOG_INFO << "Bicycles viewport: moved " << moved << " object(s) and " << fur_moved
-           << " fur object(s) in place.";
+           << " fur object(s), changed the settings of " << changed << " object(s) and "
+           << fur_changed << " fur object(s) in place.";
   vp->session->reset(vp->session_params, vp->buffer_params);
   return PyUnicode_FromString("applied");
 }
@@ -3388,14 +3483,18 @@ PyMethodDef methods[] = {
      py_viewport_transforms,
      METH_VARARGS,
      "viewport_transforms(session, objects: list) -> str\n\n"
-     "Moves the session's mesh objects in place: each a dict with 'name' (the name\n"
-     "the scene description gave it) and 'matrices' (one 4x4 matrix); every object\n"
-     "of the session must be there, others are left out. Furs follow their skins,\n"
+     "Moves the session's mesh objects in place and changes their settings: each a\n"
+     "dict with 'name' (the name the scene description gave it) and 'matrices' (one\n"
+     "4x4 matrix), and with 'pass_index' the object's other settings as a mesh of\n"
+     "the scene description gives them (Object Info, visibility, holdout, shadow\n"
+     "catcher, light group, object attributes, shading settings); every object of\n"
+     "the session must be there, others are left out. Furs follow their skins,\n"
      "their keys and the BVHs kept, and sampling starts again. 'applied';\n"
-     "'unchanged' when nothing moved; 'busy' when the session is updating its scene\n"
-     "(try again later); or 'rebuild: <why>' when an object of the session is not\n"
-     "given or two share a name, which then needs viewport_start again. Raises\n"
-     "ValueError for a bad description, leaving the session as it was."},
+     "'unchanged' when nothing changed; 'busy' when the session is updating its\n"
+     "scene (try again later); or 'rebuild: <why>' when an object of the session is\n"
+     "not given, two share a name or a fur is now placed on other objects (a skin\n"
+     "no ray saw is seen, or the other way round), which then needs viewport_start\n"
+     "again. Raises ValueError for a bad description, leaving the session as it was."},
     {"viewport_poll",
      py_viewport_poll,
      METH_VARARGS,
