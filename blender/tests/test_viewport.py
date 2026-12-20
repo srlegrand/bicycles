@@ -827,6 +827,79 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         move = move_update(state) if kind and ("transform" in kind or "object" in kind) else None
         return kind, shade, move
 
+    if case == "viewport_curves":
+        # A Curves object (hair curves, as ALab's whiskers) in the Rendered
+        # viewport beside a furred skin: it renders, and moved, given other
+        # settings or another material colour it changes in place (no new
+        # build, the fur kept), each the picture a new session gives; its
+        # points edited build the scene again, as a mesh's geometry does.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        curves_mat = bpy.data.materials.new("whisker_mat")
+        curves_mat.use_nodes = True
+        curves_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.9, 0.9, 0.85, 1.0)
+        data = bpy.data.hair_curves.new("whiskers")
+        data.add_curves([6, 6, 6])
+        pts = np.concatenate([np.stack([np.linspace(0.6, 2.4, 6), np.full(6, -0.6), np.full(6, z) +
+                                        0.15 * np.sin(np.linspace(0, 3, 6))], 1) for z in (0.4, 0.1, -0.2)])
+        data.position_data.foreach_set("vector", pts.astype(np.float32).reshape(-1))
+        if "radius" not in data.attributes:
+            data.attributes.new("radius", 'FLOAT', 'POINT')
+        data.attributes["radius"].data.foreach_set("value", np.full(18, 0.03, dtype=np.float32))
+        data.set_types(type='NURBS')
+        data.materials.append(curves_mat)
+        whiskers = bpy.data.objects.new("whiskers", data)
+        scene.collection.objects.link(whiskers)
+        bpy.context.view_layer.update()
+        view = scene_view(scene, 160, 120)
+        module, state = placed_state(scene, view)
+        before = state_frame(state, view)
+        whiskers.hide_viewport = True
+        bpy.context.view_layer.update()
+        without = fresh_frame(scene, view)
+        whiskers.hide_viewport = False
+        bpy.context.view_layer.update()
+        shows = float(np.abs(before - without).mean()) if before is not None and without is not None else None
+        steps = {}
+        prev = [before]
+
+        def edit(name, fn, want_kind, want_shade=None, want_move=None):
+            t0 = time.monotonic()
+            kind, shade, move_result = kind_and_update(state, fn)
+            if kind == "scene" and want_kind == "scene":
+                return kind, None, None, None
+            f = state_frame(state, view)
+            ref = fresh_frame(scene, view)
+            steps[name] = {"kind": kind, "shading": shade, "move": move_result, "want": (want_kind, want_shade,
+                                                                                         want_move),
+                           "seconds": round(time.monotonic() - t0, 2),
+                           "diff_to_fresh": float(np.abs(f - ref).mean()) if f is not None and ref is not None
+                           else None,
+                           "change": float(np.abs(f - prev[0]).mean()) if f is not None and prev[0] is not None
+                           else None}
+            prev[0] = f
+            return kind, shade, move_result, f
+        edit("curves moved", lambda: setattr(whiskers, "location", (-0.4, 0.0, 0.5)), "transform", None, "applied")
+        edit("curves colour", lambda: curves_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].__setattr__(
+            "default_value", (0.9, 0.2, 0.1, 1.0)), "shading", "applied", None)
+        edit("curves unseen by the camera", lambda: setattr(whiskers, "visible_camera", False), "object", None,
+             "applied")
+        edit("curves seen by the camera", lambda: setattr(whiskers, "visible_camera", True), "object", None,
+             "applied")
+        builds = state.builds
+        kind, *_ = edit("curves points edited", lambda: (
+            data.position_data.foreach_set("vector", (pts * 0.8).astype(np.float32).reshape(-1)),
+            data.update_tag()), "scene")
+        state.stop()
+        res = {"steps": steps, "builds": builds, "shows": shows, "points_kind": kind}
+        bad = {k: v for k, v in steps.items()
+               if v["kind"] != v["want"][0] or v["shading"] != v["want"][1] or v["move"] != v["want"][2] or
+               v["diff_to_fresh"] is None or v["diff_to_fresh"] >= 1e-3 or v["change"] is None or v["change"] <= 1e-4}
+        res["bad"] = bad
+        ok = before is not None and shows is not None and shows > 1e-3 and builds == 1 and not bad and \
+            kind == "scene"
+        return ok, "the curves show (mean abs difference %.4f); %d edits in place; points edited: %s" % (
+            shows or 0, len(steps) - len(bad), kind), res
+
     if case == "viewport_lights":
         # Lights added, hidden, shown, renamed, of another type and removed
         # while the viewport renders, and the world's importance sampling
@@ -1578,13 +1651,23 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         step("light removed", lambda: bpy.data.objects.remove(spot))
         step("skin holdout", lambda: setattr(skin, "is_holdout", True))
         step("mesh added", lambda: bpy.ops.mesh.primitive_cube_add(location=(3.0, 0.0, 0.0)))
-        # A Curves object (the addon renders none, as ALab's whiskers): a
-        # light hidden with it in the scene still changes in place.
-        curves = bpy.data.objects.new("whisker", bpy.data.hair_curves.new("whisker"))
+        # A Curves object (hair curves, as ALab's whiskers): a light hidden
+        # with it in the scene still changes in place, its own colour and its
+        # material change in place, its points edited build the scene again.
+        whisker = bpy.data.hair_curves.new("whisker")
+        whisker.add_curves([4])
+        whisker_mat = bpy.data.materials.new("whisker_mat")
+        whisker_mat.use_nodes = True
+        whisker.materials.append(whisker_mat)
+        curves = bpy.data.objects.new("whisker", whisker)
         scene.collection.objects.link(curves)
         bpy.context.view_layer.update()
         step("light hidden beside Curves", lambda: setattr(light, "hide_viewport", True))
         step("Curves object colour", lambda: setattr(curves, "color", (1, 0, 0, 1)))
+        step("Curves material colour", lambda: whisker_mat.node_tree.nodes["Principled BSDF"].inputs[
+            "Base Color"].__setattr__("default_value", (0.2, 0.3, 0.9, 1.0)))
+        step("Curves points edited", lambda: (whisker.position_data.foreach_set(
+            "vector", np.arange(12, dtype=np.float32)), whisker.update_tag()))
         bpy.app.handlers.depsgraph_update_post.remove(handler)
         res = kinds
         want = {"select": None, "camera move": None, "skin material colour": "shading",
@@ -1607,7 +1690,8 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
                 "light hidden in viewport": "shading object", "light shown in viewport": "shading object",
                 "light added": "shading object", "light renamed": "shading", "light retyped": "shading",
                 "light removed": "shading object", "skin holdout": "shading object", "mesh added": "scene",
-                "light hidden beside Curves": "shading object", "Curves object colour": None}
+                "light hidden beside Curves": "shading object", "Curves object colour": "object",
+                "Curves material colour": "shading", "Curves points edited": "scene"}
         res["wrong"] = {k: kinds.get(k) for k, v in want.items() if kinds.get(k) != v}
         ok = not res["wrong"]
         return ok, "", res

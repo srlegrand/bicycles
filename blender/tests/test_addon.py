@@ -218,6 +218,10 @@ def main():
         import test_objectinfo
         ok, note, res = test_objectinfo.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
                                             has_warning)
+    elif case.startswith("curves_"):
+        import test_curves
+        ok, note, res = test_curves.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,
+                                        has_warning)
     elif case.startswith("viewport_"):
         import test_viewport
         ok, note, res = test_viewport.run(case, out, img, setup, render, skin_sphere, write_groom, add_fur,

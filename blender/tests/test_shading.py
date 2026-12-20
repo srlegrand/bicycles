@@ -193,6 +193,34 @@ def run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_wa
             abs(flat - c["mean"]) > 0.01 and not any("Warning" in l for l in res["log"])
         return ok, note_of(c) + ("; without the texture %.4f" % flat if flat is not None else ""), res
 
+    if case == "shading_material_slots":
+        # A mesh of two material slots, half its faces in each (and a face
+        # whose material index is past the slots, which Blender's Cycles
+        # gives the last): against stock Cycles. Before 20/12/2026 every face took the
+        # first slot's material.
+        scene = setup(samples=samples)
+        red, _, red_bsdf, _ = cube_material(scene, "red")
+        red_bsdf.inputs["Base Color"].default_value = (0.8, 0.1, 0.1, 1.0)
+        blue = bpy.data.materials.new("blue")
+        blue.use_nodes = True
+        blue.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.1, 0.2, 0.9, 1.0)
+        cube = scene.objects["Cube"]
+        cube.data.materials.append(blue)
+        for i, poly in enumerate(cube.data.polygons):
+            poly.material_index = (0, 1, 1, 0, 7, 1)[i % 6]
+        res, c = against_cycles(scene, render, out, case, samples)
+        one = render_without(scene, render, out, case, lambda: [setattr(p, "material_index", 0)
+                                                                for p in cube.data.polygons])
+        # The faces of the second slot show: the picture with every face in
+        # the first slot differs (red and blue are about as bright, so the
+        # means barely move).
+        apart = compare(os.path.join(out, case + "_without.png"), os.path.join(out, case + ".png")) \
+            if one is not None else None
+        ok = not res["error"] and close_to_cycles(c, mean_tol=0.03, corr_min=0.99) and apart is not None and \
+            apart["diff"] > 0.01
+        return ok, note_of(c) + ("; every face in the first slot: mean abs difference %.4f" % apart["diff"]
+                                 if apart is not None else ""), res
+
     if case == "shading_udim":
         scene = setup(samples=samples)
         base = os.path.join(out, case + "_tex")

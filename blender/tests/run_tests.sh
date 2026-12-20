@@ -80,6 +80,7 @@ run viewport_camera
 run shading_all_nodes
 run shading_textures
 run shading_udim
+run shading_material_slots
 run shading_normal_map
 run shading_world
 run shading_color_attribute
@@ -182,6 +183,17 @@ run info_fur_own_colour_per_placement
 run info_bad_desc
 run info_cancel
 run info_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run curves_cycles
+run curves_shapes_each
+run curves_hair_info
+run curves_motion
+run curves_instances
+run curves_wrong
+run curves_many
+run curves_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run curves_cancel
+run curves_bad_desc
+run viewport_curves
 run ladder_motion_keys
 run ladder_strand_lod
 run ladder_strand_lod_off
