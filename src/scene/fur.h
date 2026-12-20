@@ -325,6 +325,12 @@ class FurProcedural : public Procedural {
   {
     return num_times_made_;
   }
+  /* How many times a procedural update handed the fur's chunks its shader in
+   * place instead of making the fur again (see set_make_when_tagged). */
+  size_t num_times_shader_followed() const
+  {
+    return num_times_shader_followed_;
+  }
 
   /* Deformed control points of every strand at attribute step `step` (0 is the
    * centre step), read back from the Hair chunks of the last generate, in groom
@@ -418,6 +424,39 @@ class FurProcedural : public Procedural {
    * placement no ray sees has no fur) are the ones it was made for. When they
    * are not, the fur has to be made again. */
   bool same_placements() const;
+
+  /* Plan item 6, slice 16: when on, a procedural update makes the fur again
+   * only when it has to: the first time, when the host asked (tag_make), when
+   * one of its settings other than its shader changed (the degradation
+   * ladder's rungs tag every setting), or when its keys or host data were
+   * freed. Any other procedural update hands the chunks the fur's shader in
+   * place (follow_shader), keys and BVHs kept. Cycles tags every procedural
+   * when a shader's attribute requests change, which a new shader's always
+   * do: GafferBicycles makes a new shader at each shader edit, so before this
+   * any shader edit in an interactive render, a skin's too, made every fur
+   * again. Off by default: every procedural update makes the fur again, as
+   * before (the Blender addon, the standalone tests). */
+  void set_make_when_tagged(const bool on)
+  {
+    make_when_tagged_ = on;
+  }
+  bool make_when_tagged() const
+  {
+    return make_when_tagged_;
+  }
+  /* With set_make_when_tagged: makes the fur again at the next procedural
+   * update, for changes the fur's settings do not show (its skins' meshes or
+   * object attributes, say). The host still tags the procedural manager. */
+  void tag_make()
+  {
+    need_make_ = true;
+  }
+  /* Hands every chunk the fur's shader, keys and BVHs kept. Returns false,
+   * changing nothing, when the fur has to be made again for it: not made yet
+   * or made without strands, its keys or host data freed, the scene's hair
+   * shape changed, or the shader reads a Hair Info output (Intercept, Length,
+   * Random) the fur did not write. */
+  bool follow_shader(Scene *scene);
 
   /* Keeps the host data in final renders, for tests reading the fur back. */
   void set_keep_host_data(const bool keep)
@@ -531,6 +570,12 @@ class FurProcedural : public Procedural {
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
   size_t num_times_made_ = 0;
+  size_t num_times_shader_followed_ = 0;
+  bool make_when_tagged_ = false;
+  /* Made again at the next procedural update when make_when_tagged_ is on. */
+  bool need_make_ = true;
+  /* The scene's hair shape when the fur was last made. */
+  int made_hair_shape_ = -1;
   bool motion_keys_reduced_ = false;
   /* Hair Info outputs the fur's shader reads (Intercept, Length, Random), set
    * at each generate: only those are written. */
@@ -558,6 +603,14 @@ class FurProcedural : public Procedural {
 /* Releases the host data of every FurProcedural of a scene (see
  * FurProcedural::release_host_data) and returns the bytes freed. */
 size_t fur_release_host_data(Scene *scene);
+/* Plan item 6, slice 16: a fur chunk whose only change is its shaders
+ * (FurProcedural::follow_shader: its used shaders and the curves' shader
+ * index) keeps its BVH as it is: Embree's BVH holds nothing of a curve's
+ * shader. Cycles refits a geometry's BVH at any change (an interactive
+ * render's dynamic BVH), which on the ALab stoat's 3,936,441 strands took
+ * 15 s of the 16 s a shader edit took to show. Only for chunks a
+ * FurProcedural owns, with a BVH of their own and nothing else modified. */
+bool fur_chunk_keeps_bvh(const Scene *scene, const Geometry *geom);
 /* Whether any FurProcedural of the scene released its host data. */
 bool fur_host_data_released(const Scene *scene);
 /* Whether any FurProcedural of the scene freed its keys before the BVH build

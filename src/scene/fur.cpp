@@ -823,8 +823,90 @@ bool FurProcedural::same_placements() const
   return find_placements(nullptr, nullptr) == placements_;
 }
 
+bool FurProcedural::follow_shader(Scene *scene)
+{
+  if (num_times_made_ == 0 || chunks_.empty() || num_strands_rendered_ == 0 ||
+      host_data_released_ || keys_released_before_bvh_ || curve_key_table_dropped_ ||
+      made_hair_shape_ != int(scene->params.hair_shape))
+  {
+    return false;
+  }
+  /* Hair Info is written only where the shader the fur was made with read it. */
+  if (const AttributeRequestSet *requests = shader ? &shader->attributes : nullptr) {
+    if ((requests->find(ATTR_STD_CURVE_INTERCEPT) && !need_intercept_) ||
+        (requests->find(ATTR_STD_CURVE_LENGTH) && !need_length_) ||
+        (requests->find(ATTR_STD_CURVE_RANDOM) && !need_random_))
+    {
+      return false;
+    }
+  }
+  /* The shader the chunks had. Cycles packs a geometry's attributes for the
+   * attributes its shaders ask for, and packs them again when a shader's
+   * requests change, not when a geometry takes a shader the scene already
+   * held whose requests differ (an edit back to an earlier shader in
+   * GafferBicycles): Hair Info's Intercept was then read from attributes
+   * packed for a shader that did not ask for it. */
+  const Shader *old_shader = nullptr;
+  for (const Chunk &chunk : chunks_) {
+    if (chunk.hair && !chunk.hair->get_used_shaders().empty()) {
+      old_shader = static_cast<const Shader *>(chunk.hair->get_used_shaders()[0]);
+      break;
+    }
+  }
+  if (shader && old_shader != shader &&
+      (old_shader == nullptr || shader->attributes.modified(old_shader->attributes)))
+  {
+    shader->need_update_attribute = true;
+    scene->geometry_manager->tag_update(scene, GeometryManager::SHADER_ATTRIBUTE_MODIFIED);
+  }
+  for (Chunk &chunk : chunks_) {
+    Hair *hair = chunk.hair;
+    if (hair == nullptr) {
+      continue;
+    }
+    /* Socket array setters take over the array, so build one per chunk. */
+    array<Node *> used_shaders;
+    if (shader) {
+      used_shaders.push_back_slow(shader);
+    }
+    hair->set_used_shaders(used_shaders);
+    if (hair->used_shaders_is_modified()) {
+      /* No rebuild: the curves keep their keys. Cycles packs a hair's curves
+       * again only when their shader index or first key changed, not its
+       * shaders: a shader the scene already held (an edit back to an earlier
+       * shader in GafferBicycles) left the old one on the device. */
+      hair->tag_curve_shader_modified();
+      hair->tag_update(scene, false);
+    }
+  }
+  return true;
+}
+
+static bool only_socket_modified(const Node *node, const ustring name)
+{
+  for (const SocketType &socket : node->type->inputs) {
+    if (socket.name != name && node->socket_is_modified(socket)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void FurProcedural::generate(Scene *scene, Progress &progress)
 {
+  /* Plan item 6, slice 16: nothing the fur is made from changed, so its
+   * chunks only take its shader (a procedural update Cycles tagged for a new
+   * shader, the fur's or another object's). */
+  static const ustring shader_socket("shader");
+  if (make_when_tagged_ && !need_make_ && only_socket_modified(this, shader_socket) &&
+      follow_shader(scene))
+  {
+    clear_modified();
+    num_times_shader_followed_++;
+    LOG_INFO << "Fur " << name << ": its chunks took its shader in place, the fur not made again.";
+    return;
+  }
+  need_make_ = true;
   /* The fur's settings are taken from here on, so they no longer count as
    * modified, as Cycles' Alembic procedural clears its own: hosts that ask
    * whether to make the fur again (GafferBicycles) see only the edits made
@@ -1167,6 +1249,8 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
                 << " times as wide).";
   }
   num_times_made_++;
+  need_make_ = false;
+  made_hair_shape_ = int(scene->params.hair_shape);
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
            << " chunks, placed " << placements_.size() << " time(s), " << num_attr_steps
            << " motion step(s)"
@@ -2033,6 +2117,42 @@ size_t fur_release_host_data(Scene *scene)
              << memory_heap_allocator_name(memory_heap_allocator()) << ".";
   }
   return freed;
+}
+
+bool fur_chunk_keeps_bvh(const Scene *scene, const Geometry *geom)
+{
+  if (!geom->is_hair() || !geom->is_modified() || !geom->bvh || geom->need_update_rebuild ||
+      geom->need_update_bvh_for_offset || !geom->is_instanced())
+  {
+    return false;
+  }
+  bool owned = false;
+  for (const Procedural *procedural : scene->procedurals) {
+    if (procedural->type == FurProcedural::get_node_type() &&
+        static_cast<const NodeOwner *>(procedural) == geom->get_owner())
+    {
+      owned = true;
+      break;
+    }
+  }
+  if (!owned) {
+    return false;
+  }
+  static const ustring used_shaders_socket("used_shaders");
+  static const ustring curve_shader_socket("curve_shader");
+  for (const SocketType &socket : geom->type->inputs) {
+    if (geom->socket_is_modified(socket) && socket.name != used_shaders_socket &&
+        socket.name != curve_shader_socket)
+    {
+      return false;
+    }
+  }
+  for (const Attribute &attr : geom->attributes.attributes) {
+    if (attr.modified && (attr.std == ATTR_STD_POSITION || attr.std == ATTR_STD_RADIUS)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool fur_host_data_released(const Scene *scene)
