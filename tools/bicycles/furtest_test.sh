@@ -635,21 +635,51 @@ check_log vertex_buffer_shared_lod "^Degradation: motion_keys,linear_curves,stra
 # 1 in 2 strands can be enough (1 of 2 runs, 19/12/2026), or 1 in 4.
 check_log vertex_buffer_shared_lod "^Fur: (15000|7500) strands rendered"
 check_peak vertex_buffer_shared_lod 0.45
-check vertex_buffer_refused 2 env "${VBCAP[@]}" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
-check_log vertex_buffer_refused "the memory budget refused Embree a curve vertex buffer of .* \(motion step 2 of 2\); this BVH build attempt fails before its geometry is committed"
-check_no_log vertex_buffer_refused "stride of vertex buffers"
-check_log vertex_buffer_refused "^Error: Embree BVH build failed"
-check_log vertex_buffer_refused "^Degradation: motion_keys,linear_curves$"
-check_peak vertex_buffer_refused 0.45
-# Strand LOD allowed: the ladder steps down past the refusal and renders.
-check vertex_buffer_refused_lod 0 env "${VBCAP[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
-  --output "$OUT/vertex_buffer_refused_lod.png" "${R[@]}"
-check_log vertex_buffer_refused_lod "the memory budget refused Embree a curve vertex buffer of .* \(motion step 2 of 2\)"
-check_no_log vertex_buffer_refused_lod "stride of vertex buffers"
-check_log vertex_buffer_refused_lod "^Degradation: motion_keys,linear_curves,strand_lod$"
-check_log vertex_buffer_refused_lod "^Fur: 7500 strands rendered"
-check_log vertex_buffer_refused_lod "^Strand LOD: level 2, 22500 strands left out$"
-check_peak vertex_buffer_refused_lod 0.45
+# Whether the budget runs out on the vertex buffer of motion step 2 or later,
+# in the BVH build, depends on timing and on the box: under one cap the
+# refusal landed on the vertex buffer in some runs and on the BVH build in
+# others (0.45 GB, the cap until 20/12/2026, on a 2-core, 6 GB box). So the
+# case runs under every cap from 0.40 to 0.50 GB in steps of 0.01: every run
+# must end the same way (a clean error, or with strand LOD allowed a render),
+# under its cap and without Embree's stride warning, and at least one must
+# have had the vertex buffer refused (5 of 11 caps without strand LOD and 6
+# of 11 with it on that box, 20/12/2026).
+VB_HITS=0
+VB_LOD_HITS=0
+for c in 40 41 42 43 44 45 46 47 48 49 50; do
+  cap="0.$c"
+  n="vertex_buffer_refused_$c"
+  check "$n" 2 env "${VBCAP[@]}" BICYCLES_MEMORY_CAP_GB="$cap" "$BIN" "${VB[@]}" --output "$OUT/x.png" "${R[@]}"
+  check_no_log "$n" "stride of vertex buffers"
+  check_log "$n" "^Error: Embree BVH build failed"
+  check_log "$n" "^Degradation: motion_keys,linear_curves$"
+  check_peak "$n" "$cap"
+  grep -Eq "the memory budget refused Embree a curve vertex buffer of .* \(motion step [2-9][0-9]* of [0-9]+\); this BVH build attempt fails before its geometry is committed" \
+    "$OUT/$n.log" && VB_HITS=$((VB_HITS + 1))
+  # Strand LOD allowed: the ladder steps down past the refusal and renders.
+  n="vertex_buffer_refused_lod_$c"
+  check "$n" 0 env "${VBCAP[@]}" BICYCLES_MEMORY_CAP_GB="$cap" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
+    --output "$OUT/$n.png" "${R[@]}"
+  check_no_log "$n" "stride of vertex buffers"
+  check_log "$n" "^Degradation: motion_keys,linear_curves,strand_lod$"
+  check_log "$n" "^Fur: (15000|7500) strands rendered"
+  check_log "$n" "^Strand LOD: level [12], (15000|22500) strands left out$"
+  check_peak "$n" "$cap"
+  grep -Eq "the memory budget refused Embree a curve vertex buffer of .* \(motion step [2-9][0-9]* of [0-9]+\)" \
+    "$OUT/$n.log" && VB_LOD_HITS=$((VB_LOD_HITS + 1))
+done
+if [ "$VB_HITS" -ge 1 ]; then
+  echo "ok    vertex_buffer_refused: a vertex buffer refused under $VB_HITS of 11 caps"
+else
+  echo "FAIL  vertex_buffer_refused: no vertex buffer refused under any cap from 0.40 to 0.50 GB (logs in $OUT/vertex_buffer_refused_*.log)"
+  FAILED=1
+fi
+if [ "$VB_LOD_HITS" -ge 1 ]; then
+  echo "ok    vertex_buffer_refused_lod: a vertex buffer refused under $VB_LOD_HITS of 11 caps"
+else
+  echo "FAIL  vertex_buffer_refused_lod: no vertex buffer refused under any cap from 0.40 to 0.50 GB (logs in $OUT/vertex_buffer_refused_lod_*.log)"
+  FAILED=1
+fi
 # Cancelled before, at and after the refusal.
 for t in 0.5 1 1.5; do
   check "vertex_buffer_refused_cancelled_$t" 3 env "${VBCAP[@]}" BICYCLES_STRAND_LOD_KEEP=0.25 "$BIN" "${VB[@]}" \
@@ -1092,13 +1122,18 @@ if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
   check early_rerender_same_picture 0 "${RUN[@]}" oiiotool "$OUT/early_rerender.png" \
     "$OUT/early_rerender_rerender.png" --fail 0 --diff
 fi
+# The cap sits in the middle of the window where both end this way, measured on
+# a 2-core, 6 GB box (20/12/2026): from 0.7 GB (under 0.65 GB 2 motion keys do
+# not fit and the linear curves rung is never reached) to 0.85 GB; with the
+# keys freed the fur renders under 0.9 GB there (3 of 3 runs), the cap until
+# then. More threads make Embree's build larger, which only widens the window.
 for keep in 0 1; do
   check "early_few_linear_keep$keep" 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_HEADROOM_GB=0.05 \
-    BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_KEEP_FUR_HOST_DATA=$keep \
+    BICYCLES_MEMORY_CAP_GB=0.78 BICYCLES_KEEP_FUR_HOST_DATA=$keep \
     "$BIN" --strands 400000 --cvs 16 --chunk 20000 --camera-distance 1.6 --output "$OUT/x.png" "${R[@]}"
   check_log "early_few_linear_keep$keep" "renders 7 of 20 chunks \(140000 of 400000 strands\) as linear curves"
   check_log "early_few_linear_keep$keep" "^Error: Embree BVH build failed"
-  check_peak "early_few_linear_keep$keep" 0.9
+  check_peak "early_few_linear_keep$keep" 0.78
 done
 check_log early_few_linear_keep0 "^Fur keys freed before the BVH build: [1-9][0-9.]* MiB$"
 check_log early_few_linear_keep1 "^Fur keys freed before the BVH build: 0.0 MiB$"
@@ -1140,7 +1175,13 @@ check early_one_cv 2 "$BIN" --strands 100 --cvs 1 --hair-shape ribbon --output "
 # refused for want of room moves an idle texture to the scratch disk before the
 # degradation ladder takes a rung (plan item 1). The second render after an
 # edit builds its BVH with the first render's 512 MiB texture in RAM; under a
-# 1.15 GB cap it fits only once the texture moves. Before 19/12/2026 textures
+# 1.1 GB cap it fits only once the texture moves. The cap sits in the middle of
+# the window where both rungs hold, measured on a 2-core, 6 GB box (20/12/2026):
+# uncapped, the second render peaks at 1200 to 1250 MiB of anonymous memory, so
+# the texture has to move under caps up to about 1.2 GB; without a scratch disk
+# 2 motion keys fit from 1.05 GB up (1.0 GB stops with a clean error). Under
+# 1.15 GB, the cap until then, the texture's move depended on timing on such a
+# box (it fitted without moving in 3 of 4 runs on 19/12/2026). Before 19/12/2026 textures
 # could not move and the fur stepped down to 2 motion keys (`spill,motion_keys`
 # with a scratch disk, `motion_keys` without).
 check texture_movable 0 "$BIN" --strands 5000 --texture-mb 64 --output "$OUT/texture_movable.png" "${R[@]}"
@@ -1148,12 +1189,12 @@ check_log texture_movable "^Movable RAM after render (6[4-9]|[7-9][0-9]|[1-9][0-
 TEX=(--strands 100000 --cvs 16 --texture-mb 512 --rerender 1)
 check texture_rerender 0 "$BIN" "${TEX[@]}" --output "$OUT/texture_rerender.png" "${R[@]}"
 check_log texture_rerender "^Degradation: none$"
-TEXCAP=(BICYCLES_MEMORY_CAP_GB=1.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8)
+TEXCAP=(BICYCLES_MEMORY_CAP_GB=1.1 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8)
 check texture_spill 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" \
   --output "$OUT/texture_spill.png" "${R[@]}"
 check_log texture_spill "BVH build fitted after moving (5[0-9][0-9]\.[0-9]+M|[0-9.]+G) to disk"
 check_log texture_spill "^Degradation: spill$"
-check_peak texture_spill 1.15
+check_peak texture_spill 1.1
 if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
   check texture_spill_same_picture 0 "${RUN[@]}" oiiotool "$OUT/texture_rerender_rerender.png" \
     "$OUT/texture_spill_rerender.png" --fail 0 --diff
@@ -1163,11 +1204,11 @@ fi
 check texture_no_scratch 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH= "$BIN" "${TEX[@]}" \
   --output "$OUT/texture_no_scratch.png" "${R[@]}"
 check_log texture_no_scratch "^Degradation: motion_keys$"
-check_peak texture_no_scratch 1.15
+check_peak texture_no_scratch 1.1
 check texture_missing_scratch 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT/no_such_dir" "$BIN" "${TEX[@]}" \
   --output "$OUT/texture_missing_scratch.png" "${R[@]}"
 check_log texture_missing_scratch "^Degradation: motion_keys$"
-check_peak texture_missing_scratch 1.15
+check_peak texture_missing_scratch 1.1
 # A cap the fur's keys do not fit even with the texture moved and 2 keys: a
 # clean error. A texture larger than the budget is file-backed from the start.
 check texture_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.25 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 \
