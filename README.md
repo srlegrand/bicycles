@@ -73,6 +73,14 @@ The same render on 19/12/2026 under `BICYCLES_MEMORY_CAP_GB=4.5` with `BICYCLES_
 
 `./gaffer.sh --start` on 18/12/2026: Gaffer 1.7.7.0 with the interactive Bicycles render of frame 1030 (960x640, 16 samples, motion blur, the skin subdivided, OSL shading system) in the Viewer and the ALab fur script in the Graph Editor. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
+### Gaffer's UI driven while the fur is made, and the fur's warning in its log
+
+![Gaffer 1.7.7.0 with the interactive Bicycles render of the ALab stoat's fur and the InteractiveRender's log](docs/gaffer_alab_ui_test.png)
+
+![The ALab stoat rendered without fur from an empty groom, Bicycles' warning in the InteractiveRender's log](docs/gaffer_alab_ui_fur_warning.png)
+
+`./gaffer.sh --test-ui` on 20/12/2026, under Xvfb on a 2-core test box: Gaffer 1.7.7.0's UI driven on the ALab stoat (frame 1030, 960x640, 16 samples, motion blur, `BICYCLES_MEMORY_HEADROOM_GB=0.5`). The interactive render was started, paused, started again, the stoat moved and the render stopped while its 3,936,441 strands were being made, four times over, then rendered to the end (first picture, the Node Editor showing the InteractiveRender's log). Its fur was then given an empty groom: Bicycles rendered the stoat without fur and its warning, "Fur /fur: the groom has no strands, rendering without fur.", shows in the InteractiveRender's log (second picture, the log showing warnings); given its groom back, the fur came back. Before, that warning was not shown at Gaffer's default Cycles log level, and at other levels it went to the terminal, not the render's log. The UI never stopped answering for more than 11.6 s in this run (each pause waits for the fur's scene update to end, plan item 6). The batch render of the same script (`./gaffer.sh --render`) is identical to the pixel to `docs/gaffer_alab_stoat_1030.png`, the picture at the top of this page (mean brightness 159.07 of 255). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### Bicycles' metadata and Cryptomatte in Gaffer's Catalogue
 
 ![Gaffer 1.7.7.0 with the interactive Bicycles render of the ALab stoat in the Catalogue, and Bicycles' metadata in the Image Inspector](docs/gaffer_alab_ui_catalogue_metadata.png)
