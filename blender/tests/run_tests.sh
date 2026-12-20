@@ -70,6 +70,9 @@ run viewport_updates
 run viewport_update_kind
 run viewport_inplace
 run viewport_inplace_wrong
+run viewport_move_objects
+run viewport_move_instances
+run viewport_move_wrong
 run viewport_camera
 run shading_all_nodes
 run shading_textures

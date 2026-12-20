@@ -38,12 +38,13 @@ def moved(view, dx):
     return v
 
 
-def describe(scene, view):
+def describe(scene, view, placements=None):
     module, error = engine.load_module()
     assert module is not None, error
     files = shading.begin_images()
     try:
-        desc, warnings = sync.scene_description(None, bpy.context.evaluated_depsgraph_get(), module, view)
+        desc, warnings = sync.scene_description(None, bpy.context.evaluated_depsgraph_get(), module, view,
+                                                placements)
     finally:
         shading.end_images(keep=True)
     return module, desc, warnings, files
@@ -777,6 +778,224 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
                 v["change"] is not None and v["change"] > 1e-3 for v in steps.values())
         return ok, "", res
 
+    def move_update(state):
+        """Moves the state's objects in place as the addon does after a
+        transform update, trying again while busy."""
+        t0 = time.monotonic()
+        while True:
+            objects, placements = sync.transform_description(bpy.context.evaluated_depsgraph_get())
+            r = state.move(objects, placements)
+            if r != "busy" or time.monotonic() - t0 > 30:
+                return r
+            time.sleep(0.02)
+
+    def placed_state(scene, view):
+        """A ViewportState built for the scene as the addon builds it, with
+        the placements its moves compare against."""
+        placements = {}
+        module, desc, warnings, files = describe(scene, view, placements)
+        st = viewport.ViewportState(module)
+        st.placements = placements
+        st.start(desc, view, files)
+        return module, st
+
+    if case == "viewport_move_objects":
+        # Objects moved while the viewport renders move in place: no new
+        # build, the fur follows its skin (its keys and BVHs kept), and the
+        # picture is the one a new session gives for the moved scene. A Fur
+        # object moved (it renders on its skin, wherever it is) changes
+        # nothing.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        bpy.ops.mesh.primitive_cube_add(size=0.6, location=(-1.6, 0.0, -0.6))
+        cube = bpy.context.active_object
+        # Parented to an Empty, the skin moves with it.
+        parent = bpy.data.objects.new("rig", None)
+        scene.collection.objects.link(parent)
+        skin.parent = parent
+        bpy.context.view_layer.update()
+        view = scene_view(scene, 160, 120)
+        module, state = placed_state(scene, view)
+        before = state_frame(state, view)
+        steps = {}
+        prev = [before]
+
+        def edit(name, fn, want="applied"):
+            fn()
+            bpy.context.view_layer.update()
+            t0 = time.monotonic()
+            r = move_update(state)
+            f = state_frame(state, view)
+            seconds = round(time.monotonic() - t0, 2)
+            ref = fresh_frame(scene, view)
+            steps[name] = {"result": r, "want": want, "seconds": seconds,
+                           "diff_to_fresh": float(np.abs(f - ref).mean()) if f is not None and ref is not None else None,
+                           "change": float(np.abs(f - prev[0]).mean()) if f is not None and prev[0] is not None
+                           else None}
+            prev[0] = f
+            return f
+        edit("skin location", lambda: setattr(skin, "location", (skin.location[0] + 0.7, skin.location[1],
+                                                                  skin.location[2] + 0.3)))
+        edit("skin rotation and scale", lambda: (
+            setattr(skin, "rotation_euler", (0.3, 0.5, 1.1)),
+            setattr(skin, "scale", (1.2, 0.8, 1.0))))
+        edit("cube", lambda: setattr(cube, "location", (1.8, 0.5, 0.4)))
+        edit("fur object", lambda: setattr(scene.objects["fur"], "location", (5.0, 5.0, 5.0)), want="unchanged")
+        edit("parent", lambda: setattr(parent, "location", (-0.4, 0.0, -0.2)))
+        builds, moves = state.builds, state.moves
+        state.stop()
+        res = {"steps": steps, "builds": builds, "moves": moves}
+        ok = before is not None and builds == 1 and moves == 4 and all(
+            v["result"] == v["want"] and v["diff_to_fresh"] is not None and v["diff_to_fresh"] < 1e-3 and
+            (v["want"] == "unchanged" or v["change"] > 1e-3) for v in steps.values())
+        return ok, "", res
+
+    if case == "viewport_move_instances":
+        # A furred character placed twice by collection instances, sharing one
+        # fur: moving one instancer moves that copy and its fur in place.
+        import test_instances
+        scene, skin, fur, char, n = test_instances.char_scene(setup, write_groom, skin_sphere, add_fur, groom)
+        scene.view_settings.view_transform = 'Standard'
+        scene.bicycles.preview_samples = 8
+        test_instances.instancer(scene, char, "a", (-1.6, 0.0, 0.0))
+        b = test_instances.instancer(scene, char, "b", (1.6, 0.0, 0.0))
+        bpy.context.view_layer.update()
+        view = scene_view(scene, 240, 160)
+        module, desc, warnings, files = describe(scene, view)
+        files.cleanup()
+        shared = [len(d.get("instances", [])) for d in desc["furs"]]
+        module, state = placed_state(scene, view)
+        before = state_frame(state, view)
+        seen = []
+
+        def handler(sc, dg):
+            seen.append(viewport.update_kind(dg))
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+        b.location = (1.2, 0.0, 0.8)
+        b.rotation_euler = (0.0, 0.0, 0.7)
+        bpy.context.view_layer.update()
+        bpy.app.handlers.depsgraph_update_post.remove(handler)
+        kind = " ".join(k for k in seen if k) or None
+        r = move_update(state)
+        after = state_frame(state, view)
+        ref = fresh_frame(scene, view)
+        builds, moves = state.builds, state.moves
+        state.stop()
+        h, w = before.shape[:2]
+        left = float(np.abs(after[:, : w // 2] - before[:, : w // 2]).mean())
+        right = float(np.abs(after[:, w // 2:] - before[:, w // 2:]).mean())
+        res = {"shared": shared, "kind": kind, "result": r, "builds": builds, "moves": moves,
+               "diff_to_fresh": float(np.abs(after - ref).mean()), "left_change": left, "right_change": right}
+        ok = shared == [1] and kind == "transform" and r == "applied" and builds == 1 and moves == 1 and \
+            res["diff_to_fresh"] < 1e-3 and right > 1e-3 and left < right
+        return ok, "", res
+
+    if case == "viewport_move_wrong":
+        # The wrong way: a move that also changed a setting, an object of the
+        # session deleted, bad descriptions, a stopped session, a session not
+        # built yet, a fur rendering bald, 30 moves in a row while it renders.
+        # Each is a rebuild, a Python error, "unchanged" or applied, never a
+        # crash, and the session keeps rendering.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials(strands=100)
+        view = scene_view(scene, 160, 120)
+        module, state = placed_state(scene, view)
+        state_frame(state, view)
+        checks = {}
+
+        def expect(name, exc, fn):
+            try:
+                checks[name] = "no error: %s" % (fn(),)
+            except exc as e:
+                checks[name] = "ok: %s" % e
+            except Exception as e:  # noqa: BLE001 - reported
+                checks[name] = "wrong error %s: %s" % (type(e).__name__, e)
+        good, _ = sync.transform_description(bpy.context.evaluated_depsgraph_get())
+        session = state.session
+        nan = np.full(16, np.nan, dtype=np.float32)
+        expect("not a list", TypeError, lambda: module.viewport_transforms(session, {"a": 1}))
+        expect("not dicts", ValueError, lambda: module.viewport_transforms(session, [3]))
+        expect("no name", ValueError, lambda: module.viewport_transforms(session, [{"matrices": good[0]["matrices"]}]))
+        expect("short matrix", ValueError, lambda: module.viewport_transforms(
+            session, [dict(good[0], matrices=np.zeros(3, dtype=np.float32))]))
+        expect("not finite", ValueError, lambda: module.viewport_transforms(
+            session, [dict(g, matrices=nan) for g in good]))
+        expect("capsule", TypeError, lambda: module.viewport_transforms(object(), good))
+        checks["nothing moved"] = module.viewport_transforms(session, good)
+        checks["object missing"] = module.viewport_transforms(session, good[1:])
+        checks["extra object"] = module.viewport_transforms(session, good + [dict(good[0], name="not_there")])
+        # Still renders after the bad calls (none moved anything), and a good
+        # move applies.
+        skin.location = (0.3, 0.0, 0.0)
+        bpy.context.view_layer.update()
+        checks["good after bad"] = move_update(state)
+        after_bad = state_frame(state, view)
+        checks["good after bad diff"] = float(np.abs(after_bad - fresh_frame(scene, view)).mean())
+        # 30 moves in a row while it renders.
+        rapid = []
+        for i in range(30):
+            skin.location = (0.3 + 0.02 * i, 0.01 * i, 0.0)
+            bpy.context.view_layer.update()
+            rapid.append(move_update(state))
+            time.sleep((0.0, 0.01, 0.05)[i % 3])
+        last = state_frame(state, view)
+        rapid_diff = float(np.abs(last - fresh_frame(scene, view)).mean()) if last is not None else None
+        # A move and a setting changed together: the scene is built again.
+        skin.location = (0.0, 0.0, 0.0)
+        skin.pass_index = 7
+        bpy.context.view_layer.update()
+        checks["moved and pass index"] = move_update(state)
+        checks["moved and pass index reason"] = state.rebuild_reason
+        skin.pass_index = 0
+        builds = state.builds
+        state.stop()
+        checks["after stop"] = move_update(state)
+        try:
+            module.viewport_transforms(session, good)
+            checks["stopped session"] = "no error"
+        except RuntimeError as e:
+            checks["stopped session"] = "ok: %s" % e
+        st2 = viewport.ViewportState(module)
+        st2.building = True
+        checks["while building"] = st2.move(good, {})
+        st2.building = False
+        checks["no session"] = st2.move(good, {})
+        st2.stop()
+        # A cube deleted after the session was built with it.
+        bpy.ops.mesh.primitive_cube_add(size=0.3, location=(1.5, 0.0, 0.0))
+        cube = bpy.context.active_object
+        bpy.context.view_layer.update()
+        _, st4 = placed_state(scene, view)
+        state_frame(st4, view)
+        bpy.data.objects.remove(cube)
+        bpy.context.view_layer.update()
+        checks["object deleted"] = move_update(st4)
+        checks["object deleted reason"] = st4.rebuild_reason
+        st4.stop()
+        # A fur rendering bald (no skin): the skin still moves in place.
+        scene.objects["fur"].bicycles_fur.skin = None
+        _, st3 = placed_state(scene, view)
+        state_frame(st3, view)
+        skin.location = (0.0, 0.4, 0.2)
+        bpy.context.view_layer.update()
+        checks["bald"] = move_update(st3)
+        bald = state_frame(st3, view)
+        checks["bald diff"] = float(np.abs(bald - fresh_frame(scene, view)).mean()) if bald is not None else None
+        st3.stop()
+        res = {"checks": checks, "rapid": rapid, "rapid_diff_to_fresh": rapid_diff, "builds": builds}
+        errors_ok = all(checks[k].startswith("ok") for k in (
+            "not a list", "not dicts", "no name", "short matrix", "not finite", "capsule", "stopped session"))
+        ok = errors_ok and checks["nothing moved"] == "unchanged" and \
+            checks["object missing"].startswith("rebuild") and checks["extra object"] == "unchanged" and \
+            checks["good after bad"] == "applied" and checks["good after bad diff"] < 1e-3 and \
+            all(r in ("applied", "unchanged") for r in rapid) and rapid.count("applied") >= 25 and \
+            rapid_diff is not None and rapid_diff < 1e-3 and \
+            checks["moved and pass index"] == "rebuild" and \
+            "more than its transform" in checks["moved and pass index reason"] and \
+            checks["object deleted"] == "rebuild" and "gone" in checks["object deleted reason"] and \
+            checks["after stop"] == "rebuild" and checks["while building"] == "busy" and \
+            checks["no session"] == "rebuild" and checks["bald"] == "applied" and \
+            checks["bald diff"] is not None and checks["bald diff"] < 1e-3 and builds == 1
+        return ok, "", res
+
     if case == "viewport_inplace_wrong":
         # The wrong way: lights added, the world's importance sampling turned
         # off, bad descriptions, a stopped session, a session not built yet,
@@ -896,7 +1115,10 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             fn()
             bpy.context.view_layer.update()
             got = [k for k in seen if k is not None]
-            kinds[name] = "scene" if "scene" in got else (got[0] if got else None)
+            if "scene" in got:
+                kinds[name] = "scene"
+            else:
+                kinds[name] = " ".join(k for k in ("shading", "transform") if any(k in g for g in got)) or None
         light = next(o for o in scene.objects if o.type == 'LIGHT')
         bsdf = skin_mat.node_tree.nodes["Principled BSDF"]
         step("select", lambda: skin.select_set(True))
@@ -914,6 +1136,10 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
                                              "default_value", (0.2, 0.2, 0.2, 1)))
         step("world ao distance", lambda: setattr(scene.world.light_settings, "distance", 3.0))
         step("skin move", lambda: setattr(skin, "location", (0.0, 0.0, 0.5)))
+        step("fur object move", lambda: setattr(scene.objects["fur"], "location", (0.0, 1.0, 0.0)))
+        step("skin move and colour edit", lambda: (
+            setattr(skin, "location", (0.0, 0.0, 0.7)),
+            setattr(bsdf.inputs["Base Color"], "default_value", (0, 1, 0, 1))))
         step("skin colour", lambda: setattr(skin, "color", (1, 0, 0, 1)))
         step("skin pass index", lambda: setattr(skin, "pass_index", 4))
         step("skin camera visibility", lambda: setattr(skin, "visible_camera", False))
@@ -926,7 +1152,8 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         want = {"select": None, "camera move": None, "skin material colour": "shading",
                 "skin material viewport colour": "shading", "fur material colour": "shading",
                 "fur material link": "shading", "light energy": "shading", "light move": "shading",
-                "world colour": "shading", "world ao distance": "shading", "skin move": "scene",
+                "world colour": "shading", "world ao distance": "shading", "skin move": "transform",
+                "fur object move": "transform", "skin move and colour edit": "shading transform",
                 "skin colour": "scene", "skin pass index": "scene", "skin camera visibility": "scene",
                 "skin vertex": "scene", "material slot added": "scene", "hide light": "scene"}
         res["wrong"] = {k: kinds.get(k) for k, v in want.items() if kinds.get(k) != v}

@@ -15,8 +15,9 @@ Checked, in order: looking through the camera, the viewport's picture inside
 the camera frame against a final render (sphere), the same with the view zoomed
 and panned in camera view (Blender's own projection of the camera frame against
 Bicycles'); an orbit keeps the scene (no rebuild); a fur material and a light
-edited change the scene in place (no rebuild, the fur kept); an edit builds it
-again;
+edited change the scene in place (no rebuild, the fur kept); the furred
+character moved (its topmost parent, under an Empty added for the test) moves in
+place, the fur following its skin (no rebuild); an edit builds it again;
 Solid shading stops the session; Rendered again, then quitting Blender while it
 builds. Prints "RESULT <json>"; Blender's exit code is 0 when every check
 passed."""
@@ -134,7 +135,7 @@ class Driver:
         if s.error or s.rest_error:
             return s
         if s.frame is not None and s.done and not s.building and not s.need_sync and not s.need_shading and \
-                not s.reading_rests:
+                not s.need_transform and not s.reading_rests:
             return s
         return None
 
@@ -176,6 +177,15 @@ class Driver:
                 pass
             elif not any(getattr(o, "bicycles_fur", None) and o.bicycles_fur.enabled for o in scene.objects):
                 return 1.0  # alab_scene.py sets the scene up from a timer of its own
+            # The furred character under an Empty of its own, moved later
+            # ("move"): an animated character's own transforms may come from
+            # its cache, so the test moves a parent.
+            root = self.fur(scene).bicycles_fur.skin
+            while root.parent is not None:
+                root = root.parent
+            self.mover = bpy.data.objects.new("bicycles_ui_mover", None)
+            scene.collection.objects.link(self.mover)
+            root.parent = self.mover
             space.shading.type = 'RENDERED'
             rv3d.view_perspective = 'CAMERA'
             with bpy.context.temp_override(window=win, area=area, region=region):
@@ -352,6 +362,45 @@ class Driver:
                   s.generation == self.generation and s.builds == self.builds and s.updates == self.updates + 1 and
                   diff > 1e-3 and not s.error,
                   generation=s.generation, first=self.generation, builds=s.builds, updates=s.updates, diff=diff,
+                  first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                  done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
+            # The character moved to the right as the camera sees it, by a
+            # tenth of its width: moved in place, the fur following its skin.
+            self.moves, self.before_move = s.moves, px.copy()
+            skin = self.fur(scene).bicycles_fur.skin
+            ev = skin.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            right = (scene.camera.matrix_world.to_3x3() @ Vector((1.0, 0.0, 0.0))).normalized()
+            along = [(ev.matrix_world @ Vector(c)).dot(right) for c in ev.bound_box]
+            self.mover.location = self.mover.location + right * (max(along) - min(along)) * 0.1
+            area.tag_redraw()
+            self.next("move")
+            return 0.5
+
+        if self.stage == "move":
+            s = self.wait_done()
+            if s is None or s.moves == self.moves:
+                if self.timed_out():
+                    check("the furred character moved moves in place", False,
+                          status=[x.status for x in states()], moves=[x.moves for x in states()],
+                          rebuild=[x.rebuild_reason for x in states()])
+                    return self.end()
+                return 0.1
+            px = self.frame_of(s)
+            screenshot("viewport_move.png")
+            seconds = time.monotonic() - self.t0
+            frames = list(s.frames_since_reset)
+            diff = float(np.abs(px[:, :, :3] - self.before_move[:, :, :3]).mean())
+            # The fur's own colour moved right: the centroid of what differs
+            # from the background shifts right on screen.
+            bg = px[0, 0, :3]
+            c0 = centroid(np.abs(self.before_move[:, :, :3] - bg).sum(2) > 0.05)
+            c1 = centroid(np.abs(px[:, :, :3] - bg).sum(2) > 0.05)
+            shift = None if c0 is None or c1 is None else c1[0] - c0[0]
+            check("the furred character moved moves in place",
+                  s.generation == self.generation and s.builds == self.builds and s.moves == self.moves + 1 and
+                  diff > 1e-3 and shift is not None and shift > 1.0 and not s.error,
+                  generation=s.generation, first=self.generation, builds=s.builds, moves=s.moves, diff=diff,
+                  centroid_shift_px=shift,
                   first_picture_seconds=round(frames[0][4], 2) if frames else None,
                   done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
             self.edit(scene)
