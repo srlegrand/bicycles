@@ -8,10 +8,10 @@
 #     stoat moved and the render stopped and started while the fur is being
 #     made, several times, from the UI thread as the UI's buttons do.
 #   - The render runs until the Catalogue shows the stoat with its fur.
-#   - The fur's skin is pointed at another of the stoat's meshes : Bicycles
-#     renders without fur and warns, and the warning shows in the
-#     InteractiveRender's messages (the Node Editor's log and the Viewer's
-#     message badges). Pointed back, the fur comes back.
+#   - The fur is given an empty groom : Bicycles renders the stoat without
+#     fur and warns, and the warning shows in the InteractiveRender's
+#     messages (the Node Editor's log and the Viewer's message badges). Given
+#     its groom back, the fur comes back.
 # A heartbeat on the UI thread measures how long the UI stops answering; a
 # stall over BICYCLES_UI_MAX_STALL seconds (60 unless set) fails the test.
 # Screenshots of the whole screen land in BICYCLES_UI_TEST_OUT, and a line
@@ -34,7 +34,6 @@ from Qt import QtCore, QtWidgets
 
 OUT = os.environ.get( "BICYCLES_UI_TEST_OUT", "" )
 MAX_STALL = float( os.environ.get( "BICYCLES_UI_MAX_STALL", "60" ) )
-SKIN = "/root/body_M_hrc/GEO/body_M_geo"
 
 class _Test( object ) :
 
@@ -157,21 +156,6 @@ class _Test( object ) :
 
 _tests = []
 
-def __otherMesh( scene ) :
-
-	# Another of the stoat's meshes than its skin : a sibling of the skin, or
-	# the first mesh found under /root.
-	def meshes( path ) :
-		for name in scene.childNames( path ) :
-			child = path.rstrip( "/" ) + "/" + str( name )
-			if scene.object( child ).typeName() == "MeshPrimitive" :
-				yield child
-			yield from meshes( child )
-	for path in meshes( "/root/body_M_hrc" ) :
-		if path != SKIN :
-			return path
-	return None
-
 def __start( script ) :
 
 	if "InteractiveRender" not in script or "Fur" not in script :
@@ -181,7 +165,7 @@ def __start( script ) :
 	_tests.append( test )
 	State = GafferScene.InteractiveRender.State
 	render = test.render
-	fur = script["Fur"]["parameters"]["skin"]["value"]
+	groom = script["Fur"]["parameters"]["groom"]["value"]
 	move = script["MoveStoat"]["transform"]["translate"]["x"] if "MoveStoat" in script else None
 
 	nodeEditor = []
@@ -212,19 +196,21 @@ def __start( script ) :
 		f.__name__ = "move"
 		return f
 
-	skinPath = fur.getValue()
-	other = []
-	def pointFurAtOtherMesh() :
-		with script.context() :
-			path = __otherMesh( script["InteractiveRender"]["in"] )
-		test.check( path is not None, "another mesh of the stoat found (%s)" % path )
-		other.append( path )
-		fur.setValue( path )
-		test.say( "the fur's skin set to %s" % path )
+	# An empty groom : Bicycles renders the stoat without fur and warns
+	# ("the groom has no strands"), as stock Cycles warns about missing data.
+	# The fur pointed at another of the stoat's meshes instead stops the
+	# render with an error (the groom's rest skin is not that mesh), which
+	# the messages show as any Cycles error.
+	groomPath = groom.getValue()
+	def emptyGroom() :
+		from GafferBicyclesTest.FurTest import writeGroom
+		path = writeGroom( os.path.join( OUT, "empty.bfur" ), numStrands = 0 )
+		groom.setValue( str( path ) )
+		test.say( "the fur's groom set to an empty groom" )
 
-	def pointFurBack() :
-		fur.setValue( skinPath )
-		test.say( "the fur's skin set back to %s" % skinPath )
+	def groomBack() :
+		groom.setValue( groomPath )
+		test.say( "the fur's groom set back to %s" % groomPath )
 
 	# A render finished since `mark()` : Bicycles' last status ("Rendering
 	# Done" in an interactive render, "Finished" in a batch one) among the
@@ -236,14 +222,27 @@ def __start( script ) :
 		messages = test.messages( IECore.Msg.Level.Info )
 		# Starting the render clears its messages.
 		start = marked[0] if len( messages ) >= marked[0] else 0
-		return any( m.endswith( "| Finished" ) or "| Rendering Done" in m for m in messages[start:] )
+		# Bicycles says "Rendering Done" again at pauses and edits : only a
+		# Done after a first sample of a render since then counts.
+		since = messages[start:]
+		first = next( ( i for i, m in enumerate( since ) if "| Sample 1/" in m ), None )
+		return first is not None and any( m.endswith( "| Finished" ) or "| Rendering Done" in m for m in since[first:] )
+
+	# The Node Editor's log showing warnings and errors only, or everything.
+	def logLevel( level ) :
+		def f() :
+			widget = nodeEditor[0].nodeUI().plugValueWidget( render["messages"] )
+			widget.messageWidget().setMessageLevel( level )
+			test.say( "the log shows %s and up" % IECore.Msg.levelAsString( level ) )
+		f.__name__ = "logLevel"
+		return f
 
 	madeAt = [ 0 ]
 	def countWarnings() :
 		madeAt[0] = len( test.messages() )
 
 	def furWarningShown() :
-		return any( "rendering without fur" in m and "Fur /fur" in m for m in test.messages()[madeAt[0]:] )
+		return any( "the groom has no strands, rendering without fur" in m for m in test.messages()[madeAt[0]:] )
 
 	steps = [ ( openNodeEditor, 2 ) ]
 	# Started, paused, moved, stopped while the fur is being made : the ALab
@@ -263,13 +262,16 @@ def __start( script ) :
 		( lambda : test.say( "fur strands : %s" % test.furStrands() ), 3 ),
 		( lambda : test.screenshot( "gaffer_ui_alab_fur.png" ), 1 ),
 		( countWarnings, 0 ),
-		( pointFurAtOtherMesh, ( furWarningShown, 900, "Bicycles' warning shows in the InteractiveRender's messages" ) ),
+		( mark, 0 ),
+		( emptyGroom, ( furWarningShown, 900, "Bicycles' warning shows in the InteractiveRender's messages" ) ),
 		( lambda : None, ( lambda : test.furStrands() == "0", 600, "the Catalogue shows the stoat without fur" ) ),
 		( lambda : test.say( "messages : " + " | ".join( test.messages()[madeAt[0]:] ) ), 0 ),
-		( mark, ( finished, 1800, "the render without fur finished" ) ),
+		( lambda : None, ( finished, 1800, "the render without fur finished" ) ),
+		( logLevel( IECore.Msg.Level.Warning ), 1 ),
 		( lambda : test.screenshot( "gaffer_ui_alab_fur_warning.png" ), 1 ),
+		( logLevel( IECore.Msg.Level.Info ), 0.5 ),
 		( mark, 0 ),
-		( pointFurBack, ( lambda : finished() and test.furStrands() not in ( "", "0" ), 1800, "the fur is back, rendered to the end" ) ),
+		( groomBack, ( lambda : finished() and test.furStrands() not in ( "", "0" ), 1800, "the fur is back, rendered to the end" ) ),
 		( lambda : test.screenshot( "gaffer_ui_alab_fur_back.png" ), 1 ),
 		( setState( State.Stopped, "stopped" ), 1 ),
 	]
