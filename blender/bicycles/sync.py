@@ -15,6 +15,9 @@ import numpy as np
 from . import passes, shading
 
 MESH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META'}
+# The key of the set of mesh objects a scene left out (no ray sees them) among
+# a Rendered viewport's placements (scene_description, transform_description).
+LEFT_OUT = ("left out",)
 
 
 class SyncError(Exception):
@@ -477,6 +480,84 @@ def fur_object_info(inst, requested):
     return {"color": instance_color(inst)[:3], "attributes": own}
 
 
+def fur_own_settings(f, skin_entry):
+    """What a Fur object instance (fur_instances) gives its fur besides its
+    skin's: its own Visibility (with its instancer's), unless they are its
+    skin's at this placement ("follows_skin"), and its own Object Info Color
+    and Object and Instancer attributes where they differ from its skin's.
+    `skin_entry` is the skin's mesh entry (placement() values), None when the
+    fur has no skin in the scene. A skin's settings changed in a Rendered
+    viewport can change it, and the fur is then made again."""
+    d = {}
+    # The Fur object's own Visibility settings, as a Curves object's (and its
+    # instancer's). When they are its skin's at this placement (the Fur
+    # object and its skin set alike, the instancer's applying to both), the
+    # fur takes its skin's at each placement instead, so instances whose
+    # instancers' Visibility differs can still share one fur.
+    if skin_entry is not None and all(skin_entry.get(k) == v for k, v in f["masks"].items()):
+        d["follows_skin"] = True
+    else:
+        d.update(f["masks"])
+    # Object Info Color and Object and Instancer attributes: the Fur object's
+    # own where they differ from its skin's at this placement, else the
+    # skin's at each placement (Alpha and Random always), so instances of a
+    # furred character vary their fur as their skin.
+    info = f["info"]
+    skin_entry = skin_entry or {}
+    skin_color = tuple(skin_entry.get("object_color", (1.0, 1.0, 1.0, 1.0))[:3])
+    # Blender's default object colour (white) counts as not set, so a Fur
+    # object left at it takes its skin's. An instanced Fur object has its
+    # instancer's colour, as every object of an instance has in Blender.
+    if info["color"] != skin_color and info["color"] != (1.0, 1.0, 1.0):
+        d["object_color"] = info["color"]
+    skin_attrs = dict(skin_entry.get("object_attributes", []))
+    own_attrs = [(k, v) for k, v in sorted(info["attributes"].items()) if skin_attrs.get(k) != v]
+    if own_attrs:
+        d["object_attributes"] = own_attrs
+    return d
+
+
+def fur_props(ob):
+    """A Fur object's own settings (its Bicycles fur panel, pass index, light
+    group, Object > Shading) in a form == compares: a Rendered viewport
+    update that changed one with a move builds the scene again."""
+    def values(group):
+        if group is None:
+            return ()
+        out = []
+        for prop in group.bl_rna.properties:
+            if prop.identifier == "rna_type":
+                continue
+            v = getattr(group, prop.identifier, None)
+            if isinstance(v, bpy.types.ID):
+                v = ("ID", v.name)
+            elif hasattr(v, "__len__") and not isinstance(v, str):
+                try:
+                    v = tuple(v)
+                except TypeError:
+                    v = repr(v)
+            elif not isinstance(v, (bool, int, float, str, type(None))):
+                v = repr(v)
+            out.append((prop.identifier, v))
+        return tuple(out)
+    return (values(getattr(ob, "bicycles_fur", None)), values(getattr(ob, "bicycles", None)),
+            int(ob.pass_index), ob.lightgroup or "")
+
+
+def fur_key(f):
+    """The key a Fur object instance's fur_own_settings() has among a
+    session's placements."""
+    return ("fur", f["object"].name, f["group"])
+
+
+def slot_materials(ob, material_override):
+    """The materials a mesh object renders with, by name: a Rendered viewport
+    edit that changed them builds the scene again."""
+    if material_override is not None:
+        return (material_override.name,)
+    return tuple(slot.material.name if slot.material is not None else "" for slot in ob.material_slots)
+
+
 def placement_name(inst):
     """The name scene_description gives a mesh object instance (unique per
     instance, as Blender's Cycles keys its objects)."""
@@ -520,20 +601,39 @@ def frozen(v):
 
 
 def transform_description(depsgraph):
-    """What a Rendered viewport moves in place (module.viewport_transforms):
-    every mesh object instance's name and matrix, and each one's placement()
-    without the matrix, to compare with the placements the session was built
-    with. Reads no mesh and no groom."""
+    """What a Rendered viewport moves and changes in place
+    (module.viewport_transforms): every mesh object instance's name, matrix
+    and placement(), and the placements to compare with those the session was
+    built with (scene_description's `placements`): each mesh object's
+    placement() and material slots, the mesh objects left out, and each Fur
+    object's fur_own_settings(). Reads no mesh and no groom."""
     view_layer = depsgraph.view_layer
     requested = requested_object_attributes()
     shading.begin_layer(depsgraph.scene, view_layer)
-    objects, placements = [], {}
+    material_override = getattr(view_layer, "material_override", None)
+    furs = fur_instances(depsgraph, view_layer, requested)
+    skins = {(f["object"].bicycles_fur.skin.name, f["group"]) for f in furs
+             if f["object"].bicycles_fur.skin is not None}
+    objects, placements, entries, left_out = [], {}, {}, set()
     for inst in depsgraph.object_instances:
-        if inst.object.type not in MESH_TYPES:
+        ob = inst.object
+        if ob.type not in MESH_TYPES:
             continue
         d = placement(inst, view_layer, requested)
-        objects.append({"name": d["name"], "matrices": matrix16(inst.matrix_world)})
-        placements[d["name"]] = frozen(d)
+        group = instance_group(inst)
+        placements[d["name"]] = frozen(dict(d, slots=slot_materials(ob, material_override)))
+        # Every object, the ones left out too: one the session was built
+        # with may be hidden now, and stays there unseen.
+        objects.append(dict(d, matrices=matrix16(inst.matrix_world)))
+        if not any(d["visibility"]) and (ob.original.name, group) not in skins:
+            left_out.add(d["name"])
+            continue
+        entries[(ob.original.name, group)] = d
+    placements[LEFT_OUT] = frozenset(left_out)
+    for f in furs:
+        skin = f["object"].bicycles_fur.skin
+        entry = entries.get((skin.name, f["group"])) if skin is not None else None
+        placements[fur_key(f)] = frozen((fur_own_settings(f, entry), fur_props(f["object"])))
     return objects, placements
 
 
@@ -692,7 +792,9 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
     current frame, without motion blur, passes or tiles, as Blender's Cycles
     renders its viewport; raises NeedRest when a fur needs a skin's rest pose
     not read yet. `placements`, a dict, is given each mesh object's
-    placement() by name, frozen, as transform_description gives them."""
+    placement() and material slots by name, the names of the mesh objects
+    left out (LEFT_OUT) and each Fur object's fur_own_settings()
+    (fur_key()), frozen, as transform_description gives them."""
     scene = depsgraph.scene
     settings = scene.bicycles
     world = render_world(scene, depsgraph.view_layer)
@@ -832,6 +934,8 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
     # View Layer > Override > Material Override: every material slot of every
     # mesh and Fur object renders with it, as in Blender's Cycles.
     material_override = getattr(view_layer, "material_override", None)
+    if placements is not None:
+        placements[LEFT_OUT] = frozenset()
     for inst in depsgraph.object_instances:
         ob = inst.object
         key = instance_key(inst)
@@ -850,8 +954,12 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
         settings = placement(inst, view_layer, requested)
         object_masks = {k: settings[k] for k in ("visibility", "holdout", "shadow_catcher")}
         group = instance_group(inst)
+        if placements is not None:
+            placements[settings["name"]] = frozen(dict(settings, slots=slot_materials(ob, material_override)))
         if not any(object_masks["visibility"]) and (ob.original.name, group) not in skins:
             # As Blender's Cycles: an object no ray sees is left out.
+            if placements is not None:
+                placements[LEFT_OUT] = placements[LEFT_OUT] | {settings["name"]}
             continue
         def step_motion(verts):
             """The positions at every motion step when they move, else None."""
@@ -900,8 +1008,6 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
             shared_meshes.setdefault(share, len(desc["meshes"]))
         entry.update(settings)
         entry["matrices"] = matrices
-        if placements is not None:
-            placements[settings["name"]] = frozen(settings)
         mesh_index[(ob.original.name, group)] = len(desc["meshes"])
         desc["meshes"].append(entry)
 
@@ -928,32 +1034,10 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
              "skin": skin, "pass_index": int(ob.pass_index),
              # The Fur object's light group; empty takes the skin's.
              "lightgroup": ob.lightgroup or ""}
-        # The Fur object's own Visibility settings, as a Curves object's (and
-        # its instancer's), and its AO Distance and shadow caustics (Object >
-        # Shading). When they are its skin's at this placement (the Fur object
-        # and its skin set alike, the instancer's applying to both), the fur
-        # takes its skin's at each placement instead, so instances whose
-        # instancers' Visibility differs can still share one fur.
-        if skin >= 0 and all(desc["meshes"][skin].get(k) == v for k, v in f["masks"].items()):
-            d["follows_skin"] = True
-        else:
-            d.update(f["masks"])
-        # Object Info Color and Object and Instancer attributes: the Fur
-        # object's own where they differ from its skin's at this placement,
-        # else the skin's at each placement (Alpha and Random always), so
-        # instances of a furred character vary their fur as their skin.
-        info = f["info"]
-        skin_entry = desc["meshes"][skin] if skin >= 0 else {}
-        skin_color = tuple(skin_entry.get("object_color", (1.0, 1.0, 1.0, 1.0))[:3])
-        # Blender's default object colour (white) counts as not set, so a Fur
-        # object left at it takes its skin's. An instanced Fur object has its
-        # instancer's colour, as every object of an instance has in Blender.
-        if info["color"] != skin_color and info["color"] != (1.0, 1.0, 1.0):
-            d["object_color"] = info["color"]
-        skin_attrs = dict(skin_entry.get("object_attributes", []))
-        own_attrs = [(k, v) for k, v in sorted(info["attributes"].items()) if skin_attrs.get(k) != v]
-        if own_attrs:
-            d["object_attributes"] = own_attrs
+        d.update(fur_own_settings(f, desc["meshes"][skin] if skin >= 0 else None))
+        if placements is not None:
+            placements[fur_key(f)] = frozen((fur_own_settings(f, desc["meshes"][skin] if skin >= 0 else None),
+                                             fur_props(ob)))
         own = getattr(ob, "bicycles", None)
         if own is not None:
             d.update({"ao_distance": float(own.ao_distance), "is_caustics_caster": bool(own.is_caustics_caster),

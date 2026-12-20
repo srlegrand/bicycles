@@ -11,10 +11,11 @@ keeps running) and rendered by an interactive Bicycles session. Moving the view
 keeps the session and its scene: only the camera and the size change, and
 sampling starts again. Edits to materials, the world and lights change the
 session's scene in place (update), the fur and the BVHs kept, as Blender's
-Cycles syncs only what changed; objects moved (their transforms alone) move in
-place too (move), furs following their skins. Any other change to the scene (an
-edit to an object's mesh or settings, a frame change, a setting) syncs and
-builds the scene again. The session lives in a
+Cycles syncs only what changed; objects moved, and their own settings (Object
+Info colour, pass index, visibility and the rest), change in place too (move),
+furs following their skins. Any other change to the scene (an edit to an
+object's mesh or materials, a Fur object's settings, a frame change, a
+setting) syncs and builds the scene again. The session lives in a
 ViewportState, never in the render engine itself, so Blender can free the
 engine whenever it wants; freeing it stops the session.
 
@@ -161,17 +162,20 @@ def update_kind(depsgraph):
     settings, as the view is read at every redraw), "shading" (materials, the
     world, lights: changed in place, the fur and the BVHs kept, as Blender's
     Cycles syncs only what changed), "transform" (objects moved: moved in
-    place, furs following their skins), "shading transform" (both) or "scene"
-    (anything else: the scene is synced and built again).
+    place, furs following their skins), "object" (an object's own settings:
+    Object Info colour, pass index, visibility and the rest, changed in place
+    as a move, furs taking them from their skins), several of these joined by
+    spaces, or "scene" (anything else: the scene is synced and built again).
 
     Editing a material also updates every object and mesh using it, with
     is_updated_shading alone; an object updated that way without one of the
-    updated materials in its slots changed one of its own settings (its
-    colour, pass index, visibility), which only a new scene carries. An
-    object moved may have changed a setting in the same update: the move
-    compares every object's settings with the session's, and builds the
-    scene again when one differs."""
-    shading_kind = transform = False
+    updated materials in its slots changed one of its own settings. A Fur
+    object's own settings build the scene again. An object moved or changed
+    may have changed something else in the same update: the move compares
+    every object's settings, material slots and every fur's settings with the
+    session's, and builds the scene again when what differs cannot change in
+    place."""
+    shading_kind = transform = settings = False
     materials = {u.id.original.name for u in depsgraph.updates if isinstance(u.id, bpy.types.Material)}
     for u in depsgraph.updates:
         idb = u.id
@@ -183,10 +187,17 @@ def update_kind(depsgraph):
                 continue
             if u.is_updated_geometry:
                 return "scene"
+            fur = getattr(idb.original, "bicycles_fur", None)
+            is_fur = idb.type == 'EMPTY' and fur is not None and fur.enabled
             if u.is_updated_transform:
                 transform = True
             elif _slot_materials(idb) & materials:
                 shading_kind = True
+            elif idb.type in sync.MESH_TYPES or (idb.type == 'EMPTY' and not is_fur):
+                # One of its own settings (Object Info colour, pass index,
+                # visibility and the rest; an instancer's, which its
+                # instances take): changed in place, as a move.
+                settings = True
             else:
                 return "scene"
         elif isinstance(idb, (bpy.types.Material, bpy.types.World, bpy.types.Light)):
@@ -199,7 +210,7 @@ def update_kind(depsgraph):
             shading_kind = True
         elif isinstance(idb, _SCENE_TYPES):
             return "scene"
-    kinds = [k for k, on in (("shading", shading_kind), ("transform", transform)) if on]
+    kinds = [k for k, on in (("shading", shading_kind), ("transform", transform), ("object", settings)) if on]
     return " ".join(kinds) or None
 
 
@@ -480,18 +491,45 @@ class ViewportState:
         return "applied"
 
     def move(self, objects, placements):
-        """Moves the session's objects in place from `objects` and
-        `placements` (sync.transform_description). Returns "applied",
-        "unchanged" (nothing moved), "busy" (try again later) or "rebuild"
-        (an object's settings changed too, an object of the session is gone,
-        or the description has an error, which the new build then shows)."""
+        """Moves the session's objects in place and changes their settings
+        (pass index, Object Info, visibility and the rest) from `objects` and
+        `placements` (sync.transform_description), furs following their
+        skins. Returns "applied", "unchanged" (nothing changed), "busy" (try
+        again later) or "rebuild" (an object's materials changed, an object
+        left out of the session changed or is new, a fur's own settings
+        changed with its skin's, an object of the session is gone, a fur is
+        now placed on other objects, or the description has an error, which
+        the new build then shows)."""
         with self.lock:
             session = self.session
         if session is None:
             return "busy" if self.building else "rebuild"
+        left_out = self.placements.get(sync.LEFT_OUT, frozenset())
         for name, p in self.placements.items():
-            if name in placements and placements[name] != p:
-                self.rebuild_reason = "object %s changed more than its transform" % name
+            if name == sync.LEFT_OUT:
+                continue
+            q = placements.get(name)
+            if isinstance(name, tuple):
+                # A fur: its own settings are compared with its skin's.
+                if q != p:
+                    self.rebuild_reason = "fur %s %s" % (
+                        name[1], "is gone" if q is None else
+                        "changed (its own settings, or which of them its skin's now equal)")
+                    return "rebuild"
+                continue
+            if q is None or q == p:
+                # One of the session's objects gone: the module says so.
+                continue
+            if name in left_out:
+                self.rebuild_reason = "object %s, left out of the scene, changed" % name
+                return "rebuild"
+            if dict(q).get("slots") != dict(p).get("slots"):
+                self.rebuild_reason = "object %s renders with other materials" % name
+                return "rebuild"
+        for name in placements:
+            if name != sync.LEFT_OUT and name not in self.placements:
+                self.rebuild_reason = "%s %s is new" % (("fur", name[1]) if isinstance(name, tuple) else
+                                                        ("object", name))
                 return "rebuild"
         try:
             r = self.module.viewport_transforms(session, objects)
@@ -502,6 +540,10 @@ class ViewportState:
             return "rebuild"
         if r != "applied":
             return r
+        # Compared with these from now on; the objects left out stay the
+        # session's (an object hidden since stays there unseen).
+        self.placements = dict(placements)
+        self.placements[sync.LEFT_OUT] = left_out
         with self.lock:
             self.moves += 1
             # Sampling starts again, as after a view move.

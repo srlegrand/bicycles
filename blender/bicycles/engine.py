@@ -116,7 +116,7 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
                 viewport.forget_edited_rests(depsgraph, state.synced_frame)
             else:
                 state.need_shading = state.need_shading or "shading" in kind
-                state.need_transform = state.need_transform or "transform" in kind
+                state.need_transform = state.need_transform or "transform" in kind or "object" in kind
         self._viewport_sync(context, depsgraph)
 
     def view_draw(self, context, depsgraph):
@@ -265,8 +265,9 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
         LAST["viewport_warnings"] = list(warnings)
 
     def _viewport_move(self, depsgraph):
-        """Moves the session's objects in place, furs following their skins;
-        asks for a new scene when anything else about them changed."""
+        """Moves the session's objects and changes their own settings in place,
+        furs following their skins; asks for a new scene when anything else
+        about them changed."""
         state = self._vp
         if state.building:
             # Moved in place once the scene being built is there.
