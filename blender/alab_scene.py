@@ -129,15 +129,15 @@ def main():
         fail("--fur-tint needs --instance --tint")
     if a.viewport and a.render:
         fail("--viewport is for the UI; --render renders without it")
-    light_paths = None
+    a.light_paths_file = None
     if a.light_paths:
         # The Light Paths presets the addon ships.
         folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bicycles", "presets", "bicycles",
                               "integrator")
         names = {f[:-3].replace("_", " ").lower(): os.path.join(folder, f)
                  for f in sorted(os.listdir(folder)) if f.endswith(".py")}
-        light_paths = names.get(a.light_paths.replace("_", " ").lower())
-        if light_paths is None:
+        a.light_paths_file = names.get(a.light_paths.replace("_", " ").lower())
+        if a.light_paths_file is None:
             fail("--light-paths takes one of: %s" % ", ".join(n.title() for n in sorted(names)))
 
     for rel in (GEOCACHE, CAMERA):
@@ -430,8 +430,9 @@ def setup(a):
         out_value.location = (0, -350)
         nt.links.new(info.outputs["Intercept"], out_value.inputs["Value"])
 
-    if light_paths:
-        bpy.ops.script.execute_preset(filepath=light_paths, menu_idname="RENDER_PT_bicycles_integrator_presets")
+    if a.light_paths_file:
+        bpy.ops.script.execute_preset(filepath=a.light_paths_file,
+                                      menu_idname="RENDER_PT_bicycles_integrator_presets")
 
     if a.fast_gi:
         scene.bicycles.use_fast_gi = True
