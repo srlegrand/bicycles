@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "scene/object.h"
 #include "scene/procedural.h"
 #include "scene/shader.h"
@@ -307,7 +309,7 @@ class FurProcedural : public Procedural {
    * (the skin object and the instance objects some ray sees). */
   size_t num_strands_rendered() const
   {
-    return num_strands_rendered_;
+    return num_strands_rendered_.load();
   }
   size_t num_placements_rendered() const
   {
@@ -323,13 +325,13 @@ class FurProcedural : public Procedural {
    * tell the two apart. */
   size_t num_times_made() const
   {
-    return num_times_made_;
+    return num_times_made_.load();
   }
   /* How many times a procedural update handed the fur's chunks its shader in
    * place instead of making the fur again (see set_make_when_tagged). */
   size_t num_times_shader_followed() const
   {
-    return num_times_shader_followed_;
+    return num_times_shader_followed_.load();
   }
 
   /* Deformed control points of every strand at attribute step `step` (0 is the
@@ -567,10 +569,14 @@ class FurProcedural : public Procedural {
   vector<ustring> placement_names_;
   /* The fur's own settings at each placement. */
   vector<OwnSettings> placement_own_;
-  size_t num_strands_rendered_ = 0;
+  /* Atomic: hosts read these from other threads while the fur is being made
+   * (GafferBicycles' bicycles:queryFurs, which must not wait for the scene's
+   * lock: it runs holding Python's lock, which a render thread logging
+   * through a Python message handler waits for). */
+  std::atomic<size_t> num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
-  size_t num_times_made_ = 0;
-  size_t num_times_shader_followed_ = 0;
+  std::atomic<size_t> num_times_made_ = 0;
+  std::atomic<size_t> num_times_shader_followed_ = 0;
   bool make_when_tagged_ = false;
   /* Made again at the next procedural update when make_when_tagged_ is on. */
   bool need_make_ = true;

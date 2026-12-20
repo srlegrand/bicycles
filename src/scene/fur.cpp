@@ -1736,12 +1736,17 @@ bool FurProcedural::can_use_linear_curves(const Camera *camera) const
 bool FurProcedural::chunk_far_enough_everywhere(const Chunk &chunk, const Camera *camera) const
 {
   /* A chunk shared by several placements is one Hair: it goes linear only when
-   * it is far enough at every one of them. */
-  if (chunk.objects.empty()) {
+   * it is far enough at every one of them. Measured at the placements' (the
+   * skin objects') transforms, which the chunk's objects take only once the
+   * fur is made: when the fur is made again after a skin moved, its objects
+   * still have the transforms from before the move (before 20/12/2026 the
+   * chunks were chosen there, not where the skins went). */
+  const size_t n = std::min(chunk.objects.size(), placements_.size());
+  if (n == 0) {
     return false;
   }
-  for (const Object *object : chunk.objects) {
-    if (!chunk_far_enough(chunk, object->get_tfm(), camera)) {
+  for (size_t k = 0; k < n; k++) {
+    if (!chunk_far_enough(chunk, placements_[k]->get_tfm(), camera)) {
       return false;
     }
   }
