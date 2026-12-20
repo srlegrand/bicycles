@@ -764,6 +764,12 @@ size_t FurProcedural::follow_placements(Scene *scene)
 
 void FurProcedural::generate(Scene *scene, Progress &progress)
 {
+  /* The fur's settings are taken from here on, so they no longer count as
+   * modified, as Cycles' Alembic procedural clears its own: hosts that ask
+   * whether to make the fur again (GafferBicycles) see only the edits made
+   * after this. Before, a fur stayed modified once created, and GafferBicycles
+   * made every fur again at every interactive edit, a camera move included. */
+  clear_modified();
   /* Every path below makes the chunks again or clears them. */
   host_data_released_ = false;
   keys_released_before_bvh_ = false;
@@ -1131,6 +1137,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
                 << (size_t(1) << lod_level_) << ", " << (size_t(1) << lod_level_)
                 << " times as wide).";
   }
+  num_times_made_++;
   LOG_INFO << "Fur " << name << ": " << num_strands_rendered_ << " strands in " << chunks_.size()
            << " chunks, placed " << placements_.size() << " time(s), " << num_attr_steps
            << " motion step(s)"

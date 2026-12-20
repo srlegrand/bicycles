@@ -317,6 +317,14 @@ class FurProcedural : public Procedural {
   {
     return num_strands_dropped_;
   }
+  /* How many times the fur's strands were made (deformed from the bound groom
+   * into its chunks) since the node was created. An edit that only moves the
+   * skins (follow_placements) leaves it as it is: hosts and tests read it to
+   * tell the two apart. */
+  size_t num_times_made() const
+  {
+    return num_times_made_;
+  }
 
   /* Deformed control points of every strand at attribute step `step` (0 is the
    * centre step), read back from the Hair chunks of the last generate, in groom
@@ -507,6 +515,7 @@ class FurProcedural : public Procedural {
   vector<OwnSettings> placement_own_;
   size_t num_strands_rendered_ = 0;
   size_t num_strands_dropped_ = 0;
+  size_t num_times_made_ = 0;
   bool motion_keys_reduced_ = false;
   /* Hair Info outputs the fur's shader reads (Intercept, Length, Random), set
    * at each generate: only those are written. */
