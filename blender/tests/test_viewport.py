@@ -889,6 +889,169 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             res["diff_to_fresh"] < 1e-3 and right > 1e-3 and left < right
         return ok, "", res
 
+    def info_materials(scene, skin, fur_mat):
+        """The skin's and the fur's materials reading Object Info Color (the
+        fur takes its skin's), a cube whose material reads Object Index."""
+        skin_mat = skin.data.materials[0]
+        nt = skin_mat.node_tree
+        info = nt.nodes.new("ShaderNodeObjectInfo")
+        nt.links.new(info.outputs["Color"], nt.nodes["Principled BSDF"].inputs["Base Color"])
+        nt = fur_mat.node_tree
+        info = nt.nodes.new("ShaderNodeObjectInfo")
+        nt.links.new(info.outputs["Color"], nt.nodes["Principled BSDF"].inputs["Base Color"])
+        bpy.ops.mesh.primitive_cube_add(size=0.6, location=(-1.6, 0.0, -0.6))
+        cube = bpy.context.active_object
+        cube.name = "cube"
+        cube_mat = bpy.data.materials.new("cube_mat")
+        cube_mat.use_nodes = True
+        nt = cube_mat.node_tree
+        info = nt.nodes.new("ShaderNodeObjectInfo")
+        mul = nt.nodes.new("ShaderNodeMath")
+        mul.operation = 'MULTIPLY'
+        mul.inputs[1].default_value = 0.1
+        nt.links.new(info.outputs["Object Index"], mul.inputs[0])
+        nt.links.new(mul.outputs[0], nt.nodes["Principled BSDF"].inputs["Base Color"])
+        cube.data.materials.append(cube_mat)
+        skin.color = (0.8, 0.8, 0.8, 1.0)
+        bpy.context.view_layer.update()
+        return cube
+
+    if case == "viewport_object_settings":
+        # An object's own settings changed while the viewport renders change
+        # in place: no new build, the fur taking its skin's Object Info
+        # colour, and the picture a new session gives for the edited scene.
+        # Settings a fur takes from its skin when its own equal them (its
+        # Visibility, holdout) build the scene again, as the fur is then
+        # made differently.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        cube = info_materials(scene, skin, fur_mat)
+        view = scene_view(scene, 160, 120)
+        module, state = placed_state(scene, view)
+        before = state_frame(state, view)
+        steps = {}
+        prev = [before]
+        kinds_seen = []
+
+        def handler(sc, dg):
+            kinds_seen.append(viewport.update_kind(dg))
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+
+        # The state the viewport renders with: a new one after a rebuild, as
+        # the addon builds the scene again.
+        state_holder = [state]
+
+        def run(name, fn, want="applied", changes=True, kind_want=None):
+            kinds_seen.clear()
+            fn()
+            bpy.context.view_layer.update()
+            kind = " ".join(k for k in kinds_seen if k) or None
+            t0 = time.monotonic()
+            r = move_update(state_holder[0])
+            reason = state_holder[0].rebuild_reason if r == "rebuild" else ""
+            if r == "rebuild":
+                state_holder[0].stop()
+                _, new_state = placed_state(scene, view)
+                state_holder[0] = new_state
+            f = state_frame(state_holder[0], view)
+            seconds = round(time.monotonic() - t0, 2)
+            ref = fresh_frame(scene, view)
+            steps[name] = {"kind": kind, "result": r, "want": want, "reason": reason, "seconds": seconds,
+                           "diff_to_fresh": float(np.abs(f - ref).mean()) if f is not None and ref is not None
+                           else None,
+                           "change": float(np.abs(f - prev[0]).mean()) if f is not None and prev[0] is not None
+                           else None, "changes": changes, "kind_want": kind_want}
+            prev[0] = f
+        run("skin colour", lambda: setattr(skin, "color", (0.9, 0.2, 0.1, 1.0)))
+        run("cube pass index", lambda: setattr(cube, "pass_index", 6))
+        run("cube colour", lambda: setattr(cube, "color", (0.1, 0.9, 0.2, 1.0)), changes=False)
+        run("cube camera visibility", lambda: setattr(cube, "visible_camera", False))
+        # Only its faint shadow and reflections go: the picture is checked
+        # against a new session's, not for a change.
+        run("cube unseen", lambda: [setattr(cube, a, False) for a in (
+            "visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow",
+            "visible_volume_scatter")], changes=False)
+        run("cube seen again", lambda: [setattr(cube, a, True) for a in (
+            "visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow",
+            "visible_volume_scatter")])
+        # Blender updates the collections with a holdout change, so the addon
+        # builds the scene again for it ("scene"); changed in place, it gives
+        # a new session's picture too.
+        run("cube holdout", lambda: setattr(cube, "is_holdout", True), kind_want="scene")
+        run("skin colour and move", lambda: (setattr(skin, "color", (0.2, 0.3, 0.9, 1.0)),
+                                             setattr(skin, "location", (0.3, 0.0, 0.2))))
+        run("skin pass index", lambda: setattr(skin, "pass_index", 3), changes=False)
+        run("skin holdout", lambda: setattr(skin, "is_holdout", True), want="rebuild", kind_want="scene")
+        run("skin holdout off", lambda: setattr(skin, "is_holdout", False), want="rebuild", kind_want="scene")
+        run("nothing", lambda: None, want="unchanged", changes=False)
+        bpy.app.handlers.depsgraph_update_post.remove(handler)
+        builds = sum(1 for v in steps.values() if v["result"] == "rebuild") + 1
+        state_holder[0].stop()
+        res = {"steps": steps, "builds": builds}
+        bad = {}
+        for k, v in steps.items():
+            good = v["result"] == v["want"] and v["diff_to_fresh"] is not None and v["diff_to_fresh"] < 1e-3 \
+                and (not v["changes"] or v["change"] > 1e-5) \
+                and (v["want"] == "unchanged" or v["kind"] == v["kind_want"] or
+                     (v["kind_want"] is None and v["kind"] is not None and "scene" not in v["kind"]))
+            if not good:
+                bad[k] = v
+        res["bad"] = bad
+        ok = before is not None and not bad and "fur" in steps["skin holdout"]["reason"]
+        return ok, "", res
+
+    if case == "viewport_object_settings_instances":
+        # A furred character placed twice by collection instances, sharing one
+        # fur: an instancer's Object Info colour (its instances take it)
+        # changed in place tints that copy, its fur too.
+        import test_instances
+        scene, skin, fur, char, n = test_instances.char_scene(setup, write_groom, skin_sphere, add_fur, groom)
+        scene.view_settings.view_transform = 'Standard'
+        scene.bicycles.preview_samples = 8
+        skin_mat = bpy.data.materials.new("skin_info")
+        skin_mat.use_nodes = True
+        nt = skin_mat.node_tree
+        nt.links.new(nt.nodes.new("ShaderNodeObjectInfo").outputs["Color"],
+                     nt.nodes["Principled BSDF"].inputs["Base Color"])
+        skin.data.materials.clear()
+        skin.data.materials.append(skin_mat)
+        fur_mat = bpy.data.materials.new("fur_info")
+        fur_mat.use_nodes = True
+        nt = fur_mat.node_tree
+        nt.links.new(nt.nodes.new("ShaderNodeObjectInfo").outputs["Color"],
+                     nt.nodes["Principled BSDF"].inputs["Base Color"])
+        fur.bicycles_fur.material = fur_mat
+        test_instances.instancer(scene, char, "a", (-1.6, 0.0, 0.0))
+        b = test_instances.instancer(scene, char, "b", (1.6, 0.0, 0.0))
+        bpy.context.view_layer.update()
+        view = scene_view(scene, 240, 160)
+        module, desc, warnings, files = describe(scene, view)
+        files.cleanup()
+        shared = [len(d.get("instances", [])) for d in desc["furs"]]
+        module, state = placed_state(scene, view)
+        before = state_frame(state, view)
+        seen = []
+
+        def handler(sc, dg):
+            seen.append(viewport.update_kind(dg))
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+        b.color = (1.0, 0.1, 0.1, 1.0)
+        bpy.context.view_layer.update()
+        bpy.app.handlers.depsgraph_update_post.remove(handler)
+        kind = " ".join(k for k in seen if k) or None
+        r = move_update(state)
+        after = state_frame(state, view)
+        ref = fresh_frame(scene, view)
+        builds, moves = state.builds, state.moves
+        state.stop()
+        h, w = before.shape[:2]
+        left = float(np.abs(after[:, : w // 2] - before[:, : w // 2]).mean())
+        right = float(np.abs(after[:, w // 2:] - before[:, w // 2:]).mean())
+        res = {"shared": shared, "kind": kind, "result": r, "builds": builds, "moves": moves,
+               "diff_to_fresh": float(np.abs(after - ref).mean()), "left_change": left, "right_change": right}
+        ok = shared == [1] and kind == "object" and r == "applied" and builds == 1 and moves == 1 and \
+            res["diff_to_fresh"] < 1e-3 and right > 1e-3 and left < right / 10
+        return ok, "", res
+
     if case == "viewport_move_wrong":
         # The wrong way: a move that also changed a setting, an object of the
         # session deleted, bad descriptions, a stopped session, a session not
@@ -938,12 +1101,74 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             time.sleep((0.0, 0.01, 0.05)[i % 3])
         last = state_frame(state, view)
         rapid_diff = float(np.abs(last - fresh_frame(scene, view)).mean()) if last is not None else None
-        # A move and a setting changed together: the scene is built again.
+        # A move and a setting changed together: both in place.
         skin.location = (0.0, 0.0, 0.0)
         skin.pass_index = 7
         bpy.context.view_layer.update()
         checks["moved and pass index"] = move_update(state)
-        checks["moved and pass index reason"] = state.rebuild_reason
+        f = state_frame(state, view)
+        checks["moved and pass index diff"] = float(np.abs(f - fresh_frame(scene, view)).mean()) \
+            if f is not None else None
+        # Bad settings: a ValueError, nothing changed, the session renders on.
+        good, _ = sync.transform_description(bpy.context.evaluated_depsgraph_get())
+        skin_name = next(g["name"] for g in good if g["name"] == skin.name)
+        idx = next(i for i, g in enumerate(good) if g["name"] == skin_name)
+
+        def bad(**kw):
+            objs = [dict(g) for g in good]
+            objs[idx].update(kw)
+            return module.viewport_transforms(session, objs)
+        expect("negative pass index", ValueError, lambda: bad(pass_index=-1))
+        expect("short visibility", ValueError, lambda: bad(visibility=[True, False]))
+        expect("bad colour", ValueError, lambda: bad(object_color="red"))
+        expect("bad attributes", ValueError, lambda: bad(object_attributes=[("a", None)]))
+        expect("bad offset", ValueError, lambda: bad(shadow_terminator_geometry_offset=float("nan")))
+        checks["unchanged after bad settings"] = module.viewport_transforms(session, good)
+        # 30 colour changes in a row while it renders.
+        rapid_colour = []
+        for i in range(30):
+            skin.color = (0.5 + 0.015 * i, 0.4, 0.3, 1.0)
+            bpy.context.view_layer.update()
+            rapid_colour.append(move_update(state))
+            time.sleep((0.0, 0.01, 0.05)[i % 3])
+        last = state_frame(state, view)
+        checks["rapid colour diff"] = float(np.abs(last - fresh_frame(scene, view)).mean()) \
+            if last is not None else None
+        checks["rapid colour"] = "%d applied, %d unchanged, %d other" % (
+            rapid_colour.count("applied"), rapid_colour.count("unchanged"),
+            len(rapid_colour) - rapid_colour.count("applied") - rapid_colour.count("unchanged"))
+        # A material slot changed with a move: the scene is built again.
+        other = bpy.data.materials.new("other_mat")
+        skin.location = (0.1, 0.0, 0.0)
+        skin.material_slots[0].link = 'OBJECT'
+        skin.material_slots[0].material = other
+        bpy.context.view_layer.update()
+        checks["moved and material"] = move_update(state)
+        checks["moved and material reason"] = state.rebuild_reason
+        skin.material_slots[0].link = 'DATA'
+        # A Fur object's setting changed with a move: built again.
+        _, st5 = placed_state(scene, view)
+        state_frame(st5, view)
+        scene.objects["fur"].bicycles_fur.radius_scale *= 2.0
+        skin.location = (0.0, 0.1, 0.0)
+        bpy.context.view_layer.update()
+        checks["moved and fur setting"] = move_update(st5)
+        checks["moved and fur setting reason"] = st5.rebuild_reason
+        # The skin hidden from every ray (its fur, following it, would then
+        # not be made): built again.
+        _, st6 = placed_state(scene, view)
+        state_frame(st6, view)
+        for a in ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow",
+                  "visible_volume_scatter"):
+            setattr(skin, a, False)
+        bpy.context.view_layer.update()
+        checks["skin hidden"] = move_update(st6)
+        checks["skin hidden reason"] = st6.rebuild_reason
+        st5.stop()
+        st6.stop()
+        for a in ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow",
+                  "visible_volume_scatter"):
+            setattr(skin, a, True)
         skin.pass_index = 0
         builds = state.builds
         state.stop()
@@ -970,6 +1195,22 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         checks["object deleted"] = move_update(st4)
         checks["object deleted reason"] = st4.rebuild_reason
         st4.stop()
+        # A cube no ray sees, left out of the scene, then seen: built again.
+        bpy.ops.mesh.primitive_cube_add(size=0.3, location=(1.5, 0.0, 0.0))
+        cube = bpy.context.active_object
+        for a in ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_shadow",
+                  "visible_volume_scatter"):
+            setattr(cube, a, False)
+        bpy.context.view_layer.update()
+        _, st7 = placed_state(scene, view)
+        state_frame(st7, view)
+        cube.visible_camera = True
+        bpy.context.view_layer.update()
+        checks["left out shown"] = move_update(st7)
+        checks["left out shown reason"] = st7.rebuild_reason
+        st7.stop()
+        bpy.data.objects.remove(cube)
+        bpy.context.view_layer.update()
         # A fur rendering bald (no skin): the skin still moves in place.
         scene.objects["fur"].bicycles_fur.skin = None
         _, st3 = placed_state(scene, view)
@@ -988,8 +1229,17 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             checks["good after bad"] == "applied" and checks["good after bad diff"] < 1e-3 and \
             all(r in ("applied", "unchanged") for r in rapid) and rapid.count("applied") >= 25 and \
             rapid_diff is not None and rapid_diff < 1e-3 and \
-            checks["moved and pass index"] == "rebuild" and \
-            "more than its transform" in checks["moved and pass index reason"] and \
+            checks["moved and pass index"] == "applied" and checks["moved and pass index diff"] is not None and \
+            checks["moved and pass index diff"] < 1e-3 and \
+            all(checks[k].startswith("ok") for k in (
+                "negative pass index", "short visibility", "bad colour", "bad attributes", "bad offset")) and \
+            checks["unchanged after bad settings"] == "unchanged" and \
+            rapid_colour.count("applied") >= 25 and all(r in ("applied", "unchanged") for r in rapid_colour) and \
+            checks["rapid colour diff"] is not None and checks["rapid colour diff"] < 1e-3 and \
+            checks["moved and material"] == "rebuild" and "other materials" in checks["moved and material reason"] and \
+            checks["moved and fur setting"] == "rebuild" and "fur" in checks["moved and fur setting reason"] and \
+            checks["skin hidden"] == "rebuild" and "fur" in checks["skin hidden reason"] and \
+            checks["left out shown"] == "rebuild" and "left out" in checks["left out shown reason"] and \
             checks["object deleted"] == "rebuild" and "gone" in checks["object deleted reason"] and \
             checks["after stop"] == "rebuild" and checks["while building"] == "busy" and \
             checks["no session"] == "rebuild" and checks["bald"] == "applied" and \
@@ -1118,7 +1368,8 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             if "scene" in got:
                 kinds[name] = "scene"
             else:
-                kinds[name] = " ".join(k for k in ("shading", "transform") if any(k in g for g in got)) or None
+                kinds[name] = " ".join(k for k in ("shading", "transform", "object")
+                                       if any(k in g for g in got)) or None
         light = next(o for o in scene.objects if o.type == 'LIGHT')
         bsdf = skin_mat.node_tree.nodes["Principled BSDF"]
         step("select", lambda: skin.select_set(True))
@@ -1141,6 +1392,8 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             setattr(skin, "location", (0.0, 0.0, 0.7)),
             setattr(bsdf.inputs["Base Color"], "default_value", (0, 1, 0, 1))))
         step("skin colour", lambda: setattr(skin, "color", (1, 0, 0, 1)))
+        step("fur object colour", lambda: setattr(scene.objects["fur"], "color", (0, 0, 1, 1)))
+        step("fur strand step", lambda: setattr(scene.objects["fur"].bicycles_fur, "strand_step", 2))
         step("skin pass index", lambda: setattr(skin, "pass_index", 4))
         step("skin camera visibility", lambda: setattr(skin, "visible_camera", False))
         step("skin vertex", lambda: skin.data.vertices[0].co.__setitem__(0, 2.0))
@@ -1154,7 +1407,10 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
                 "fur material link": "shading", "light energy": "shading", "light move": "shading",
                 "world colour": "shading", "world ao distance": "shading", "skin move": "transform",
                 "fur object move": "transform", "skin move and colour edit": "shading transform",
-                "skin colour": "scene", "skin pass index": "scene", "skin camera visibility": "scene",
+                "skin colour": "object", "skin pass index": "object", "skin camera visibility": "object",
+                # A Fur object's own settings reach the viewport through
+                # settings_signature, not the depsgraph.
+                "fur object colour": "scene", "fur strand step": None,
                 "skin vertex": "scene", "material slot added": "scene", "hide light": "scene"}
         res["wrong"] = {k: kinds.get(k) for k, v in want.items() if kinds.get(k) != v}
         ok = not res["wrong"]

@@ -17,7 +17,9 @@ and panned in camera view (Blender's own projection of the camera frame against
 Bicycles'); an orbit keeps the scene (no rebuild); a fur material and a light
 edited change the scene in place (no rebuild, the fur kept); the furred
 character moved (its topmost parent, under an Empty added for the test) moves in
-place, the fur following its skin (no rebuild); an edit builds it again;
+place, the fur following its skin (no rebuild); meshes other than the skin
+hidden from camera rays (or the skin's pass index, on the sphere) change in
+place (no rebuild); an edit builds it again;
 Solid shading stops the session; Rendered again, then quitting Blender while it
 builds. Prints "RESULT <json>"; Blender's exit code is 0 when every check
 passed."""
@@ -401,6 +403,43 @@ class Driver:
                   diff > 1e-3 and shift is not None and shift > 1.0 and not s.error,
                   generation=s.generation, first=self.generation, builds=s.builds, moves=s.moves, diff=diff,
                   centroid_shift_px=shift,
+                  first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                  done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
+            # An object's own settings changed: the meshes other than the
+            # fur's skin (the stoat's eyes, teeth, claws) hidden from camera
+            # rays, or on the test sphere (no other mesh) the skin's pass
+            # index. Changed in place, the fur kept.
+            self.moves, self.before_settings = s.moves, px.copy()
+            skin = self.fur(scene).bicycles_fur.skin
+            self.hidden = [o.name for o in scene.objects if o.type == 'MESH' and o != skin and o.name != "ground"
+                           and o.visible_camera]
+            for name in self.hidden:
+                scene.objects[name].visible_camera = False
+            if not self.hidden:
+                skin.pass_index = 5
+            area.tag_redraw()
+            self.next("settings")
+            return 0.5
+
+        if self.stage == "settings":
+            s = self.wait_done()
+            if s is None or s.moves == self.moves:
+                if self.timed_out():
+                    check("an object's settings changed change in place", False,
+                          status=[x.status for x in states()], moves=[x.moves for x in states()],
+                          rebuild=[x.rebuild_reason for x in states()])
+                    return self.end()
+                return 0.1
+            px = self.frame_of(s)
+            screenshot("viewport_settings.png")
+            seconds = time.monotonic() - self.t0
+            frames = list(s.frames_since_reset)
+            diff = float(np.abs(px[:, :, :3] - self.before_settings[:, :, :3]).mean())
+            check("an object's settings changed change in place",
+                  s.generation == self.generation and s.builds == self.builds and s.moves == self.moves + 1 and
+                  (diff > 1e-4 or not self.hidden) and not s.error,
+                  generation=s.generation, first=self.generation, builds=s.builds, moves=s.moves, diff=diff,
+                  hidden=self.hidden,
                   first_picture_seconds=round(frames[0][4], 2) if frames else None,
                   done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
             self.edit(scene)

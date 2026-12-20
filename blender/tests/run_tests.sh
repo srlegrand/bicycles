@@ -73,6 +73,8 @@ run viewport_inplace_wrong
 run viewport_move_objects
 run viewport_move_instances
 run viewport_move_wrong
+run viewport_object_settings
+run viewport_object_settings_instances
 run viewport_camera
 run shading_all_nodes
 run shading_textures
