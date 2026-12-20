@@ -11,9 +11,10 @@ keeps running) and rendered by an interactive Bicycles session. Moving the view
 keeps the session and its scene: only the camera and the size change, and
 sampling starts again. Edits to materials, the world and lights change the
 session's scene in place (update), the fur and the BVHs kept, as Blender's
-Cycles syncs only what changed; objects moved, and their own settings (Object
-Info colour, pass index, visibility and the rest), change in place too (move),
-furs following their skins. Any other change to the scene (an edit to an
+Cycles syncs only what changed, lights added, removed, hidden, shown, renamed
+or of another type too; objects moved, and their own settings (Object Info
+colour, pass index, visibility, holdout and the rest), change in place too
+(move), furs following their skins. Any other change to the scene (an edit to an
 object's mesh or materials, a Fur object's settings, a frame change, a
 setting) syncs and builds the scene again. The session lives in a
 ViewportState, never in the render engine itself, so Blender can free the
@@ -147,6 +148,18 @@ def settings_signature(depsgraph):
             if getattr(view_layer, "world_override", None) else "")
 
 
+def shading_signature(depsgraph):
+    """What the viewport changes in place (update) that changes without
+    telling the depsgraph: the addon's own settings of the world (Sampling
+    Method, Map Resolution, Max Bounces and the rest) and of the scene's
+    lights. A change updates the shading in place."""
+    scene = depsgraph.scene
+    world = scene.world
+    return (_props(getattr(world, "bicycles", None)) if world is not None else (),
+            tuple((ob.name, _props(getattr(ob.data, "bicycles", None))) for ob in scene.objects
+                  if ob.type == 'LIGHT'))
+
+
 def _slot_materials(ob):
     """Names of the materials an object renders with: its material slots', or
     a Fur object's own material."""
@@ -160,8 +173,9 @@ def update_kind(depsgraph):
     """What these depsgraph updates change in what the viewport renders: None
     (nothing: selection, a Scene update alone, camera moves and camera
     settings, as the view is read at every redraw), "shading" (materials, the
-    world, lights: changed in place, the fur and the BVHs kept, as Blender's
-    Cycles syncs only what changed), "transform" (objects moved: moved in
+    world, lights, lights added, removed or hidden: changed in place, the fur
+    and the BVHs kept, as Blender's Cycles syncs only what changed),
+    "transform" (objects moved: moved in
     place, furs following their skins), "object" (an object's own settings:
     Object Info colour, pass index, visibility and the rest, changed in place
     as a move, furs taking them from their skins), several of these joined by
@@ -170,11 +184,15 @@ def update_kind(depsgraph):
     Editing a material also updates every object and mesh using it, with
     is_updated_shading alone; an object updated that way without one of the
     updated materials in its slots changed one of its own settings. A Fur
-    object's own settings build the scene again. An object moved or changed
-    may have changed something else in the same update: the move compares
-    every object's settings, material slots and every fur's settings with the
-    session's, and builds the scene again when what differs cannot change in
-    place."""
+    object's too: the move compares its settings with the session's and
+    builds the scene again when they changed. Blender updates the collections
+    when an object is added, removed, hidden or shown, or its holdout changes,
+    and every object with them: lights then change in place ("shading"), and
+    the move finds the mesh objects and furs that came, went or changed
+    ("object"). An object moved or changed may have changed something else in
+    the same update: the move compares every object's settings, material
+    slots and every fur's settings with the session's, and builds the scene
+    again when what differs cannot change in place."""
     shading_kind = transform = settings = False
     materials = {u.id.original.name for u in depsgraph.updates if isinstance(u.id, bpy.types.Material)}
     for u in depsgraph.updates:
@@ -187,19 +205,30 @@ def update_kind(depsgraph):
                 continue
             if u.is_updated_geometry:
                 return "scene"
-            fur = getattr(idb.original, "bicycles_fur", None)
-            is_fur = idb.type == 'EMPTY' and fur is not None and fur.enabled
+            if idb.type not in sync.MESH_TYPES and idb.type != 'EMPTY' and not u.is_updated_transform:
+                # A type the addon does not render (Curves objects, ALab's
+                # whiskers among them, point clouds, armatures): its own
+                # settings change nothing the viewport shows. Blender updates
+                # it with every other object when one is hidden or shown.
+                continue
             if u.is_updated_transform:
                 transform = True
             elif _slot_materials(idb) & materials:
                 shading_kind = True
-            elif idb.type in sync.MESH_TYPES or (idb.type == 'EMPTY' and not is_fur):
+            elif idb.type in sync.MESH_TYPES or idb.type == 'EMPTY':
                 # One of its own settings (Object Info colour, pass index,
                 # visibility and the rest; an instancer's, which its
-                # instances take): changed in place, as a move.
+                # instances take): changed in place, as a move. A Fur
+                # object's own settings are compared by the move, which
+                # builds the scene again when they changed.
                 settings = True
             else:
                 return "scene"
+        elif isinstance(idb, bpy.types.Collection):
+            # An object added, removed, hidden or shown, or a holdout
+            # changed: the lights are matched by name, the mesh objects and
+            # furs compared by the move.
+            shading_kind = settings = True
         elif isinstance(idb, (bpy.types.Material, bpy.types.World, bpy.types.Light)):
             shading_kind = True
         elif isinstance(idb, bpy.types.NodeTree) and idb.bl_idname == "ShaderNodeTree":
@@ -358,6 +387,8 @@ class ViewportState:
         # session stops.
         self.update_files = []
         self.signature = None
+        # shading_signature as last updated: a change updates in place.
+        self.shading_signature = None
         # The frame the scene was last synced at.
         self.synced_frame = None
         self.reading_rests = False
@@ -458,8 +489,9 @@ class ViewportState:
         `desc` (sync.shading_description), which reads `files`. Returns
         "applied", "busy" (the session is updating its scene or is not built
         yet: try again later) or "rebuild" (the scene needs building again:
-        the lights changed in number or kind, or the description has an
-        error, which the new build then shows)."""
+        the description has an error, which the new build then shows).
+        Lights added, removed, renamed or of another type, and the world's
+        Sampling Method to or from None, change in place."""
         with self.lock:
             session = self.session
         if session is None:

@@ -1717,6 +1717,61 @@ void set_light_object(Object *object, PyObject *l, const Transform &tfm)
   object->set_tfm(tfm);
 }
 
+/* The world as a light, as Blender's Cycles makes it for any world unless its
+ * Sampling Method is None, emitting through the world's shader. Sets `object`
+ * to its object. */
+BackgroundLight *add_background_light(Scene *scene, PyObject *world, const string &sampling, Object *&object)
+{
+  BackgroundLight *light = scene->create_node<BackgroundLight>();
+  set_background_light(light, world, sampling);
+  array<Node *> used_shaders;
+  used_shaders.push_back_slow(scene->default_background);
+  light->set_used_shaders(used_shaders);
+  object = scene->create_node<Object>();
+  object->name = ustring("background_light");
+  /* As Blender's Cycles lists the world in Cryptomatte Asset. */
+  object->set_asset_name(ustring("World"));
+  /* As Blender's Cycles: the world lights shadow catchers. */
+  object->set_is_shadow_catcher(true);
+  object->set_geometry(light);
+  return light;
+}
+
+/* The white emission of strength 1 lights emit through, with Blender's units
+ * in their strength (Cycles' default light shader emits nothing). */
+Shader *add_light_shader(Scene *scene)
+{
+  Shader *light_shader = scene->create_node<Shader>();
+  light_shader->name = ustring("light");
+  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+  EmissionNode *emission = graph->create_node<EmissionNode>();
+  emission->set_color(one_float3());
+  emission->set_strength(1.0f);
+  graph->connect(emission->output("Emission"), graph->output()->input("Surface"));
+  light_shader->set_graph(std::move(graph));
+  light_shader->tag_update(scene);
+  return light_shader;
+}
+
+/* A light and its object from the light's description, emitting through
+ * `light_shader`, at the middle of its motion steps. */
+std::pair<Light *, Object *> add_light(Scene *scene,
+                                       Shader *light_shader,
+                                       PyObject *l,
+                                       const string &type,
+                                       const vector<Transform> &m)
+{
+  Light *light = create_light(scene, type);
+  set_light(light, type, l);
+  array<Node *> shaders;
+  shaders.push_back_slow(light_shader);
+  light->set_used_shaders(shaders);
+  Object *object = scene->create_node<Object>();
+  set_light_object(object, l, m[m.size() / 2]);
+  object->set_geometry(light);
+  return {light, object};
+}
+
 /* A material's shader from its description: its node tree, or a Principled
  * BSDF of its colour, roughness and metallic (with `strand_color`, times the
  * groom's per-strand colour); its pass index and Settings. `settings` holds
@@ -1759,8 +1814,9 @@ void set_material(Scene *scene,
 
 /* What a Rendered viewport's session can change in place: the shaders of
  * materials (by name; a material without a node tree has a shader per mesh),
- * of furs (by fur name), the lights in the order the description gave them,
- * and the world as a light. */
+ * of furs (by fur name), the lights in the order the description gave them
+ * (added, removed and changed by name), and the world as a light (made or
+ * removed when its Sampling Method goes to or from None). */
 struct ViewportShading {
   std::map<string, vector<Shader *>> materials;
   struct Fur {
@@ -1776,7 +1832,10 @@ struct ViewportShading {
   };
   vector<LightNodes> lights;
   bool has_lights = false;
+  /* The white emission every light emits through, made with the first. */
+  Shader *light_shader = nullptr;
   BackgroundLight *background_light = nullptr;
+  Object *background_object = nullptr;
   /* What viewport_transforms moves in place: the mesh objects by the names
    * the description gave them, and the furs, whose objects follow their
    * skins. */
@@ -2014,20 +2073,7 @@ void render(PyObject *desc,
      * it. */
     const string sampling = world_sampling(world);
     if (sampling != "NONE") {
-      BackgroundLight *light = scene->create_node<BackgroundLight>();
-      set_background_light(light, world, sampling);
-      /* The light emits through the world's shader. */
-      array<Node *> used_shaders;
-      used_shaders.push_back_slow(scene->default_background);
-      light->set_used_shaders(used_shaders);
-      Object *object = scene->create_node<Object>();
-      object->name = ustring("background_light");
-      /* As Blender's Cycles lists the world in Cryptomatte Asset. */
-      object->set_asset_name(ustring("World"));
-      /* As Blender's Cycles: the world lights shadow catchers. */
-      object->set_is_shadow_catcher(true);
-      object->set_geometry(light);
-      shading.background_light = light;
+      shading.background_light = add_background_light(scene, world, sampling, shading.background_object);
     }
     /* The view layer's Filter > Environment: off, the world neither shows
      * nor lights, as Blender's Cycles. */
@@ -2036,19 +2082,9 @@ void render(PyObject *desc,
 
   /* Lights, with Blender's units: colour times power, through a white
    * emission of strength 1 (Cycles' default light shader emits nothing). */
-  Shader *light_shader = nullptr;
   if (PyObject *lights = item(desc, "lights")) {
-    light_shader = scene->create_node<Shader>();
-    light_shader->name = ustring("light");
-    {
-      unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
-      EmissionNode *emission = graph->create_node<EmissionNode>();
-      emission->set_color(one_float3());
-      emission->set_strength(1.0f);
-      graph->connect(emission->output("Emission"), graph->output()->input("Surface"));
-      light_shader->set_graph(std::move(graph));
-      light_shader->tag_update(scene);
-    }
+    Shader *light_shader = add_light_shader(scene);
+    shading.light_shader = light_shader;
     if (!PyList_Check(lights)) {
       throw InputError{"'lights' must be a list"};
     }
@@ -2057,14 +2093,7 @@ void render(PyObject *desc,
       PyObject *l = PyList_GetItem(lights, i);
       const string type = get_string(l, "type", "POINT");
       const vector<Transform> m = get_matrices(l, "matrices", num_steps);
-      Light *light = create_light(scene, type);
-      set_light(light, type, l);
-      array<Node *> shaders;
-      shaders.push_back_slow(light_shader);
-      light->set_used_shaders(shaders);
-      Object *object = scene->create_node<Object>();
-      set_light_object(object, l, m[m.size() / 2]);
-      object->set_geometry(light);
+      auto [light, object] = add_light(scene, light_shader, l, type, m);
       shading.lights.push_back({type, object->name.string(), light, object});
     }
   }
@@ -3063,32 +3092,84 @@ PyObject *py_viewport_view(PyObject * /*self*/, PyObject *args)
   Py_RETURN_TRUE;
 }
 
-/* viewport_poll(session, seq) -> dict: the latest pixels when newer than seq. */
-/* Why `desc`'s lights or world cannot change the session's in place (their
- * number, order, names or types differ, or the world's importance sampling
- * comes or goes), or "" when they can. */
+/* Why `desc`'s lights cannot change the session's in place (the description
+ * has no lights where the session was built with them, or the reverse), or ""
+ * when they can. Lights added, removed, renamed or of another type, and the
+ * world's Sampling Method to or from None, change in place. Checks every
+ * light's type and matrices first, so a bad description changes nothing. */
 string viewport_update_mismatch(const ViewportShading &shading, PyObject *desc)
 {
   PyObject *lights = item(desc, "lights");
   if (lights != nullptr && !PyList_Check(lights)) {
     throw InputError{"'lights' must be a list"};
   }
-  const size_t num_lights = lights ? size_t(PyList_Size(lights)) : 0;
-  if ((lights != nullptr) != shading.has_lights || num_lights != shading.lights.size()) {
-    return string_printf("the scene's lights went from %zu to %zu", shading.lights.size(), num_lights);
+  if ((lights != nullptr) != shading.has_lights) {
+    return lights ? "the description has lights, the session was built without them" :
+                    "the description has no lights, the session was built with them";
   }
+  const size_t num_lights = lights ? size_t(PyList_Size(lights)) : 0;
   for (size_t i = 0; i < num_lights; i++) {
     PyObject *l = PyList_GetItem(lights, Py_ssize_t(i));
-    const ViewportShading::LightNodes &n = shading.lights[i];
-    if (get_string(l, "type", "POINT") != n.type || get_string(l, "name", "light") != n.name) {
-      return "light " + n.name + " changed its type or its place among the lights";
+    const string type = get_string(l, "type", "POINT");
+    if (type != "SUN" && type != "SPOT" && type != "AREA" && type != "POINT") {
+      throw InputError{"unknown light type " + type};
+    }
+    get_matrices(l, "matrices", 1);
+  }
+  world_sampling(world_of(desc));
+  return "";
+}
+
+/* Makes the session's lights those of `lights` (checked by
+ * viewport_update_mismatch), in its order: a light of the session with the
+ * same name and type (the k-th light of a name matching the k-th: instances
+ * of one light share its name) is changed in place, any other is made, and
+ * the session's lights left over are removed, their objects with them. */
+void viewport_update_lights(Scene *scene, ViewportShading &shading, PyObject *lights)
+{
+  std::map<std::pair<string, int>, size_t> old_index;
+  std::map<string, int> seen;
+  for (size_t i = 0; i < shading.lights.size(); i++) {
+    old_index[{shading.lights[i].name, seen[shading.lights[i].name]++}] = i;
+  }
+  seen.clear();
+  vector<bool> kept(shading.lights.size(), false);
+  vector<ViewportShading::LightNodes> next;
+  for (Py_ssize_t i = 0; i < PyList_Size(lights); i++) {
+    PyObject *l = PyList_GetItem(lights, i);
+    const string type = get_string(l, "type", "POINT");
+    const string name = get_string(l, "name", "light");
+    const vector<Transform> m = get_matrices(l, "matrices", 1);
+    auto it = old_index.find({name, seen[name]++});
+    if (it != old_index.end() && shading.lights[it->second].type == type) {
+      const ViewportShading::LightNodes &n = shading.lights[it->second];
+      kept[it->second] = true;
+      set_light(n.light, n.type, l);
+      set_light_object(n.object, l, m[m.size() / 2]);
+      n.light->tag_update(scene);
+      n.object->tag_update(scene);
+      next.push_back(n);
+      continue;
+    }
+    if (shading.light_shader == nullptr) {
+      shading.light_shader = add_light_shader(scene);
+    }
+    auto [light, object] = add_light(scene, shading.light_shader, l, type, m);
+    next.push_back({type, name, light, object});
+  }
+  int removed = 0;
+  for (size_t i = 0; i < shading.lights.size(); i++) {
+    if (!kept[i]) {
+      scene->delete_node(shading.lights[i].object);
+      scene->delete_node(shading.lights[i].light);
+      removed++;
     }
   }
-  const bool sampled = world_sampling(world_of(desc)) != "NONE";
-  if (sampled != (shading.background_light != nullptr)) {
-    return "the world's Sampling Method changed to or from None";
+  const int added = int(next.size()) - (int(shading.lights.size()) - removed);
+  if (added != 0 || removed != 0) {
+    LOG_INFO << "Bicycles viewport: added " << added << " light(s) and removed " << removed << " in place.";
   }
-  return "";
+  shading.lights = std::move(next);
 }
 
 /* Changes a Rendered viewport's materials, furs' materials, world and lights in
@@ -3127,20 +3208,24 @@ PyObject *py_viewport_update(PyObject * /*self*/, PyObject *args)
     set_world_integrator(scene, desc);
     PyObject *world = world_of(desc);
     set_world(scene, world);
-    if (shading.background_light) {
-      set_background_light(shading.background_light, world, world_sampling(world));
+    /* The world as a light, made or removed when its Sampling Method goes to
+     * or from None, as Blender's Cycles' sync does. */
+    const string sampling = world_sampling(world);
+    if (sampling == "NONE" && shading.background_light) {
+      scene->delete_node(shading.background_object);
+      scene->delete_node(static_cast<Light *>(shading.background_light));
+      shading.background_light = nullptr;
+      shading.background_object = nullptr;
+    }
+    else if (sampling != "NONE" && !shading.background_light) {
+      shading.background_light = add_background_light(scene, world, sampling, shading.background_object);
+    }
+    else if (shading.background_light) {
+      set_background_light(shading.background_light, world, sampling);
       shading.background_light->tag_update(scene);
     }
     if (PyObject *lights = item(desc, "lights")) {
-      for (size_t i = 0; i < shading.lights.size(); i++) {
-        PyObject *l = PyList_GetItem(lights, Py_ssize_t(i));
-        const ViewportShading::LightNodes &n = shading.lights[i];
-        const vector<Transform> m = get_matrices(l, "matrices", 1);
-        set_light(n.light, n.type, l);
-        set_light_object(n.object, l, m[m.size() / 2]);
-        n.light->tag_update(scene);
-        n.object->tag_update(scene);
-      }
+      viewport_update_lights(scene, shading, lights);
     }
     /* Materials by name; one the session does not hold (used by no object
      * it renders) is left out. */
@@ -3312,6 +3397,7 @@ PyObject *py_viewport_transforms(PyObject * /*self*/, PyObject *args)
   return PyUnicode_FromString("applied");
 }
 
+/* viewport_poll(session, seq) -> dict: the latest pixels when newer than seq. */
 PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
 {
   PyObject *capsule = nullptr;
@@ -3473,11 +3559,13 @@ PyMethodDef methods[] = {
      "viewport_update(session, shading: dict) -> str\n\n"
      "Changes the session's materials ('materials', by name), furs' materials ('furs',\n"
      "by fur name), world ('world', 'ao_distance', 'ao_factor', 'fast_gi',\n"
-     "'ao_bounces', 'mist') and lights ('lights', in the order the scene gave them) in\n"
-     "place, keeping the fur and the BVHs, and starts sampling again. 'applied';\n"
-     "'busy' when the session is updating its scene (try again later); or\n"
-     "'rebuild: <why>' when the lights or the world's importance sampling no longer\n"
-     "match the session's, which then needs viewport_start again. Raises ValueError\n"
+     "'ao_bounces', 'mist') and lights ('lights', in the order the scene gave them;\n"
+     "lights added, removed, renamed or of another type, and the world's Sampling\n"
+     "Method to or from None, too) in place, keeping the fur and the BVHs, and starts\n"
+     "sampling again. 'applied'; 'busy' when the session is updating its scene (try\n"
+     "again later); or 'rebuild: <why>' when the description has no 'lights' and the\n"
+     "session was built with them, or the reverse, which then needs viewport_start\n"
+     "again. Raises ValueError\n"
      "for a bad description, after which the session needs viewport_start again."},
     {"viewport_transforms",
      py_viewport_transforms,
