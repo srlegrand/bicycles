@@ -12,7 +12,12 @@
 #   gaffer env python tools/bicycles/gaffer_move_test.py SCRIPT OUT_DIR MOVE_FRACTION
 # SCRIPT is written by tools/bicycles/gaffer_alab.py with --move 0. Exit code 0
 # when the fur moved in place and showed where the batch render of the moved
-# stoat shows it, 1 otherwise.
+# stoat shows it, 1 otherwise. When the degradation ladder gave the fur linear
+# curves (a memory cap too small for it as Catmull-Rom, BICYCLES_MEMORY_CAP_GB),
+# every move makes the fur again instead, so which of its chunks are far enough
+# from the camera for linear curves is chosen again where the stoat went : then
+# each move is expected to make it once, and the moved stoat to show the same
+# picture as the move with the skin's attributes edited too.
 # ALab: Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 import os
@@ -157,27 +162,38 @@ def main():
         return furs["/fur"]["made"].value if "/fur" in furs else None
 
     made0 = made()
-    print("start: first picture %.1f s, finished %.1f s, made %s, strands %s, degradation %s" % (
-        first, done, made0, h.get("bicycles:fur:/fur:strands"), h.get("bicycles:degradation")))
+    print("start: first picture %.1f s, finished %.1f s, made %s, strands %s, degradation %s, linear %s" % (
+        first, done, made0, h.get("bicycles:fur:/fur:strands"), h.get("bicycles:degradation"),
+        h.get("bicycles:fur:/fur:linear")))
+    linear = "linear_curves" in (h.get("bicycles:degradation") or "")
+    if linear:
+        print("the degradation ladder gave the fur linear curves: each move makes it again")
+    # Times made after the first move, the move back and the move with the
+    # skin's attributes edited (the linear curves rung made the fur a second
+    # time before the first picture).
+    expected = (made0 + 1, made0 + 2, made0 + 3) if linear else (1, 1, 2)
     write(rest, width, height, os.path.join(out_dir, "start.exr"))
 
     # Moved : the fur moved in place.
     start = edit(lambda: s["MoveStoat"]["transform"]["translate"].setValue(step + offset))
     first, done, moved = wait(rest, start)
     made1 = made()
-    print("moved in place: first picture %.2f s, finished %.1f s, made %s" % (first, done, made1))
+    print("moved%s: first picture %.2f s, finished %.1f s, made %s, linear %s" % (
+        ", fur made again" if linear else " in place", first, done, made1, header().get("bicycles:fur:/fur:linear")))
     write(moved, width, height, os.path.join(out_dir, "moved.exr"))
 
     # Back, then moved again with the skin's attributes edited too : the fur
     # made again, as every move did before.
     start = edit(lambda: s["MoveStoat"]["transform"]["translate"].setValue(step))
     first_back, done_back, back = wait(moved, start)
-    print("back in place: first picture %.2f s, finished %.1f s, made %s" % (first_back, done_back, made()))
+    made_back = made()
+    print("back: first picture %.2f s, finished %.1f s, made %s" % (first_back, done_back, made_back))
     start = edit(lambda: (s["MoveStoat"]["transform"]["translate"].setValue(step + offset),
                           s["Remake"]["attributes"]["remake"]["value"].setValue(1)))
     first_remade, done_remade, remade = wait(back, start)
     made2 = made()
-    print("moved, fur made again: first picture %.2f s, finished %.1f s, made %s" % (first_remade, done_remade, made2))
+    print("moved with the skin's attributes edited: first picture %.2f s, finished %.1f s, made %s, linear %s" % (
+        first_remade, done_remade, made2, header().get("bicycles:fur:/fur:linear")))
     write(remade, width, height, os.path.join(out_dir, "moved_made_again.exr"))
 
     renderer.pause()
@@ -185,10 +201,11 @@ def main():
 
     d_back = difference(back, rest)
     d_moved = difference(moved, remade)
-    print("mean brightness: start %.5f, moved in place %.5f, moved with the fur made again %.5f" % (
+    print("mean brightness: start %.5f, moved %.5f, moved with the skin's attributes edited %.5f" % (
         brightness(rest), brightness(moved), brightness(remade)))
-    print("mean absolute difference: back against start %.5f, moved in place against made again %.5f" % (d_back, d_moved))
-    ok = made0 == 1 and made1 == 1 and made2 == 2 and d_moved < 0.01 and d_back < 0.01
+    print("mean absolute difference: back against start %.5f, moved against moved with the attributes edited %.5f" % (
+        d_back, d_moved))
+    ok = (linear or made0 == 1) and (made1, made_back, made2) == expected and d_moved < 0.01 and d_back < 0.01
     print("OK" if ok else "FAILED")
     return 0 if ok else 1
 

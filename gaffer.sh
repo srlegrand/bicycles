@@ -7,7 +7,9 @@
 #   ./gaffer.sh --test     run the GafferBicycles tests (gaffer test GafferBicyclesTest)
 #   ./gaffer.sh --test-move  no UI: render the stoat interactively, move it (MOVE_BY skin widths, 0.3 unless
 #                          set) and time the moved stoat showing, its fur moved in place, against the same move
-#                          with the fur made again; pictures in build/gaffer-out/move
+#                          with the fur made again; pictures in build/gaffer-out/move. Under a memory cap
+#                          that gives the fur linear curves (BICYCLES_MEMORY_CAP_GB) each move makes the fur
+#                          again, its chunks chosen again where the stoat went, and the test expects that
 #   ./gaffer.sh --test-shader  no UI: render the stoat interactively, grade the fur's colour and change the
 #                          skin's, and time each edit showing with the fur kept (its chunks take the new shader
 #                          in place) against the fur grade with the fur made again; pictures in
