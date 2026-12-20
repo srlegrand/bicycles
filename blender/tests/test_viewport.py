@@ -663,6 +663,276 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
             res["sig_same_after_edits"] and res["fur_setting"] and res["samples"]
         return ok, "", res
 
+    def furred_scene_with_materials(strands=400):
+        """fur_scene with a skin material, a fur material and a world with
+        nodes, all Principled BSDF or Background colours to edit."""
+        scene, skin, n = fur_scene(strands=strands)
+        skin_mat = bpy.data.materials.new("skin_mat")
+        skin_mat.use_nodes = True
+        skin_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.6, 0.6, 0.6, 1.0)
+        skin.data.materials.append(skin_mat)
+        fur_mat = bpy.data.materials.new("fur_mat")
+        fur_mat.use_nodes = True
+        fur_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.8, 0.7, 0.5, 1.0)
+        scene.objects["fur"].bicycles_fur.material = fur_mat
+        if scene.world is None:
+            scene.world = bpy.data.worlds.new("world")
+        scene.world.use_nodes = True
+        scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.05, 0.05, 0.08, 1.0)
+        bpy.context.view_layer.update()
+        return scene, skin, n, skin_mat, fur_mat
+
+    def state_frame(state, view, timeout=120.0):
+        """Shows the view until the state's session is done: its last pixels."""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            state.show(view)
+            if state.frame is not None and state.done and not state.building:
+                w, h, px = state.frame[:3]
+                return np.frombuffer(px, dtype=np.float32).reshape(h, w, 4).copy()
+            time.sleep(0.05)
+        return None
+
+    def shading_update(state):
+        files = shading.begin_images()
+        try:
+            desc, warnings = sync.shading_description(bpy.context.evaluated_depsgraph_get())
+        finally:
+            shading.end_images(keep=True)
+        t0 = time.monotonic()
+        while True:
+            r = state.update(desc, files)
+            if r != "busy" or time.monotonic() - t0 > 30:
+                return r
+            # A busy update deleted its files: the description's images are
+            # written again.
+            files = shading.begin_images()
+            try:
+                desc, warnings = sync.shading_description(bpy.context.evaluated_depsgraph_get())
+            finally:
+                shading.end_images(keep=True)
+            time.sleep(0.02)
+
+    def fresh_frame(scene, view):
+        """The picture a new session gives for the scene as it is now."""
+        module, desc, warnings, files = describe(scene, view)
+        st = viewport.ViewportState(module)
+        st.start(desc, view, files)
+        f = state_frame(st, view)
+        st.stop()
+        return f
+
+    if case == "viewport_inplace":
+        # Materials (the skin's and the fur's), the world and a light edited
+        # while the viewport renders change the session's scene in place: no
+        # new build, and the picture a new session gives for the edited
+        # scene. A fur material that starts reading Hair Info's Intercept has
+        # the fur made again for it, its groom still bound.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        state = viewport.ViewportState(module)
+        state.start(desc, view, files)
+        before = state_frame(state, view)
+        steps = {}
+
+        def edit(name, fn):
+            fn()
+            bpy.context.view_layer.update()
+            t0 = time.monotonic()
+            r = shading_update(state)
+            f = state_frame(state, view)
+            ref = fresh_frame(scene, view)
+            steps[name] = {"result": r, "seconds": round(time.monotonic() - t0, 2),
+                           "diff_to_fresh": float(np.abs(f - ref).mean()) if f is not None and ref is not None else None,
+                           "change": float(np.abs(f - prev[0]).mean()) if f is not None and prev[0] is not None
+                           else None,
+                           "mean": float(f[:, :, :3].mean()) if f is not None else None}
+            prev[0] = f
+            return f
+        prev = [before]
+        f1 = edit("skin and fur colours", lambda: (
+            skin_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].__setattr__(
+                "default_value", (0.8, 0.1, 0.1, 1.0)),
+            fur_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].__setattr__(
+                "default_value", (0.1, 0.8, 0.2, 1.0))))
+        light = next(o for o in scene.objects if o.type == 'LIGHT')
+        f2 = edit("light", lambda: (setattr(light.data, "energy", light.data.energy * 3.0),
+                                    setattr(light, "location", (light.location[0] + 2.0, light.location[1],
+                                                                light.location[2]))))
+        f3 = edit("world", lambda: scene.world.node_tree.nodes["Background"].inputs["Color"].__setattr__(
+            "default_value", (0.3, 0.25, 0.1, 1.0)))
+        nt = fur_mat.node_tree
+        hair = nt.nodes.new("ShaderNodeHairInfo")
+        f4 = edit("hair info", lambda: nt.links.new(hair.outputs["Intercept"],
+                                                     nt.nodes["Principled BSDF"].inputs["Base Color"]))
+        builds, updates = state.builds, state.updates
+        state.stop()
+        res = {"steps": steps, "builds": builds, "updates": updates,
+               "changed": float(np.abs(f1 - before).mean()) if f1 is not None and before is not None else None}
+        # Each edit shows (the picture changes) and gives a new session's
+        # picture for the edited scene.
+        ok = before is not None and builds == 1 and updates == 4 and \
+            all(v["result"] == "applied" and v["diff_to_fresh"] is not None and v["diff_to_fresh"] < 1e-3 and
+                v["change"] is not None and v["change"] > 1e-3 for v in steps.values())
+        return ok, "", res
+
+    if case == "viewport_inplace_wrong":
+        # The wrong way: lights added, the world's importance sampling turned
+        # off, bad descriptions, a stopped session, a session not built yet,
+        # a fur rendering bald, 20 updates in a row. Each is a rebuild, a
+        # Python error or applied, never a crash, and the session keeps
+        # rendering.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials(strands=100)
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        state = viewport.ViewportState(module)
+        state.start(desc, view, files)
+        state_frame(state, view)
+        checks = {}
+
+        def expect(name, exc, fn):
+            try:
+                checks[name] = "no error: %s" % (fn(),)
+            except exc as e:
+                checks[name] = "ok: %s" % e
+            except Exception as e:  # noqa: BLE001 - reported
+                checks[name] = "wrong error %s: %s" % (type(e).__name__, e)
+        good, _ = sync.shading_description(bpy.context.evaluated_depsgraph_get())
+        session = state.session
+        expect("lights not a list", ValueError, lambda: module.viewport_update(session, dict(good, lights=3)))
+        expect("materials not a list", ValueError, lambda: module.viewport_update(session, dict(good, materials=5)))
+        expect("bad graph", ValueError, lambda: module.viewport_update(
+            session, dict(good, materials=[{"name": "skin_mat", "graph": 7}])))
+        expect("bad light matrices", ValueError, lambda: module.viewport_update(
+            session, dict(good, lights=[dict(good["lights"][0], matrices=np.zeros(3, dtype=np.float32))])))
+        expect("bad world sampling", ValueError, lambda: module.viewport_update(
+            session, dict(good, world=dict(good["world"], sampling_method="SOMETIMES"))))
+        expect("not a dict", TypeError, lambda: module.viewport_update(session, []))
+        expect("capsule", TypeError, lambda: module.viewport_update(object(), good))
+        checks["unknown material"] = module.viewport_update(
+            session, dict(good, materials=[{"name": "no_such_material", "color": (1, 0, 0)}]))
+        checks["light renamed"] = module.viewport_update(
+            session, dict(good, lights=[dict(good["lights"][0], name="other")]))
+        checks["light retyped"] = module.viewport_update(
+            session, dict(good, lights=[dict(good["lights"][0], type="SUN")]))
+        checks["no lights key"] = module.viewport_update(session, {k: v for k, v in good.items() if k != "lights"})
+        # Still renders after the bad calls, and a good update applies.
+        checks["good after bad"] = shading_update(state)
+        after_bad = state_frame(state, view)
+        # 20 updates in a row while it renders, colours changing.
+        bsdf = fur_mat.node_tree.nodes["Principled BSDF"]
+        rapid = []
+        for i in range(20):
+            bsdf.inputs["Base Color"].default_value = (i / 20.0, 0.5, 1.0 - i / 20.0, 1.0)
+            bpy.context.view_layer.update()
+            rapid.append(shading_update(state))
+            time.sleep((0.0, 0.01, 0.05)[i % 3])
+        last = state_frame(state, view)
+        rapid_diff = float(np.abs(last - fresh_frame(scene, view)).mean()) if last is not None else None
+        # A second light: the scene is built again.
+        bpy.ops.object.light_add(type='POINT', location=(2.0, -2.0, 3.0))
+        bpy.context.view_layer.update()
+        checks["light added"] = shading_update(state)
+        checks["light added reason"] = state.rebuild_reason
+        bpy.data.objects.remove(bpy.context.active_object)
+        scene.world.bicycles.sampling_method = 'NONE'
+        bpy.context.view_layer.update()
+        checks["world sampling none"] = shading_update(state)
+        checks["world sampling reason"] = state.rebuild_reason
+        builds = state.builds
+        state.stop()
+        # A stopped session, and a state whose scene is still being built.
+        checks["after stop"] = shading_update(state)
+        st2 = viewport.ViewportState(module)
+        st2.building = True
+        checks["while building"] = st2.update(good, shading.ImageFiles())
+        st2.building = False
+        checks["no session"] = st2.update(good, shading.ImageFiles())
+        st2.stop()
+        try:
+            module.viewport_update(session, good)
+            checks["stopped session"] = "no error"
+        except RuntimeError as e:
+            checks["stopped session"] = "ok: %s" % e
+        # A fur rendering bald (no skin): its material still changes in place.
+        scene.objects["fur"].bicycles_fur.skin = None
+        module, desc, warnings, files = describe(scene, view)
+        st3 = viewport.ViewportState(module)
+        st3.start(desc, view, files)
+        state_frame(st3, view)
+        bsdf.inputs["Base Color"].default_value = (1.0, 0.0, 1.0, 1.0)
+        bpy.context.view_layer.update()
+        checks["bald"] = shading_update(st3)
+        bald = state_frame(st3, view)
+        st3.stop()
+        res = {"checks": checks, "rapid": rapid, "rapid_diff_to_fresh": rapid_diff, "builds": builds}
+        errors_ok = all(checks[k].startswith("ok") for k in (
+            "lights not a list", "materials not a list", "bad graph", "bad light matrices", "bad world sampling",
+            "not a dict", "capsule", "stopped session"))
+        ok = errors_ok and checks["unknown material"] == "applied" and \
+            checks["light renamed"].startswith("rebuild") and checks["light retyped"].startswith("rebuild") and \
+            checks["no lights key"].startswith("rebuild") and checks["good after bad"] == "applied" and \
+            after_bad is not None and all(r == "applied" for r in rapid) and rapid_diff is not None and \
+            rapid_diff < 1e-3 and checks["light added"] == "rebuild" and "lights" in checks["light added reason"] and \
+            checks["world sampling none"] == "rebuild" and "Sampling" in checks["world sampling reason"] and \
+            checks["after stop"] == "rebuild" and \
+            checks["while building"] == "busy" and checks["no session"] == "rebuild" and \
+            checks["bald"] == "applied" and bald is not None and builds == 1
+        return ok, "", res
+
+    if case == "viewport_update_kind":
+        # Which edits change the scene in place and which build it again.
+        scene, skin, n, skin_mat, fur_mat = furred_scene_with_materials()
+        seen = []
+
+        def handler(sc, dg):
+            seen.append(viewport.update_kind(dg))
+        bpy.app.handlers.depsgraph_update_post.append(handler)
+        kinds = {}
+
+        def step(name, fn):
+            seen.clear()
+            fn()
+            bpy.context.view_layer.update()
+            got = [k for k in seen if k is not None]
+            kinds[name] = "scene" if "scene" in got else (got[0] if got else None)
+        light = next(o for o in scene.objects if o.type == 'LIGHT')
+        bsdf = skin_mat.node_tree.nodes["Principled BSDF"]
+        step("select", lambda: skin.select_set(True))
+        step("camera move", lambda: setattr(scene.camera, "location", (1.0, -9.0, 2.0)))
+        step("skin material colour", lambda: setattr(bsdf.inputs["Base Color"], "default_value", (1, 0, 0, 1)))
+        step("skin material viewport colour", lambda: setattr(skin_mat, "diffuse_color", (0, 1, 0, 1)))
+        step("fur material colour", lambda: setattr(
+            fur_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"], "default_value", (0, 0, 1, 1)))
+        step("fur material link", lambda: fur_mat.node_tree.links.new(
+            fur_mat.node_tree.nodes.new("ShaderNodeHairInfo").outputs["Intercept"],
+            fur_mat.node_tree.nodes["Principled BSDF"].inputs["Roughness"]))
+        step("light energy", lambda: setattr(light.data, "energy", 123.0))
+        step("light move", lambda: setattr(light, "location", (3.0, 1.0, 4.0)))
+        step("world colour", lambda: setattr(scene.world.node_tree.nodes["Background"].inputs["Color"],
+                                             "default_value", (0.2, 0.2, 0.2, 1)))
+        step("world ao distance", lambda: setattr(scene.world.light_settings, "distance", 3.0))
+        step("skin move", lambda: setattr(skin, "location", (0.0, 0.0, 0.5)))
+        step("skin colour", lambda: setattr(skin, "color", (1, 0, 0, 1)))
+        step("skin pass index", lambda: setattr(skin, "pass_index", 4))
+        step("skin camera visibility", lambda: setattr(skin, "visible_camera", False))
+        step("skin vertex", lambda: skin.data.vertices[0].co.__setitem__(0, 2.0))
+        other = bpy.data.materials.new("other")
+        step("material slot added", lambda: skin.data.materials.append(other))
+        step("hide light", lambda: setattr(light, "hide_render", True))
+        bpy.app.handlers.depsgraph_update_post.remove(handler)
+        res = kinds
+        want = {"select": None, "camera move": None, "skin material colour": "shading",
+                "skin material viewport colour": "shading", "fur material colour": "shading",
+                "fur material link": "shading", "light energy": "shading", "light move": "shading",
+                "world colour": "shading", "world ao distance": "shading", "skin move": "scene",
+                "skin colour": "scene", "skin pass index": "scene", "skin camera visibility": "scene",
+                "skin vertex": "scene", "material slot added": "scene", "hide light": "scene"}
+        res["wrong"] = {k: kinds.get(k) for k, v in want.items() if kinds.get(k) != v}
+        ok = not res["wrong"]
+        return ok, "", res
+
     if case == "viewport_camera":
         # view_camera's viewplane against Blender's own camera frame: for a
         # camera view filling the region (zoom and offset as Blender sets

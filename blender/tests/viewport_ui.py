@@ -14,7 +14,9 @@ would drive it. Settings come from the environment:
 Checked, in order: looking through the camera, the viewport's picture inside
 the camera frame against a final render (sphere), the same with the view zoomed
 and panned in camera view (Blender's own projection of the camera frame against
-Bicycles'); an orbit keeps the scene (no rebuild); an edit builds it again;
+Bicycles'); an orbit keeps the scene (no rebuild); a fur material and a light
+edited change the scene in place (no rebuild, the fur kept); an edit builds it
+again;
 Solid shading stops the session; Rendered again, then quitting Blender while it
 builds. Prints "RESULT <json>"; Blender's exit code is 0 when every check
 passed."""
@@ -131,7 +133,8 @@ class Driver:
         s = st[0]
         if s.error or s.rest_error:
             return s
-        if s.frame is not None and s.done and not s.building and not s.need_sync and not s.reading_rests:
+        if s.frame is not None and s.done and not s.building and not s.need_sync and not s.need_shading and \
+                not s.reading_rests:
             return s
         return None
 
@@ -274,10 +277,10 @@ class Driver:
                 rv3d.view_perspective = 'ORTHO'
                 self.next("ortho")
                 return 0.5
-            self.edit(scene)
+            self.material_edit(scene, s, px)
             # As the Properties editor does after an edit.
             area.tag_redraw()
-            self.next("edit")
+            self.next("material")
             return 0.5
 
         if self.stage == "ortho":
@@ -313,7 +316,44 @@ class Driver:
                   and (fw, fh) == (region.width, region.height),
                   frame=[w, h, fw, fh], region=[region.width, region.height], status=s.status)
             self.generation = s.generation
+            # Back to Automatic: a new session again, then the material edit.
             scene.render.preview_pixel_size = 'AUTO'
+            area.tag_redraw()
+            self.next("pixel_size_back")
+            return 0.5
+
+        if self.stage == "pixel_size_back":
+            s = self.wait_done()
+            if s is None or s.generation == self.generation:
+                if self.timed_out():
+                    check("pixel size back to Automatic renders", False)
+                    return self.end()
+                return 0.5
+            self.material_edit(scene, s, self.frame_of(s).copy())
+            area.tag_redraw()
+            self.next("material")
+            return 0.5
+
+        if self.stage == "material":
+            s = self.wait_done()
+            if s is None or s.updates == self.updates:
+                if self.timed_out():
+                    check("a material and a light edited change the scene in place", False,
+                          status=[x.status for x in states()], updates=[x.updates for x in states()],
+                          rebuild=[x.rebuild_reason for x in states()])
+                    return self.end()
+                return 0.1
+            px = self.frame_of(s)
+            screenshot("viewport_material_edit.png")
+            seconds = time.monotonic() - self.t0
+            frames = list(s.frames_since_reset)
+            diff = float(np.abs(px[:, :, :3] - self.before_material[:, :, :3]).mean())
+            check("a material and a light edited change the scene in place",
+                  s.generation == self.generation and s.builds == self.builds and s.updates == self.updates + 1 and
+                  diff > 1e-3 and not s.error,
+                  generation=s.generation, first=self.generation, builds=s.builds, updates=s.updates, diff=diff,
+                  first_picture_seconds=round(frames[0][4], 2) if frames else None,
+                  done_seconds=round(seconds, 1), status=s.status, log=s.log[-5:])
             self.edit(scene)
             area.tag_redraw()
             self.next("edit")
@@ -403,6 +443,30 @@ class Driver:
         check("free %s view matches the final render" % kind.lower(), offset is not None and offset < 0.5 and diff < 0.01,
               mean_abs_diff=diff, centroid_offset_px=offset, centroids=[c_mine, c_ref])
 
+    def material_edit(self, scene, s, px):
+        """Tints the fur's material (its Base Color times a pale blue, through
+        a Mix node added to its node tree) and dims the key light: edits made
+        in place."""
+        self.generation, self.builds, self.updates = s.generation, s.builds, s.updates
+        self.before_material = px
+        mat = self.fur(scene).bicycles_fur.material
+        nt = mat.node_tree
+        bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+        base = bsdf.inputs["Base Color"]
+        tint = nt.nodes.new("ShaderNodeMix")
+        tint.data_type = 'RGBA'
+        tint.blend_type = 'MULTIPLY'
+        sock = {x.identifier: x for x in tint.inputs}
+        sock["Factor_Float"].default_value = 1.0
+        sock["B_Color"].default_value = (0.45, 0.65, 1.0, 1.0)
+        if base.is_linked:
+            nt.links.new(base.links[0].from_socket, sock["A_Color"])
+        else:
+            sock["A_Color"].default_value = base.default_value
+        nt.links.new(next(x for x in tint.outputs if x.identifier == "Result_Color"), base)
+        light = next(o for o in scene.objects if o.type == 'LIGHT')
+        light.data.energy *= 0.6
+
     def edit(self, scene):
         fur = self.fur(scene)
         if SCENE == "sphere":
@@ -431,7 +495,12 @@ class Driver:
         skin, world, tris = test_addon.skin_sphere(scene)
         groom = os.path.join(OUT, "sphere.balb")
         test_addon.write_groom(groom, world, tris, 400)
-        test_addon.add_fur(scene, groom, skin)
+        fur = test_addon.add_fur(scene, groom, skin)
+        # A material on the fur, edited in place later on.
+        mat = bpy.data.materials.new("fur_material")
+        mat.use_nodes = True
+        mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.9, 0.75, 0.5, 1.0)
+        fur.bicycles_fur.material = mat
         path = os.path.join(OUT, "final.png")
         scene.render.filepath = path
         bpy.ops.render.render(write_still=True)

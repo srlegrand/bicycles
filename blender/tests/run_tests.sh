@@ -67,6 +67,9 @@ run viewport_tiny_cap
 run viewport_rest
 run viewport_rest_topology
 run viewport_updates
+run viewport_update_kind
+run viewport_inplace
+run viewport_inplace_wrong
 run viewport_camera
 run shading_all_nodes
 run shading_textures
