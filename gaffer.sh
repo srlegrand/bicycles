@@ -8,6 +8,10 @@
 #   ./gaffer.sh --test-move  no UI: render the stoat interactively, move it (MOVE_BY skin widths, 0.3 unless
 #                          set) and time the moved stoat showing, its fur moved in place, against the same move
 #                          with the fur made again; pictures in build/gaffer-out/move
+#   ./gaffer.sh --test-shader  no UI: render the stoat interactively, grade the fur's colour and change the
+#                          skin's, and time each edit showing with the fur kept (its chunks take the new shader
+#                          in place) against the fur grade with the fur made again; pictures in
+#                          build/gaffer-out/shader
 #   --lightgroups          also put the key light and the sky in light groups key and sky, and with
 #                          --render write their light group passes (alab_fur_key.exr, alab_fur_sky.exr)
 #   --cryptomatte          also render Cryptomatte Object, Material and Asset, with --render into
@@ -40,7 +44,8 @@
 #   --move                 also put a Transform node MoveStoat on the stoat's meshes (world space, the camera
 #                          aimed where the stoat was): move the stoat with it while the interactive render
 #                          runs and the fur follows its skin in place, its keys and BVHs kept, without being
-#                          made again (the Catalogue image's bicycles:fur:/fur:made stays 1); MOVE_BY=F moves
+#                          made again (the Catalogue image's bicycles:fur:/fur:made stays 1; edits to the fur's or the
+#                          skin's shader leave it too); MOVE_BY=F moves
 #                          it F times the skin's width to the right from the start
 # Needs: ./build.sh --gaffer (Gaffer and GafferBicycles), tools/bicycles/alab_prepare.sh (ALab data).
 # Overrides: GAFFER_ROOT (Gaffer install), GAFFER_BICYCLES (built extension), ALAB_DIR (ALab data),
@@ -60,6 +65,7 @@ for a in "$@"; do
     --render) MODE=render ;;
     --test) MODE=test ;;
     --test-move) MODE=testmove ;;
+    --test-shader) MODE=testshader ;;
     --lightgroups) EXTRA+=(--lightgroups) ;;
     --aovs) EXTRA+=(--aovs) ;;
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
@@ -165,6 +171,10 @@ if [ "$MODE" = render ]; then
   # What the render took to fit its memory budget, and the fur it rendered.
   "$GAFFER_ROOT/bin/gaffer" env oiiotool --info -v "$OUT/alab_fur.exr" 2>/dev/null | grep -E '^ *bicycles:' || true
   exit 0
+fi
+
+if [ "$MODE" = testshader ]; then
+  exec "$GAFFER_ROOT/bin/gaffer" env python "$PWD/tools/bicycles/gaffer_shader_test.py" "$SCRIPT" "$OUT/shader"
 fi
 
 if [ "$MODE" = testmove ]; then
