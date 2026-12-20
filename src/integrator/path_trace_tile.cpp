@@ -20,6 +20,7 @@ PathTraceTile::PathTraceTile(PathTrace &path_trace)
       path_trace_(path_trace),
       copied_from_device_(false)
 {
+  pass_size = path_trace.get_render_tile_pass_size();
 }
 
 bool PathTraceTile::get_pass_pixels(const string_view pass_name,

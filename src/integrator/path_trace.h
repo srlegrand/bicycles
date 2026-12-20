@@ -165,6 +165,9 @@ class PathTrace {
    * instead. */
   int2 get_render_tile_size() const;
   int2 get_render_tile_offset() const;
+  /* Bicycles: the size of the render tile's pixels as get_render_tile_pixels()
+   * gives them: get_render_tile_size() at the current resolution divider. */
+  int2 get_render_tile_pass_size() const;
   int2 get_render_size() const;
 
   /* Get buffer parameters of the current tile.

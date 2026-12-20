@@ -29,7 +29,12 @@ class OutputDriver {
          const int2 full_size,
          const string_view layer,
          const string_view view)
-        : offset(offset), size(size), full_size(full_size), layer(layer), view(view)
+        : offset(offset),
+          size(size),
+          full_size(full_size),
+          layer(layer),
+          view(view),
+          pass_size(size)
     {
     }
     virtual ~Tile() = default;
@@ -39,6 +44,12 @@ class OutputDriver {
     const int2 full_size;
     const string layer;
     const string view;
+    /* Bicycles: the pixels get_pass_pixels() gives, row after row from the
+     * start of the buffer. The tile's size, unless an interactive render's
+     * resolution divider is above 1: then the tile at that lower resolution
+     * (the first passes after a reset, and every pass with a pixel size above
+     * 1). */
+    int2 pass_size;
 
     virtual bool get_pass_pixels(const string_view pass_name,
                                  const int num_channels,

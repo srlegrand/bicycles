@@ -1216,6 +1216,19 @@ int2 PathTrace::get_render_tile_size() const
   return make_int2(tile.window_width, tile.window_height);
 }
 
+int2 PathTrace::get_render_tile_pass_size() const
+{
+  const int2 size = get_render_tile_size();
+  if (full_frame_state_.render_buffers || render_state_.resolution_divider <= 1.0f) {
+    return size;
+  }
+  const BufferParams &effective = render_state_.effective_big_tile_params;
+  if (effective.window_width <= 0 || effective.window_height <= 0) {
+    return size;
+  }
+  return make_int2(min(effective.window_width, size.x), min(effective.window_height, size.y));
+}
+
 int2 PathTrace::get_render_tile_offset() const
 {
   if (full_frame_state_.render_buffers) {
