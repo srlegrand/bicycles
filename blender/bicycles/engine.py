@@ -166,8 +166,10 @@ class BicyclesRenderEngine(bpy.types.RenderEngine):
             state.need_sync = True
         shading_signature = viewport.shading_signature(depsgraph)
         if shading_signature != state.shading_signature:
-            # The world's or a light's own settings, which Blender changes
-            # without a depsgraph update: changed in place.
+            # The world's or a light's own settings, or the integrator's,
+            # the film's and the viewport's samples (Light Paths, Viewport
+            # Sampling and their presets), which Blender changes without a
+            # depsgraph update: changed in place.
             state.shading_signature = shading_signature
             state.need_shading = True
         if state.reading_rests:

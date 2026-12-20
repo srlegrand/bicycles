@@ -138,10 +138,26 @@ FINAL_ONLY = frozenset(("samples", "use_adaptive_sampling", "adaptive_threshold"
                         "volume_step_rate", "ao_bounces_render", "motion_steps", "use_layer_samples"))
 
 
+# The scene's settings the Rendered viewport changes in place (the integrator,
+# the film and the viewport's own samples: sync.integrator_settings), as
+# Blender's Cycles syncs its integrator at every update: Light Paths and their
+# presets, Viewport Sampling and its presets, Fast GI, Render > Volumes and
+# Film > Transparent change the session's scene in place, the fur and the
+# BVHs kept.
+IN_PLACE = frozenset(("preview_samples", "use_preview_adaptive_sampling", "preview_adaptive_threshold", "seed",
+                      "clamp_indirect", "max_bounces", "diffuse_bounces", "glossy_bounces", "transmission_bounces",
+                      "volume_bounces", "transparent_max_bounces", "min_light_bounces", "min_transparent_bounces",
+                      "sample_clamp_direct", "blur_glossy", "caustics_reflective", "caustics_refractive",
+                      "use_fast_gi", "fast_gi_method", "ao_bounces", "use_light_tree", "light_sampling_threshold",
+                      "volume_biased", "volume_preview_step_rate", "volume_max_steps", "film_transparent_glass",
+                      "film_transparent_roughness"))
+
+
 def settings_signature(depsgraph):
     """What the viewport renders that changes without telling the depsgraph:
-    the addon's own settings (scene, view layer, Fur objects), the frame, Film
-    and the view layer's settings. A change syncs the scene again."""
+    the addon's own settings (scene, view layer, Fur objects), the frame and
+    the view layer's settings, but for those changed in place (IN_PLACE, Film
+    > Transparent: shading_signature). A change syncs the scene again."""
     scene, view_layer = depsgraph.scene, depsgraph.view_layer
     furs = tuple((ob.name, _props(ob.bicycles_fur)) for ob in scene.objects
                  if getattr(ob, "bicycles_fur", None) is not None and ob.bicycles_fur.enabled)
@@ -149,8 +165,9 @@ def settings_signature(depsgraph):
     # Performance > Viewport > Pixel Size (Automatic follows the interface's
     # pixel size): a new session, as in Blender's Cycles.
     pixel_size = (r.preview_pixel_size, bpy.context.preferences.system.pixel_size)
-    return (scene.frame_current, pixel_size, _props(scene.bicycles, FINAL_ONLY), _props(getattr(view_layer, "bicycles", None)), furs,
-            r.film_transparent, view_layer.samples, view_layer.use_sky, view_layer.use_solid,
+    return (scene.frame_current, pixel_size, _props(scene.bicycles, FINAL_ONLY | IN_PLACE),
+            _props(getattr(view_layer, "bicycles", None)), furs,
+            view_layer.samples, view_layer.use_sky, view_layer.use_solid,
             view_layer.material_override.name if view_layer.material_override else "",
             scene.world.name if scene.world else "", view_layer.world_override.name
             if getattr(view_layer, "world_override", None) else "")
@@ -160,10 +177,15 @@ def shading_signature(depsgraph):
     """What the viewport changes in place (update) that changes without
     telling the depsgraph: the addon's own settings of the world (Sampling
     Method, Map Resolution, Max Bounces and the rest) and of the scene's
-    lights. A change updates the shading in place."""
+    lights, and the scene's settings of the integrator, the film and the
+    viewport's samples (IN_PLACE, Film > Transparent). A change updates the
+    shading in place."""
     scene = depsgraph.scene
     world = scene.world
-    return (_props(getattr(world, "bicycles", None)) if world is not None else (),
+    s = scene.bicycles
+    integrator = tuple((k, _value(getattr(s, k))) for k in sorted(IN_PLACE)) + \
+        (("film_transparent", scene.render.film_transparent),)
+    return (integrator, _props(getattr(world, "bicycles", None)) if world is not None else (),
             tuple((ob.name, _props(getattr(ob.data, "bicycles", None))) for ob in scene.objects
                   if ob.type == 'LIGHT'))
 
@@ -371,6 +393,7 @@ class ViewportState:
         self.threads = []
         self.error = ""
         self.status = ""
+        self.fur_made = 0
         self.done = False
         self.seq = 0
         # (width, height, float32 RGBA pixels, drawn width, drawn height): the
@@ -633,6 +656,8 @@ class ViewportState:
         if r is None:
             return
         self.status = r.get("status", "")
+        # How many times the session's furs were made (all together).
+        self.fur_made = r.get("fur_made", 0)
         lines = r.get("log") or []
         self.log_new.extend(lines)
         self.log.extend(lines)

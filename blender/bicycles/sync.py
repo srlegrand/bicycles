@@ -830,17 +830,61 @@ def world_integrator(scene, world, viewport=False):
     return d
 
 
+def integrator_settings(scene, view_layer, viewport=False):
+    """The integrator's and the film's settings, as Blender's Cycles reads
+    them: samples, adaptive sampling, seed, clamping, Light Paths, Render >
+    Volumes and Film > Transparent. With `viewport`, the Rendered viewport's
+    own samples, noise threshold and volume step rate (Sampling > Viewport,
+    Render > Volumes > Viewport). A Rendered viewport changes them in place
+    (shading_description's "integrator")."""
+    settings = scene.bicycles
+    d = {
+        "seed": settings.seed, "clamp_indirect": settings.clamp_indirect,
+        # Light Paths, as Blender's Cycles reads them.
+        "max_bounces": settings.max_bounces, "diffuse_bounces": settings.diffuse_bounces,
+        "glossy_bounces": settings.glossy_bounces, "transmission_bounces": settings.transmission_bounces,
+        "volume_bounces": settings.volume_bounces, "transparent_max_bounces": settings.transparent_max_bounces,
+        "min_light_bounces": settings.min_light_bounces,
+        "min_transparent_bounces": settings.min_transparent_bounces,
+        "clamp_direct": settings.sample_clamp_direct, "blur_glossy": settings.blur_glossy,
+        "caustics_reflective": settings.caustics_reflective, "caustics_refractive": settings.caustics_refractive,
+        "use_light_tree": settings.use_light_tree, "light_sampling_threshold": settings.light_sampling_threshold,
+        # Render > Volumes: Biased is ray marching, with its step rate and
+        # most steps.
+        "volume_ray_marching": bool(settings.volume_biased), "volume_max_steps": int(settings.volume_max_steps),
+        "film_transparent": bool(scene.render.film_transparent),
+        "film_transparent_glass": bool(settings.film_transparent_glass),
+        "film_transparent_roughness": float(settings.film_transparent_roughness),
+    }
+    if viewport:
+        d.update({"samples": int(settings.preview_samples),
+                  "use_adaptive_sampling": bool(settings.use_preview_adaptive_sampling),
+                  "adaptive_threshold": float(settings.preview_adaptive_threshold),
+                  "volume_step_rate": float(settings.volume_preview_step_rate)})
+    else:
+        d.update({"samples": layer_samples(settings, view_layer),
+                  "use_adaptive_sampling": settings.use_adaptive_sampling,
+                  "adaptive_threshold": settings.adaptive_threshold,
+                  "volume_step_rate": float(settings.volume_step_rate)})
+    return d
+
+
 def shading_description(depsgraph):
     """What a Rendered viewport changes in place (module.viewport_update): the
     world, the lights in the order scene_description gives them, every
-    material of the meshes it renders and every Fur object's material. Reads
-    no mesh and no groom."""
+    material of the meshes it renders, every Fur object's material, and the
+    integrator, the film and the viewport's samples (integrator_settings).
+    Reads no mesh and no groom."""
     scene, view_layer = depsgraph.scene, depsgraph.view_layer
     warnings = []
     world = render_world(scene, view_layer)
     shading.begin_layer(scene, view_layer)
     desc = {"world": world_with_graph(world, warnings), "lights": [], "materials": [], "furs": []}
     desc.update(world_integrator(scene, world, viewport=True))
+    # Light Paths, Viewport Sampling, Render > Volumes and Film > Transparent,
+    # with Fast GI and the world's settings: changed in place too.
+    desc["integrator"] = dict(integrator_settings(scene, view_layer, viewport=True),
+                              **world_integrator(scene, world, viewport=True))
     material_override = getattr(view_layer, "material_override", None)
     cache = {}
     for inst in depsgraph.object_instances:
@@ -1012,27 +1056,9 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
         "width": width, "height": height, "border": render_border(r, width, height),
         "tile_size": settings.tile_size if settings.use_auto_tile else 0, "temp_dir": bpy.app.tempdir,
         "headless": bool(bpy.app.background),
-        "samples": layer_samples(settings, view_layer), "threads": settings.threads,
-        "use_adaptive_sampling": settings.use_adaptive_sampling, "adaptive_threshold": settings.adaptive_threshold,
-        "seed": settings.seed, "clamp_indirect": settings.clamp_indirect,
-        # Light Paths, as Blender's Cycles reads them.
-        "max_bounces": settings.max_bounces, "diffuse_bounces": settings.diffuse_bounces,
-        "glossy_bounces": settings.glossy_bounces, "transmission_bounces": settings.transmission_bounces,
-        "volume_bounces": settings.volume_bounces, "transparent_max_bounces": settings.transparent_max_bounces,
-        "min_light_bounces": settings.min_light_bounces,
-        "min_transparent_bounces": settings.min_transparent_bounces,
-        "clamp_direct": settings.sample_clamp_direct, "blur_glossy": settings.blur_glossy,
-        "caustics_reflective": settings.caustics_reflective, "caustics_refractive": settings.caustics_refractive,
-        "use_light_tree": settings.use_light_tree, "light_sampling_threshold": settings.light_sampling_threshold,
-        # Render > Volumes: Biased is ray marching, with its step rate and
-        # most steps.
-        "volume_ray_marching": bool(settings.volume_biased), "volume_step_rate": float(settings.volume_step_rate),
-        "volume_max_steps": int(settings.volume_max_steps),
+        "threads": settings.threads,
         # The view layer's Filter > Environment.
         "use_sky": bool(view_layer.use_sky),
-        "film_transparent": bool(r.film_transparent),
-        "film_transparent_glass": bool(settings.film_transparent_glass),
-        "film_transparent_roughness": float(settings.film_transparent_roughness),
         "motion_blur": motion_blur and steps > 1, "motion_steps": steps, "shutter": shutter,
         "camera": camera,
         "world": None,
@@ -1055,12 +1081,10 @@ def scene_description(engine, depsgraph, module, view=None, placements=None):
         # Its first passes after each view move at a lower resolution, as
         # Blender's Cycles, down to Performance > Viewport > Pixel Size.
         # Render > Volumes > Viewport, the viewport's own step rate.
-        desc.update({"border": None, "tile_size": 0, "headless": False, "samples": int(settings.preview_samples),
-                     "volume_step_rate": float(settings.volume_preview_step_rate),
+        desc.update({"border": None, "tile_size": 0, "headless": False,
                      "pixel_size": preview_pixel_size(engine, scene), "resolution_divider": True,
-                     "use_adaptive_sampling": bool(settings.use_preview_adaptive_sampling),
-                     "adaptive_threshold": float(settings.preview_adaptive_threshold),
                      "passes": [], "lightgroups": [], "cryptomatte": {"types": [], "layers": 0}})
+    desc.update(integrator_settings(scene, view_layer, viewport=view is not None))
     desc.update(world_integrator(scene, world, viewport=view is not None))
 
     # Meshes by object name and instance group (instance_group()).

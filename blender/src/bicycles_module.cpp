@@ -2176,6 +2176,77 @@ struct GilRelease {
   GilRelease &operator=(const GilRelease &) = delete;
 };
 
+/* The integrator's and the film's settings a Rendered viewport changes in
+ * place (viewport_update's 'integrator'), as Blender's Cycles syncs its
+ * integrator at every update: the seed, clamping, adaptive sampling, Render >
+ * Volumes, Light Paths, Fast GI Approximation (with the world's settings,
+ * set_world_integrator) and Film > Transparent. The integrator's and the
+ * film's values are all read before any is set. */
+void set_integrator(Scene *scene, PyObject *desc)
+{
+  const int seed = int(get_int(desc, "seed", 0, 0, 0x7fffffff));
+  const float clamp_indirect = get_float(desc, "clamp_indirect", 10.0f);
+  const bool use_adaptive_sampling = get_bool(desc, "use_adaptive_sampling", true);
+  const float adaptive_threshold = max(get_float(desc, "adaptive_threshold", 0.01f), 0.0f);
+  const bool volume_ray_marching = get_bool(desc, "volume_ray_marching", false);
+  const float volume_step_rate = get_float_in(desc, "volume_step_rate", 1.0f, 0.01f, 100.0f);
+  const int volume_max_steps = int(get_int(desc, "volume_max_steps", 1024, 2, 65536));
+  const int min_bounce = int(get_int(desc, "min_light_bounces", 0, 0, 1024));
+  const int max_bounce = int(get_int(desc, "max_bounces", 12, 0, 1024));
+  const int diffuse_bounce = int(get_int(desc, "diffuse_bounces", 4, 0, 1024));
+  const int glossy_bounce = int(get_int(desc, "glossy_bounces", 4, 0, 1024));
+  const int transmission_bounce = int(get_int(desc, "transmission_bounces", 12, 0, 1024));
+  const int volume_bounce = int(get_int(desc, "volume_bounces", 0, 0, 1024));
+  const int transparent_min = int(get_int(desc, "min_transparent_bounces", 0, 0, 1024));
+  const int transparent_max = int(get_int(desc, "transparent_max_bounces", 8, 0, 1024));
+  const bool caustics_reflective = get_bool(desc, "caustics_reflective", true);
+  const bool caustics_refractive = get_bool(desc, "caustics_refractive", true);
+  const float blur_glossy = get_float_in(desc, "blur_glossy", 1.0f, 0.0f, 10.0f);
+  const float clamp_direct = get_float_in(desc, "clamp_direct", 0.0f, 0.0f, 1e8f);
+  const bool use_light_tree = get_bool(desc, "use_light_tree", true);
+  const float light_threshold = get_float_in(desc, "light_sampling_threshold", 0.01f, 0.0f, 1.0f);
+  const bool film_transparent = get_bool(desc, "film_transparent", false);
+  const bool transparent_glass = film_transparent && get_bool(desc, "film_transparent_glass", false);
+  const float transparent_roughness =
+      film_transparent ? clamp(get_float(desc, "film_transparent_roughness", 0.1f), 0.0f, 1.0f) : 0.0f;
+  Integrator *integrator = scene->integrator;
+  integrator->set_seed(seed);
+  integrator->set_sample_clamp_indirect(clamp_indirect);
+  integrator->set_use_adaptive_sampling(use_adaptive_sampling);
+  integrator->set_adaptive_threshold(adaptive_threshold);
+  /* Render > Volumes, with Blender's limits: Biased is ray marching, with its
+   * Step Rate and Max Steps. */
+  integrator->set_volume_ray_marching(volume_ray_marching);
+  integrator->set_volume_step_rate(volume_step_rate);
+  integrator->set_volume_max_steps(volume_max_steps);
+  /* Light Paths, as Blender's Cycles reads them, with its defaults (a bare
+   * Cycles scene has 7 bounces of every kind, no glossy filter and no light
+   * threshold). */
+  integrator->set_min_bounce(min_bounce);
+  integrator->set_max_bounce(max_bounce);
+  integrator->set_max_diffuse_bounce(diffuse_bounce);
+  integrator->set_max_glossy_bounce(glossy_bounce);
+  integrator->set_max_transmission_bounce(transmission_bounce);
+  integrator->set_max_volume_bounce(volume_bounce);
+  integrator->set_transparent_min_bounce(transparent_min);
+  integrator->set_transparent_max_bounce(transparent_max);
+  integrator->set_caustics_reflective(caustics_reflective);
+  integrator->set_caustics_refractive(caustics_refractive);
+  integrator->set_filter_glossy(blur_glossy);
+  integrator->set_sample_clamp_direct(clamp_direct);
+  integrator->set_use_light_tree(use_light_tree);
+  integrator->set_light_sampling_threshold(light_threshold);
+  /* Fast GI Approximation, the world's Ambient Occlusion distance and Mist
+   * Pass. */
+  set_world_integrator(scene, desc);
+  /* Film > Transparent, as Blender's Cycles: the world is left out of the
+   * Combined pass's colour and alpha, and with Transparent Glass so are
+   * transmissive surfaces smoother than the threshold. */
+  scene->background->set_transparent(film_transparent);
+  scene->background->set_transparent_glass(transparent_glass);
+  scene->background->set_transparent_roughness_threshold(transparent_roughness);
+}
+
 /* Builds the scene from `desc` (GIL held), then renders with the GIL released,
  * calling `callback` with the GIL held every 0.2 s, and `update` with each new
  * partial result. With `viewport`, the session is built as an interactive one
@@ -2191,7 +2262,6 @@ void render(PyObject *desc,
   const int height = int(get_int(desc, "height", 0, 1, 65536));
   const int samples = int(get_int(desc, "samples", 16, 1, 1 << 24));
   const int threads = int(get_int(desc, "threads", 0, 0, 4096));
-  const int seed = int(get_int(desc, "seed", 0, 0, 0x7fffffff));
   const bool motion_blur = get_bool(desc, "motion_blur", false);
   const vector<PassRequest> passes = get_passes(desc);
   const CryptomatteRequest cryptomatte = get_cryptomatte(desc, passes);
@@ -2294,51 +2364,8 @@ void render(PyObject *desc,
   Scene *scene = session->scene.get();
 
   scene->integrator->set_motion_blur(motion_blur);
-  scene->integrator->set_seed(seed);
-  scene->integrator->set_sample_clamp_indirect(get_float(desc, "clamp_indirect", 10.0f));
-  scene->integrator->set_use_adaptive_sampling(get_bool(desc, "use_adaptive_sampling", true));
-  scene->integrator->set_adaptive_threshold(max(get_float(desc, "adaptive_threshold", 0.01f), 0.0f));
-  /* Render > Volumes, with Blender's limits: Biased is ray marching, with its
-   * Step Rate and Max Steps. */
-  scene->integrator->set_volume_ray_marching(get_bool(desc, "volume_ray_marching", false));
-  scene->integrator->set_volume_step_rate(get_float_in(desc, "volume_step_rate", 1.0f, 0.01f, 100.0f));
-  scene->integrator->set_volume_max_steps(int(get_int(desc, "volume_max_steps", 1024, 2, 65536)));
+  set_integrator(scene, desc);
 
-  /* Light Paths, as Blender's Cycles reads them, with its defaults (a bare
-   * Cycles scene has 7 bounces of every kind, no glossy filter and no light
-   * threshold). */
-  {
-    Integrator *integrator = scene->integrator;
-    integrator->set_min_bounce(int(get_int(desc, "min_light_bounces", 0, 0, 1024)));
-    integrator->set_max_bounce(int(get_int(desc, "max_bounces", 12, 0, 1024)));
-    integrator->set_max_diffuse_bounce(int(get_int(desc, "diffuse_bounces", 4, 0, 1024)));
-    integrator->set_max_glossy_bounce(int(get_int(desc, "glossy_bounces", 4, 0, 1024)));
-    integrator->set_max_transmission_bounce(int(get_int(desc, "transmission_bounces", 12, 0, 1024)));
-    integrator->set_max_volume_bounce(int(get_int(desc, "volume_bounces", 0, 0, 1024)));
-    integrator->set_transparent_min_bounce(int(get_int(desc, "min_transparent_bounces", 0, 0, 1024)));
-    integrator->set_transparent_max_bounce(int(get_int(desc, "transparent_max_bounces", 8, 0, 1024)));
-    integrator->set_caustics_reflective(get_bool(desc, "caustics_reflective", true));
-    integrator->set_caustics_refractive(get_bool(desc, "caustics_refractive", true));
-    integrator->set_filter_glossy(get_float_in(desc, "blur_glossy", 1.0f, 0.0f, 10.0f));
-    integrator->set_sample_clamp_direct(get_float_in(desc, "clamp_direct", 0.0f, 0.0f, 1e8f));
-    integrator->set_use_light_tree(get_bool(desc, "use_light_tree", true));
-    integrator->set_light_sampling_threshold(
-        get_float_in(desc, "light_sampling_threshold", 0.01f, 0.0f, 1.0f));
-  }
-  /* Fast GI Approximation, the world's Ambient Occlusion distance and Mist
-   * Pass. */
-  set_world_integrator(scene, desc);
-
-  /* Film > Transparent, as Blender's Cycles: the world is left out of the
-   * Combined pass's colour and alpha, and with Transparent Glass so are
-   * transmissive surfaces smoother than the threshold. */
-  const bool film_transparent = get_bool(desc, "film_transparent", false);
-  scene->background->set_transparent(film_transparent);
-  scene->background->set_transparent_glass(film_transparent &&
-                                           get_bool(desc, "film_transparent_glass", false));
-  scene->background->set_transparent_roughness_threshold(
-      film_transparent ? clamp(get_float(desc, "film_transparent_roughness", 0.1f), 0.0f, 1.0f) :
-                         0.0f);
   /* Shadow catchers, as Blender's Cycles: without a Shadow Catcher pass the
    * shadows they catch go into Combined (approximate); with one, Combined
    * holds the scene without the catchers and the pass the shadows. */
@@ -3522,8 +3549,9 @@ void viewport_update_lights(Scene *scene, ViewportShading &shading, PyObject *li
   shading.lights = std::move(next);
 }
 
-/* Changes a Rendered viewport's materials, furs' materials, world and lights in
- * place, the fur and every BVH kept, and starts sampling again. */
+/* Changes a Rendered viewport's materials, furs' materials, world, lights,
+ * integrator, film and samples in place, the fur and every BVH kept, and
+ * starts sampling again. */
 PyObject *py_viewport_update(PyObject * /*self*/, PyObject *args)
 {
   PyObject *capsule = nullptr, *desc = nullptr;
@@ -3555,7 +3583,24 @@ PyObject *py_viewport_update(PyObject * /*self*/, PyObject *args)
     if (!mismatch.empty()) {
       return PyUnicode_FromString(("rebuild: " + mismatch).c_str());
     }
-    set_world_integrator(scene, desc);
+    /* The integrator and the film (Light Paths, Viewport Sampling, Render >
+     * Volumes, Film > Transparent), as Blender's Cycles syncs them at every
+     * update: changed in place, the viewport's samples with them. A
+     * description without them changes only Fast GI and the world's
+     * settings. */
+    PyObject *integ = item(desc, "integrator");
+    if (integ != nullptr && integ != Py_None) {
+      if (!PyDict_Check(integ)) {
+        throw InputError{"'integrator' must be a dict"};
+      }
+      const int samples = int(get_int(integ, "samples", vp->samples, 1, 1 << 24));
+      set_integrator(scene, integ);
+      vp->samples = samples;
+      vp->session_params.samples = samples;
+    }
+    else {
+      set_world_integrator(scene, desc);
+    }
     PyObject *world = world_of(desc);
     set_world(scene, world);
     /* The world as a light, made or removed when its Sampling Method goes to
@@ -3827,6 +3872,20 @@ PyObject *py_viewport_poll(PyObject * /*self*/, PyObject *args)
     PyDict_SetItemString(r, "log", log);
     Py_DECREF(log);
   }
+  {
+    /* How many times the session's furs were made, all furs together: an
+     * edit changed in place leaves it as it is. */
+    size_t fur_made = 0;
+    for (const FurProcedural *fur : vp->shading.fur_nodes) {
+      fur_made += fur->num_times_made();
+    }
+    PyObject *m = PyLong_FromSize_t(fur_made);
+    if (m) {
+      PyDict_SetItemString(r, "fur_made", m);
+      Py_DECREF(m);
+    }
+    PyErr_Clear();
+  }
   if (fresh) {
     PyObject *bytes = PyBytes_FromStringAndSize(reinterpret_cast<const char *>(pixels.data()),
                                                 Py_ssize_t(pixels.size() * sizeof(float)));
@@ -3909,9 +3968,12 @@ PyMethodDef methods[] = {
      "viewport_update(session, shading: dict) -> str\n\n"
      "Changes the session's materials ('materials', by name), furs' materials ('furs',\n"
      "by fur name), world ('world', 'ao_distance', 'ao_factor', 'fast_gi',\n"
-     "'ao_bounces', 'mist') and lights ('lights', in the order the scene gave them;\n"
+     "'ao_bounces', 'mist'), lights ('lights', in the order the scene gave them;\n"
      "lights added, removed, renamed or of another type, and the world's Sampling\n"
-     "Method to or from None, too) in place, keeping the fur and the BVHs, and starts\n"
+     "Method to or from None, too) and, given 'integrator' (a dict of the keys\n"
+     "viewport_start reads for the integrator, the film and 'samples'), Light Paths,\n"
+     "clamping, seed, adaptive sampling, volumes, Film Transparent and the samples\n"
+     "in place, keeping the fur and the BVHs, and starts\n"
      "sampling again. 'applied'; 'busy' when the session is updating its scene (try\n"
      "again later); or 'rebuild: <why>' when the description has no 'lights' and the\n"
      "session was built with them, or the reverse, which then needs viewport_start\n"
@@ -3937,7 +3999,8 @@ PyMethodDef methods[] = {
      py_viewport_poll,
      METH_VARARGS,
      "viewport_poll(session, seq) -> dict or None\n\n"
-     "seq, status, progress, done, error, width, height, and pixels (float32 RGBA,\n"
+     "seq, status, progress, done, error, width, height, fur_made (how many times\n"
+     "the session's furs were made, all together), and pixels (float32 RGBA,\n"
      "rows bottom to top) and rect (x, y, width, height) when newer than seq. None\n"
      "when the session is busy stopping."},
     {"viewport_stop",
