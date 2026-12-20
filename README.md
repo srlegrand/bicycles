@@ -221,7 +221,11 @@ The same render finished, 64 samples, 155 s on the 2-core test box. Netflix Anim
 
 ![The same viewport orbited around the stoat, the same Bicycles scene rendered from the new view](docs/blender_alab_ui_viewport_orbit.png)
 
-The view orbited 35 degrees around the stoat: the session keeps its scene (fur, BVHs) and only the camera changes, 37 s to the finished picture. Checked against final renders on the test sphere: inside the camera frame, zoomed and panned in camera view, and in free perspective and orthographic views, the viewport's picture matches a final render of the same view (mean absolute difference 0.0015 to 0.0026, the sphere's centre within 0.17 pixel). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+The view orbited 35 degrees around the stoat on 20/12/2026: the session keeps its scene (fur, BVHs) and only the camera changes, 33 s to the finished picture at 32 samples. Checked against final renders on the test sphere: inside the camera frame, zoomed and panned in camera view, and in free perspective and orthographic views, the viewport's picture matches a final render of the same view (mean absolute difference 0.0015 to 0.0026, the sphere's centre within 0.17 pixel). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
+![The same orbit 0.3 s after the view moved: the first picture of the new view at a tenth of the resolution, drawn over the whole viewport](docs/blender_alab_ui_viewport_orbit_low_resolution.png)
+
+The first picture after that orbit, as Blender's Cycles shows it (20/12/2026): Bicycles' viewport now renders its first passes after a view move at a lower resolution, Cycles' resolution divider choosing it from how long a sample took. Here 131 x 78 pixels, on screen 0.3 s after the move, the first full resolution sample at 2.0 s and 32 samples at 33 s; before, nothing new showed until a whole sample at 1311 x 786 was done. A new session starts at an eighth (163 x 98, 1.7 s before its first full sample). Render > Performance > Viewport > Pixel Size sets the lowest resolution, as in Cycles. Final renders are untouched: `./blender.sh --render` gives the same image as on 19/12/2026, pixel for pixel. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
 
 ### Render passes through Blender 5.2.0
 
