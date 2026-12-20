@@ -194,6 +194,16 @@ run curves_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run curves_cancel
 run curves_bad_desc
 run viewport_curves
+run viewport_own_settings
+run viewport_final_only
+run viewport_own_settings_bad
+run presets_cycles
+run presets_render
+run presets_user BLENDER_USER_SCRIPTS="$OUT/presets_user_scripts"
+run presets_bad
+run presets_cancel
+run presets_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
+run presets_shipped
 run ladder_motion_keys
 run ladder_strand_lod
 run ladder_strand_lod_off

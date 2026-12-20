@@ -1724,4 +1724,109 @@ def _run(case, out, img, setup, render, skin_sphere, write_groom, add_fur, has_w
         ok = all(v < 1e-6 for v in checks.values())
         return ok, "", res
 
+    if case == "viewport_own_settings":
+        # The viewport's own Fast GI bounces (Light Paths > Fast GI
+        # Approximation > Viewport Bounces) and volume step rate (Render >
+        # Volumes > Viewport), as Blender's Cycles: the viewport renders with
+        # them, the same picture as a final render given them as its Render
+        # Bounces and Step Rate Render, and not the final render's own.
+        import test_settings
+        scene, skin, n = fur_scene(samples=16)
+        test_settings.fog_box(scene)
+        s = scene.bicycles
+        s.volume_biased = True
+        s.use_fast_gi, s.fast_gi_method = True, 'REPLACE'
+        s.max_bounces = s.diffuse_bounces = 4
+        viewport_values = {"ao_bounces": 0, "volume_preview_step_rate": 40.0}
+        render_values = {"ao_bounces_render": 1, "volume_step_rate": 1.0}
+        for k, v in list(viewport_values.items()) + list(render_values.items()):
+            setattr(s, k, v)
+        view = scene_view(scene, 160, 120)
+        module, desc, warnings, files = describe(scene, view)
+        session, error, _ = start(module, desc)
+        r, frame, _ = wait(module, session)
+        module.viewport_stop(session)
+        files.cleanup()
+        final_own, _ = final_pixels(scene, out, case + "_final_own")
+        s.ao_bounces_render, s.volume_step_rate = viewport_values["ao_bounces"], \
+            viewport_values["volume_preview_step_rate"]
+        final_as_viewport, last = final_pixels(scene, out, case + "_final_as_viewport")
+        res = {"error": str(error or ""), "desc": {"ao_bounces": desc.get("ao_bounces"),
+                                                    "volume_step_rate": desc.get("volume_step_rate")}}
+        if frame is not None:
+            mine = to_display(frame)
+            res["same_diff"] = float(np.abs(mine - final_as_viewport[:, :, :3]).mean())
+            res["own_diff"] = float(np.abs(mine - final_own[:, :, :3]).mean())
+        ok = error is None and frame is not None and res["desc"] == {"ao_bounces": 0, "volume_step_rate": 40.0} \
+            and res["same_diff"] < 0.004 and res["own_diff"] > max(0.005, 3 * res["same_diff"]) \
+            and not last.get("error")
+        return ok, "", res
+
+    if case == "viewport_final_only":
+        # Settings only final renders read (Render samples and noise
+        # threshold, tiles, Step Rate Render, Fast GI Render Bounces, motion
+        # steps, Layer Samples) leave the Rendered viewport's session as it
+        # is, as a Render sampling preset does; the viewport's own settings,
+        # Light Paths and their presets sync it again.
+        from bicycles import ui
+        scene, skin, n = fur_scene()
+        s = scene.bicycles
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        known = all(k in s.bl_rna.properties for k in viewport.FINAL_ONLY)
+        base = viewport.settings_signature(depsgraph)
+        same, notes = [], []
+        for k, v in (("samples", 999), ("use_adaptive_sampling", False), ("adaptive_threshold", 0.3),
+                     ("use_auto_tile", False), ("tile_size", 64), ("volume_step_rate", 7.0),
+                     ("ao_bounces_render", 9), ("motion_steps", 9), ("use_layer_samples", 'IGNORE')):
+            old = getattr(s, k)
+            setattr(s, k, v)
+            same.append((k, viewport.settings_signature(depsgraph) == base))
+            setattr(s, k, old)
+        changes = []
+        for k, v in (("preview_samples", 3), ("volume_preview_step_rate", 7.0), ("ao_bounces", 9),
+                     ("max_bounces", 2), ("use_fast_gi", True), ("seed", 5)):
+            old = getattr(s, k)
+            setattr(s, k, v)
+            changes.append((k, viewport.settings_signature(depsgraph) != base))
+            setattr(s, k, old)
+        presets = {}
+        for kind, name in (("sampling", "Final"), ("viewport_sampling", "Final"), ("integrator", "Direct_Light")):
+            path = os.path.join(ui.PRESETS_ROOT, "presets", "bicycles", kind, name + ".py")
+            menu = {"sampling": "RENDER_PT_bicycles_sampling_presets",
+                    "viewport_sampling": "RENDER_PT_bicycles_viewport_sampling_presets",
+                    "integrator": "RENDER_PT_bicycles_integrator_presets"}[kind]
+            before = viewport.settings_signature(depsgraph)
+            bpy.ops.script.execute_preset(filepath=path, menu_idname=menu)
+            presets[kind] = viewport.settings_signature(depsgraph) != before
+        res = {"known": known, "kept": dict(same), "synced": dict(changes), "presets_sync": presets}
+        ok = known and all(v for _, v in same) and all(v for _, v in changes) and \
+            presets == {"sampling": False, "viewport_sampling": True, "integrator": True}
+        return ok, "", res
+
+    if case == "viewport_own_settings_bad":
+        # The wrong way: the viewport's step rate and Fast GI bounces out of
+        # range, not numbers or not finite, handed to the module: ValueError,
+        # never a crash; a good description still starts a session.
+        scene, skin, n = fur_scene(samples=2, strands=40)
+        scene.bicycles.use_fast_gi = True
+        view = scene_view(scene, 32, 24)
+        module, desc, warnings, files = describe(scene, view)
+        errors = []
+        for k, v in (("volume_step_rate", 0.0), ("volume_step_rate", 1e9), ("volume_step_rate", float("nan")),
+                     ("volume_step_rate", "x"), ("ao_bounces", -1), ("ao_bounces", 5000), ("ao_bounces", "x")):
+            d = dict(desc)
+            d[k] = v
+            session, error, _ = start(module, d)
+            if session is not None:
+                module.viewport_stop(session)
+            errors.append((k, repr(v), type(error).__name__ if error else None))
+        session, error, _ = start(module, desc)
+        r, frame, _ = wait(module, session) if session is not None else (None, None, 0)
+        if session is not None:
+            module.viewport_stop(session)
+        files.cleanup()
+        res = {"errors": errors, "good": error is None and frame is not None}
+        ok = all(e == "ValueError" for _, _, e in errors) and res["good"]
+        return ok, "", res
+
     return False, "unknown case", res
