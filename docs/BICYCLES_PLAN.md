@@ -1,11 +1,93 @@
 # Bicycles plan
 
-Written from the design doc "Bicycles: dense fur fork of Cycles" on 15/12/2026.
-Work goes top down. To take an item, set its status to "in progress DD/MM/YYYY HH:MM UTC" and push that first.
-An item marked in progress less than 3 hours ago belongs to another run: take the next one.
-Arnold parity items start only when every fur and hair item is done, or every open one is blocked on srlegrand.
+Rewritten on 23/12/2026 from Simon's new direction of 22/12/2026, which supersedes anything older here or in the design doc that conflicts with it.
+Work goes top down: items 0 to 5 first, in this order, then the open fur items below them. Parked work is not started.
+To take an item, set its status to "in progress DD/MM/YYYY HH:MM UTC" and push that first. An item marked in progress more than 12 hours ago by an earlier run is free to take and finish.
+When an item is done and verified, tick its boxes and move it to Done with the commit links.
 
-## Fur and hair
+## Goal (Simon, 22/12/2026)
+
+Dense fur renders with less memory than stock Cycles, and never crashes when it runs out of memory: it moves data to the scratch disk and ploughs on, slower, with exactly the same picture.
+Every item serves that goal; work that does not serve it waits. Arnold parity is outside this goal.
+
+## Items 0 to 5 (Simon, 22/12/2026)
+
+### 0. The picture never changes on its own
+Running short of memory only ever moves data to the scratch disk and keeps rendering, slower. Dropping strands, turning curves linear or cutting motion keys is opt-in only.
+Status: in progress 23/12/2026 02:20 UTC.
+- [ ] The `motion_keys`, `linear_curves` and `strand_lod` rungs are off by default, in batch and interactive renders, from Gaffer, Blender and standalone.
+- [ ] Each is kept behind an explicit opt-in setting, off unless set, documented in `BICYCLES.md` as changing the image, and stamped in the image metadata when used.
+- [ ] Spilling carries as much as possible: every large buffer idle during a build or a render, the fur's keys and attributes, textures and scene tables, measured each.
+- [ ] Embree's BVH memory made file-backed if possible (Embree's allocation path, Embree built from source with a file-backed aligned allocator if needed, licence checked), plus any build setting that cuts memory without changing intersections; measured.
+- [ ] A render under a memory cap that completes gives the same pixels as the render without a cap (`oiiotool --diff`, same seed and samples), tested for every cap tried.
+- [ ] When spilling everything movable cannot fit, the render stops with a clean error and the memory report (what was needed, what was on disk, what could not move), never a changed picture.
+- [ ] Item 2's ladder, the existing tests (those expecting a rung now set the opt-in), `BICYCLES.md` and the test log updated; the caps that now end in an error where they used to render a changed picture listed.
+
+### 1. Head-to-head against stock Cycles
+Status: open.
+- [ ] Unmodified Cycles 5.2.0 (the fork's base commit, the same flags) built beside Bicycles.
+- [ ] The same ALab scenes with motion blur rendered through both on the same box, under the same memory limits set the way a farm sets them (a cgroup memory limit, not only `BICYCLES_MEMORY_CAP_GB`): the single stoat first, then item 5's herd and shared-fur scenes.
+- [ ] Bicycles at its defaults (item 0: spill only).
+- [ ] Limits found where stock Cycles is OOM-killed or crashes and Bicycles renders the same picture; never faked: where stock renders fine, say so.
+- [ ] Both processes' peak RSS without a limit, and render times.
+- [ ] The motion blur cache measured: stock Cycles loading two cache frames of the fur against Bicycles reading the groom once and deforming it.
+- [ ] One command that runs the head-to-head and prints its table; a short table and one side-by-side picture.
+
+### 2. README rewrite
+Status: open.
+- [ ] `README.md` is one page a VFX supervisor reads in a minute: what Bicycles is in two sentences, item 1's picture and table, three key numbers, the one-command launchers, links to `BICYCLES.md`, this plan and the test log.
+- [ ] Everything else now in the README (every picture, caption and ALab notice) moved unchanged to `docs/TEST_LOG.md`.
+- [ ] New test renders go in `docs/TEST_LOG.md` from then on, a newer picture of the same thing replacing the older one; the README changes only when the headline result changes.
+- [ ] Every ALab picture keeps its copyright notice wherever it appears.
+
+### 3. Parked work moved
+Status: done 23/12/2026 (this rewrite): see Parked below.
+- [x] Feature parity in the Blender addon and GafferBicycles, item 8 (wind and secondary motion) and Arnold parity moved to Parked, one line each.
+
+### 4. Custom Blender build
+Blender 5.2.0 from its `v5.2.0` tag with Bicycles in place of `intern/cycles`, so Blender's own Cycles integration (`intern/cycles/blender`) drives Bicycles. Supersedes the old fixed decision never to fork or change Blender.
+Status: open.
+- [ ] A script under `tools/blender/` fetches the tag and Blender's precompiled libraries, swaps Bicycles' sources into `intern/cycles` (keeping Blender's `intern/cycles/blender`), applies the smallest patch needed, and builds; the patch beside it. Script and patch say Bicycles stays Apache 2.0.
+- [ ] Fur through the smallest hook in Blender's Cycles sync matching the addon's Fur objects (groom file, skin mesh, FurProcedural); all fur work stays in `FurProcedural`.
+- [ ] `./blender.sh` uses the custom build when it is there.
+- [ ] The custom build renders the ALab stoat end to end with fur and motion blur; then removing the addon is listed as a question for Simon.
+- [ ] Licence noted in `BICYCLES.md`: the custom Blender is GPL and used in-house; whoever gets a binary gets its source.
+- [ ] If projects.blender.org stays blocked from here (403 on 22/12/2026), what was built from reachable sources said plainly, with the one command to build it on Simon's machine.
+- [ ] The `blender/` addon frozen (no new features, its tests keep passing) until then.
+
+### 5. The herd: a heavier scene
+Status: open.
+- [ ] Four or five ALab stoats side by side in one shot, each offset in time (skin read at frames 0, 7, 14, 21 and 28 apart), each with full fur and motion blur.
+- [ ] The groom read once and the binding made once; each copy's deformed fur made from them, the fur cache never read twice per copy.
+- [ ] Built in Gaffer (Duplicate or Instancer plus a TimeWarp per copy); `./gaffer.sh --herd` opens it.
+- [ ] Built in Blender once item 4's custom build renders.
+- [ ] Memory per added stoat and render time measured against stock Cycles given the same five baked fur caches, Bicycles spilling and keeping every strand; where each fails on this box.
+- [ ] The shared-fur case (copies at the same frame sharing one fur) kept as a second scene, its memory shown staying flat as copies are added.
+- [ ] Both scenes used in item 1.
+
+## Parked (Simon, 22/12/2026)
+
+Not started until Simon says so.
+- Feature parity in the Blender addon and GafferBicycles (passes, AOVs, light groups, light path presets, shader nodes, settings, Cryptomatte, shadow catcher, holdout and the like): parked, it rebuilds what Blender and Gaffer already have; only bugs that break a fur render or crash are fixed. Item 6's and item 7's open feature points below wait under this line.
+- 8. Wind and secondary motion: parked until the plan is done, then Simon kicks it off as a second project; it does not count against DONE.
+- 10. Minimum pixel width for curves: Arnold parity, outside the goal.
+- 11. Strand LOD by screen coverage: Arnold parity, outside the goal (and it changes the picture).
+- 12. Dual-scattering hair BSDF: Arnold parity, outside the goal.
+- 13. Compressed curve storage: Arnold parity, outside the goal.
+- 14. Deferred geometry procedurals: Arnold parity, outside the goal.
+- 15. Spill-and-retry for Embree: covered by item 1 of the earlier fur items.
+- 16. Checkpoint and resume: Arnold parity, outside the goal.
+- 17. Render reports (per-object memory and time): Arnold parity, outside the goal.
+- 18. Light path expressions for arbitrary AOVs: Arnold parity, outside the goal.
+- 19. Deep EXR output: Arnold parity, outside the goal.
+- 20. Volume shader AOVs: Arnold parity, outside the goal.
+- 21. Nested dielectrics with priorities: Arnold parity, outside the goal.
+- 22. Post-render shader imager: Arnold parity, outside the goal.
+- 23. USD Gaussian splats: Arnold parity, outside the goal.
+
+## Earlier fur items
+
+These come after items 0 to 5; elsewhere they are called fur item 1, fur item 2 and so on (the Done list's "item N slice M" before 23/12/2026 means these). Where they conflict with item 0, item 0 wins: the degradation ladder's image-changing rungs (item 2) are opt-in only.
 
 ### 1. Spill-and-retry of the Embree build
 Move buffers already in RAM to the scratch disk when an Embree build runs out of budget, then build again.
@@ -25,7 +107,7 @@ Open:
 - A texture larger than the budget is file-backed from the start when a scratch disk is set; without one it is allocated in RAM over the budget, as stock Cycles would (host buffers do the same, only Embree's blocks are refused).
 
 ### 2. Degradation ladder
-Rungs in order: chunked fur builds, spill, 2 motion keys, linear curves beyond a camera distance, strand LOD (off unless allowed).
+Rungs in order: chunked fur builds, spill, then only when opted in (item 0): 2 motion keys, linear curves beyond a camera distance, strand LOD.
 Each rung used is written to the render log and EXR metadata.
 Status: slice 9 done 19/12/2026 (see Done): ribbons (Gaffer's default hair shape) take the linear curves rung, far ribbon chunks as round linear curves; `STRANDS_PER_CHUNK` in `./gaffer.sh`. Slice 8 done 19/12/2026 (see Done): a refused Embree vertex buffer named in the log and tried in `furtest_test.sh`, GafferBicycles rebuilt with the fix. Slice 7 done 19/12/2026 (see Done): strand LOD, off unless `BICYCLES_STRAND_LOD_KEEP` allows it; step downs shown as warnings in Gaffer. Slice 6 done 19/12/2026 (see Done): the peaks over the cap explained, file-backed pages; tests check the peak anonymous RSS. Slice 5 done 18/12/2026 (see Done): Bicycles metadata and Cryptomatte in images sent to Gaffer's Catalogue. Slice 4 done 18/12/2026 (see Done): linear curves beyond a camera distance. Slice 3 done 18/12/2026 (see Done): 2 motion keys chosen before the fur's keys are made. Slice 2 done 18/12/2026 (see Done): Bicycles metadata in GafferBicycles file outputs. Slice 1 done 18/12/2026 (see Done): the 2 motion keys rung after spill, in the render log and image metadata (standalone tests and Blender).
 Open:
@@ -105,8 +187,9 @@ Open:
 - A refused BVH build can still be retried in vain: the estimate (since item 1 slice 4 the largest of RSS growth, Embree's own count and the growth of the heap in use) counts the build up to its refusal only (item 1, open).
 
 ### 7. Blender addon
+Frozen (Simon, 22/12/2026): no new features, its tests keep passing, until item 4's custom build renders the ALab stoat end to end with fur and motion blur.
 Render engine `BICYCLES` for stock Blender 5.2.0, own scene sync, Fur object.
-The addon lives in `blender/` in this repo. Its compiled module is built by `build.sh` against Blender 5.2.0's Python 3.13 and library versions, so stock Blender 5.2.0 loads it. Blender itself is never forked or changed.
+The addon lives in `blender/` in this repo. Its compiled module is built by `build.sh` against Blender 5.2.0's Python 3.13 and library versions, so stock Blender 5.2.0 loads it. (The old rule never to fork Blender is superseded by item 4.)
 Status: slice 26 done 20/12/2026 (see Done): render settings changed in the Rendered viewport change its scene in place, as Blender's Cycles syncs its integrator at every update: Light Paths and their presets, Viewport Sampling and its presets, the seed, Fast GI, Render > Volumes and Film Transparent; the fur and the BVHs kept (`viewport_poll`'s `fur_made` stays 1); the ALab stoat after the Direct Light preset with half the viewport samples shows 0.44 s after the edit, finished in 22.5 s, where building the scene again took 85 s. Slice 25 done 20/12/2026 (see Done): Light Paths, Sampling and Viewport Sampling presets as Blender's Cycles' (same names and values, user presets added and removed, the shipped ones kept), Render > Sampling laid out as Cycles' (Viewport, Render, Advanced), the Rendered viewport's own Fast GI bounces and volume step rate, render-only settings no longer building the viewport's scene again; `./blender.sh --light-paths PRESET`. Slice 24 done 20/12/2026 (see Done): Curves objects (Blender's hair curves) render as Cycles hair as stock Cycles renders them, checked against it in the same Blender: Catmull-Rom, NURBS and Bezier curves through their points, poly curves as linear segments, radii (0.005 without them), Hair Info, UV and generic attributes, deformation and object motion blur, instances sharing one Hair; the ALab stoat's 33 whiskers now render through Blender as through Gaffer; in the Rendered viewport they move, change settings and material in place; meshes of several material slots no longer render every face with the first. Slice 23 done 20/12/2026 (see Done): lights added, removed, hidden or shown, renamed or of another type, and the world's Sampling Method to or from None, change the Rendered viewport's scene in place, as Blender's Cycles' sync makes and deletes its lights; collection updates (an object added, removed, hidden or shown, a holdout changed) no longer build the scene at once, the move comparing the objects; the world's and lights' own addon settings followed at every redraw; a warm light added beside the ALab stoat shows 0.78 s after the edit, finished in 48 s, where building the scene again took 91 s. Slice 22 done 20/12/2026 (see Done): an object's own settings changed in the Rendered viewport (Object Info colour, pass index, Visibility, shadow catcher, light group, object attributes, shading settings, an instancer's) change in place, alone or with a move, the fur taking its skin's again; the ALab stoat's 243 outfit and gear meshes hidden from the camera show 0.48 s after the edit, finished in 56 s, where building the scene again takes about 100 s. Slice 21 done 20/12/2026 (see Done): objects moved in the Rendered viewport (meshes, their parents, collection instances' instancers) move in the session's scene in place, furs following their skins, the meshes, the fur's keys and the BVHs kept; the ALab stoat moved shows 0.4 s after the move, finished in 41 s, where building the scene again takes 102 s. Slice 20 done 20/12/2026 (see Done): material, world and light edits in the Rendered viewport change the session's scene in place, the fur and the BVHs kept; the ALab stoat's fur material tinted shows 0.38 s after the edit, finished in 36 s, where building the scene again takes 98 s. Slice 19 done 20/12/2026 (see Done): the Rendered viewport's first passes after a view move (and a new session's) at a lower resolution, as Blender's Cycles, down to Render > Performance > Viewport > Pixel Size; the ALab stoat's first picture 0.3 s after an orbit. Slice 18 done 19/12/2026 (see Done): a Fur object's own Object Info Color and object attributes given to FurProcedural per placement (`instance_infos`), so its instances share one fur whatever their own; instances take their instancer's Object Info Color, as Blender's Cycles, also when their collection is shown; `./blender.sh --instance --tint --fur-tint`. Slice 17 done 19/12/2026 (see Done): a Fur object's own Visibility (with its instancer's) given to FurProcedural per placement, so its instances share one fur whatever their instancers' Visibility; `./blender.sh --instance --instance-unseen --fur-no-shadow`. Slice 16 done 19/12/2026 (see Done): Object Info Color, Alpha and Random, Texture Coordinate From Instancer, and Attribute nodes of type Object, Instancer and View Layer on meshes and fur, as Blender's Cycles; fur takes its skin's at each placement unless the Fur object has its own; `./blender.sh --instance --tint`. Slice 15 done 19/12/2026 (see Done): Rendered viewport shading, Bicycles rendering the 3D viewport with the fur, its scene kept while the view moves; `./blender.sh --viewport`, `./blender.sh --test-viewport`. Slice 14 done 19/12/2026 (see Done): strand LOD through Blender, `fur.<name>.lod` in the image metadata; a refused Embree vertex buffer no longer crashes. Slice 13 done 19/12/2026 (see Done, with item 6 slice 10): instances whose instancers' Visibility differs share one fur; `./blender.sh --instance --instance-unseen`. Slice 12 done 18/12/2026 (see Done): instances of one furred skin share one skin mesh and one fur (keys and BVH); the skin keeps its object motion. Slice 11 done 18/12/2026 (see Done): instanced Fur objects, a furred character as a collection instance; `./blender.sh --instance`. Slice 10 done 18/12/2026 (see Done): materials' and the world's Settings (surface and volume), Render > Volumes, View Layer > Override (Material Override, World Override, Samples), a Fur object's AO Distance and shadow caustics. Slice 9 done 18/12/2026 (see Done): Light Paths, the world's, lights' and objects' Cycles settings, Temperature, Exposure, Normalize, the view layer's Filter. Slice 8 done 18/12/2026 (see Done): Film Transparent, ray visibility, holdout, shadow catchers and the Shadow Catcher pass, on fur too. Slice 7 done 18/12/2026 (see Done): shader AOVs, light groups, Hair Info on fur. Slice 6 done 18/12/2026 (see Done): Cryptomatte Object, Material and Asset passes. Slice 5 done 18/12/2026 (see Done): RGB, Vector and Float Curves nodes, packed and generated images. Slice 4 done 18/12/2026 (see Done): render passes, multilayer EXR, metadata. Slice 3 done 18/12/2026 (see Done): material, world and fur node trees, UV maps, colour attributes, image textures. Slice 2 done 18/12/2026 (see Done): the render shown while it runs, render regions, tiles as Cycles. Slice 1 done 18/12/2026 (see Done): render engine `BICYCLES`, scene sync at every motion step, Fur objects, `./blender.sh`, `./build.sh --blender`, Blender `-b` tests.
 Open:
 - Settings not read yet: the view layer's Use Denoising (no denoising, by design), Sampling's Min Samples and Time Limit (Blender's Cycles' Sampling presets set them; Bicycles' presets leave them out). Cycles 5.2.0 has no Homogeneous volume setting. No Performance presets: Cycles' set Persistent Data and BVH options Bicycles does not have (slice 25).
@@ -139,58 +222,8 @@ Open:
 - Render settings in place (slice 26, 20/12/2026): checked against a new session's picture on the test sphere in fog (7 edits in a row, pixel for pixel, the fur made once) and on the ALab stoat in the UI under Xvfb (a Light Paths preset with the viewport samples halved, one update, the fur made once); a change through the UI's own panels was not tried, only through Python and the preset menu's operator. A setting changed by a script is seen at the viewport's next redraw, or at once when an operator's depsgraph update comes first. Biased volumes turned on in place have Cycles rebuild the volumes' geometry (its `VOLUME_MODIFIED`), as Blender's Cycles does; the fur is not made again. GafferBicycles was not touched or rebuilt in this slice.
 - Gaffer reads `.bfur` grooms bound in Cortex's triangle order, Blender binds `.balb` grooms at render time: one shared test path for both hosts would make the two renders strictly comparable.
 
-### 8. Wind and secondary motion (optional)
-Damped springs per guide segment from pre-roll, curl noise wind at every shutter time.
-Status: open.
-
 ### 9. Rocky 9 farm build
 Rocky Linux 9 container with gcc-toolset-14, against Blender 5.2.0's and Gaffer's library sets.
-Status: open.
-
-## After fur: Arnold parity
-
-### 10. Minimum pixel width for curves
-Status: open.
-
-### 11. Strand LOD by screen coverage
-Status: open.
-
-### 12. Dual-scattering hair BSDF
-Status: open.
-
-### 13. Compressed curve storage
-Status: open.
-
-### 14. Deferred geometry procedurals
-Status: open.
-
-### 15. Spill-and-retry for Embree
-Covered by item 1.
-Status: see item 1.
-
-### 16. Checkpoint and resume
-Status: open.
-
-### 17. Render reports
-Per-object memory and time in the log.
-Status: open.
-
-### 18. Light path expressions for arbitrary AOVs
-Status: open.
-
-### 19. Deep EXR output
-Status: open.
-
-### 20. Volume shader AOVs
-Status: open.
-
-### 21. Nested dielectrics with priorities
-Status: open.
-
-### 22. Post-render shader imager
-Status: open.
-
-### 23. USD Gaussian splats
 Status: open.
 
 ## Questions for srlegrand
@@ -214,6 +247,8 @@ Status: open.
 9. Through Blender, Curves objects (hair curves, ALab's whiskers) and fur render as 3D curves, as the addon has always rendered fur; Blender's Cycles renders curves as Rounded Ribbons by default (Render > Curves > Shape, with Curve Subdivisions). Should the addon read Render > Curves for Curves objects and fur, as Blender's Cycles does (the fur would then render as ribbons in scenes that keep Blender's default), or keep 3D curves? Asked 20/12/2026 (item 7 slice 24).
 
 ## Done
+
+- 23/12/2026, item 3 (parked work moved): the plan's top rewritten from Simon's direction of 22/12/2026; feature parity, fur item 8 and Arnold parity moved to Parked.
 
 - Phase 1 (memory governor, disk spill, Embree budget, FurProcedural, build.sh) on main: [00acf9acf](https://github.com/srlegrand/bicycles/commit/00acf9acf0066a666db6c76a0565b2794eeb8b71), [6f485dc65](https://github.com/srlegrand/bicycles/commit/6f485dc65b2486611caa39145e89866ffb00aac7), [f376df488](https://github.com/srlegrand/bicycles/commit/f376df4885a433e1cdb72b1b781f902c028a6568).
 - 15/12/2026, item 1 slice 1: large allocations are movable; a BVH build refused by the governor moves idle buffers to disk at the same address and builds again. 1M strands x 16 CVs with motion now renders on a 6 GB box where phase 1 stopped. Missing skin and empty groom now stop with an error. Commits: [b04aea488](https://github.com/srlegrand/bicycles/commit/b04aea488e7221f438055698d692825b175ae9cd), [50cefb810](https://github.com/srlegrand/bicycles/commit/50cefb81058142b51cfea0ba3302a2f28d107313), [fa6d36fdd](https://github.com/srlegrand/bicycles/commit/fa6d36fdda94cd8d92dad98eb2937b3b89386c80), [c215faffc](https://github.com/srlegrand/bicycles/commit/c215faffc897bb9a997bac48249a57b47f807fa7), [740237376](https://github.com/srlegrand/bicycles/commit/74023737601435495840ed6b934d8a2d6cc1258a).
