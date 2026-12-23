@@ -138,9 +138,12 @@ R=(--samples 4 --width 160 --height 120)
 # off unless opted in. These cases run at the defaults (no opt-in set).
 DEF=(env -u BICYCLES_LADDER_MOTION_KEYS -u BICYCLES_LADDER_LINEAR_CURVES -u BICYCLES_STRAND_LOD_KEEP)
 D0=(--strands 50000 --cvs 16 --motion-steps 33)
-check default_reference 0 "${DEF[@]}" BICYCLES_SCRATCH= "$BIN" "${D0[@]}" \
+# The render without a cap (about 3 GB at its peak). A scratch disk, so a
+# box short of free memory spills rather than stopping: the picture is the
+# same either way.
+check default_reference 0 "${DEF[@]}" BICYCLES_SCRATCH="$OUT" BICYCLES_MEMORY_HEADROOM_GB=0.5 "$BIN" "${D0[@]}" \
   --output "$OUT/default_reference.png" "${R[@]}"
-check_log default_reference "^Degradation: none$"
+check_log default_reference "^Degradation: (none|spill)$"
 # Under the cap where the fur used to take 2 motion keys without a scratch
 # disk (ladder_motion_keys below), it now stops with a clean error saying why,
 # under the cap, and writes no image.
