@@ -22,6 +22,7 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 
 #include "scene/object.h"
 #include "scene/procedural.h"
@@ -75,6 +76,23 @@ struct FurGroom {
   /* Checks sizes and indices against a skin with `num_skin_verts` vertices and
    * `num_skin_triangles` triangles. */
   bool validate(size_t num_skin_verts, size_t num_skin_triangles, string &r_error) const;
+};
+
+/* A groom bound to a skin topology (FurProcedural::bind): what making the
+ * fur's keys reads. Shared between furs that read the same groom file with
+ * the same rest skin and skin triangles (fur_binding_cache in fur.cpp). */
+struct FurBinding {
+  /* The groom; its rest control points are freed once bound. */
+  FurGroom groom;
+  /* Strands that bound correctly, Morton-sorted by rest root position. */
+  vector<int> order;
+  /* First control point of each strand in `groom.cvs`. */
+  vector<size_t> cv_offset;
+  /* Control points in the root frame of their strand (replaces rest cvs). */
+  vector<float3> local;
+  size_t num_verts = 0;
+  size_t num_triangles = 0;
+  size_t num_strands_dropped = 0;
 };
 
 /* Reads a groom from a file. Registered by the USD reader when Bicycles is built
@@ -319,6 +337,12 @@ class FurProcedural : public Procedural {
   {
     return num_strands_dropped_;
   }
+  /* Plan item 5: the groom and its binding came from another fur that read
+   * the same groom file, instead of being read and bound again. */
+  bool binding_shared() const
+  {
+    return binding_shared_;
+  }
   /* How many times the fur's strands were made (deformed from the bound groom
    * into its chunks) since the node was created. An edit that only moves the
    * skins (follow_placements) leaves it as it is: hosts and tests read it to
@@ -495,6 +519,11 @@ class FurProcedural : public Procedural {
   };
 
   bool load_groom(Progress &progress);
+  /* Plan item 5: the groom file's binding shared between furs (see
+   * fur_binding_cache in fur.cpp). */
+  string binding_key(const SkinSurface &surface) const;
+  bool take_shared_binding(const SkinSurface &surface);
+  void share_binding(const SkinSurface &surface);
   bool bind(const SkinSurface &surface, Progress &progress);
   /* RAM the chunks' buffers, and the scene's curve key table that packs them for
    * the render, take beyond what they hold now when the keys are made at
@@ -544,19 +573,21 @@ class FurProcedural : public Procedural {
   void drop_chunk_bvhs();
   void clear_chunks(Scene *scene);
 
-  FurGroom groom_;
+  /* The groom and its binding: read and bound once, then shared by every fur
+   * that reads the same groom file with the same rest skin and topology (plan
+   * item 5, copies of a character offset in time). Only the fur that made it
+   * changes it, before it is shared. */
+  std::shared_ptr<FurBinding> binding_ = std::make_shared<FurBinding>();
   bool groom_loaded_ = false;
+  /* The binding came from another fur that read the same groom. */
+  bool binding_shared_ = false;
+  /* The groom was read from `filepath` (not given by the host). */
+  bool groom_from_file_ = false;
   bool bound_ = false;
   /* Skin topology the groom was bound to. */
   size_t bound_num_verts_ = 0;
   size_t bound_num_triangles_ = 0;
 
-  /* Strands that bound correctly, Morton-sorted by rest root position. */
-  vector<int> order_;
-  /* First control point of each strand in `groom_.cvs`. */
-  vector<size_t> cv_offset_;
-  /* Control points in the root frame of their strand (replaces rest cvs). */
-  vector<float3> local_;
 
   vector<Chunk> chunks_;
   /* Objects placing the fur at the last generate (see find_placements). */
@@ -666,5 +697,8 @@ bool fur_strand_lod_used(const Scene *scene);
  * strand). A value that is not a number above 0 and at most 1 warns and turns
  * the rung off. */
 int fur_strand_lod_max_level();
+/* Groom files read by every fur of this process (plan item 5: copies of a
+ * character share one read). */
+size_t fur_num_groom_reads();
 
 CCL_NAMESPACE_END

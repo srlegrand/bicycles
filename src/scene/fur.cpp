@@ -9,6 +9,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <sys/stat.h>
 #include <numeric>
 #ifdef __GLIBC__
 #  include <malloc.h>
@@ -42,6 +45,9 @@ static FurGroomLoader &fur_groom_loader()
   static FurGroomLoader loader = nullptr;
   return loader;
 }
+
+/* Groom files read (plan item 5, fur_num_groom_reads). */
+static std::atomic<size_t> fur_groom_reads{0};
 
 void fur_register_groom_loader(FurGroomLoader loader)
 {
@@ -136,7 +142,10 @@ FurProcedural::~FurProcedural() = default;
 
 void FurProcedural::set_groom(FurGroom &&groom)
 {
-  groom_ = std::move(groom);
+  binding_ = std::make_shared<FurBinding>();
+  binding_->groom = std::move(groom);
+  groom_from_file_ = false;
+  binding_shared_ = false;
   groom_loaded_ = true;
   bound_ = false;
   tag_modified();
@@ -158,7 +167,9 @@ bool FurProcedural::load_groom(Progress &progress)
   }
   progress.set_status("Updating Fur", "Reading " + string(filepath.c_str()));
   string error;
-  if (!loader(filepath.string(), prim_path.string(), groom_, error)) {
+  fur_groom_reads++;
+  groom_from_file_ = true;
+  if (!loader(filepath.string(), prim_path.string(), binding_->groom, error)) {
     progress.set_error("Fur: " + error);
     return false;
   }
@@ -364,36 +375,36 @@ bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
   const size_t num_tris = triangles.size() / 3;
 
   string error;
-  if (!groom_.validate(num_verts, num_tris, error)) {
+  if (!binding_->groom.validate(num_verts, num_tris, error)) {
     progress.set_error("Fur: " + error);
     return false;
   }
 
   /* Rest skin: from the groom, or the skin's centre step. */
-  const float3 *rest_verts = groom_.skin_rest.empty() ? nullptr : groom_.skin_rest.data();
+  const float3 *rest_verts = binding_->groom.skin_rest.empty() ? nullptr : binding_->groom.skin_rest.data();
   const packed_float3 *rest_packed = surface.P->data<packed_float3>();
   vector<float3> rest_normals;
   if (rest_verts) {
-    vector<packed_float3> packed(groom_.skin_rest.begin(), groom_.skin_rest.end());
+    vector<packed_float3> packed(binding_->groom.skin_rest.begin(), binding_->groom.skin_rest.end());
     compute_vertex_normals(packed.data(), num_verts, triangles, rest_normals);
   }
   else {
     compute_vertex_normals(rest_packed, num_verts, triangles, rest_normals);
   }
 
-  const size_t num_strands = groom_.num_strands();
-  cv_offset_.resize(num_strands + 1);
-  cv_offset_[0] = 0;
+  const size_t num_strands = binding_->groom.num_strands();
+  binding_->cv_offset.resize(num_strands + 1);
+  binding_->cv_offset[0] = 0;
   for (size_t s = 0; s < num_strands; s++) {
-    cv_offset_[s + 1] = cv_offset_[s] + size_t(groom_.strand_num_cvs[s]);
+    binding_->cv_offset[s + 1] = binding_->cv_offset[s] + size_t(binding_->groom.strand_num_cvs[s]);
   }
 
   /* Keep strands with a valid binding. */
   vector<int> valid;
   valid.reserve(num_strands);
   for (size_t s = 0; s < num_strands; s++) {
-    const int tri = groom_.root_triangle[s];
-    const float2 bary = groom_.root_bary[s];
+    const int tri = binding_->groom.root_triangle[s];
+    const float2 bary = binding_->groom.root_bary[s];
     const bool ok = tri >= 0 && size_t(tri) < num_tris && bary.x >= -1e-4f && bary.y >= -1e-4f &&
                     bary.x + bary.y <= 1.0f + 1e-4f;
     if (ok) {
@@ -407,7 +418,7 @@ bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
   }
 
   /* Control points in their root frame. */
-  local_.resize(groom_.cvs.size());
+  binding_->local.resize(binding_->groom.cvs.size());
   vector<float3> roots(num_strands);
   parallel_for(blocked_range<size_t>(0, valid.size(), 4096), [&](const blocked_range<size_t> &r) {
     for (size_t i = r.begin(); i < r.end(); i++) {
@@ -416,12 +427,12 @@ bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
                                      rest_packed,
                                      rest_normals,
                                      triangles,
-                                     groom_.root_triangle[s],
-                                     groom_.root_bary[s]);
+                                     binding_->groom.root_triangle[s],
+                                     binding_->groom.root_bary[s]);
       roots[s] = f.P;
-      for (size_t k = cv_offset_[s]; k < cv_offset_[s + 1]; k++) {
-        const float3 d = groom_.cvs[k] - f.P;
-        local_[k] = make_float3(dot(d, f.T), dot(d, f.B), dot(d, f.N));
+      for (size_t k = binding_->cv_offset[s]; k < binding_->cv_offset[s + 1]; k++) {
+        const float3 d = binding_->groom.cvs[k] - f.P;
+        binding_->local[k] = make_float3(dot(d, f.T), dot(d, f.B), dot(d, f.N));
       }
     }
   });
@@ -436,17 +447,120 @@ bool FurProcedural::bind(const SkinSurface &surface, Progress &progress)
   for (const int s : valid) {
     codes[s] = morton_code((roots[s] - bounds.min) / size);
   }
-  order_ = std::move(valid);
+  binding_->order = std::move(valid);
   std::stable_sort(
-      order_.begin(), order_.end(), [&](const int a, const int b) { return codes[a] < codes[b]; });
+      binding_->order.begin(), binding_->order.end(), [&](const int a, const int b) { return codes[a] < codes[b]; });
 
   /* The rest control points are no longer needed. */
-  vector<float3>().swap(groom_.cvs);
+  vector<float3>().swap(binding_->groom.cvs);
 
   bound_num_verts_ = num_verts;
   bound_num_triangles_ = num_tris;
+  binding_->num_verts = num_verts;
+  binding_->num_triangles = num_tris;
+  binding_->num_strands_dropped = num_strands_dropped_;
   bound_ = true;
   return true;
+}
+
+/* Plan item 5: furs that read the same groom file with the same rest skin
+ * and skin triangles (copies of a character, each at its own frame) share one
+ * groom read and one binding; each makes its own keys from it. Keyed by the
+ * file (path, prim, device, inode, size, modification time) and the skin's
+ * topology; held weakly, so the binding goes with the last fur using it. A
+ * groom without a rest skin of its own binds to its skin's current pose and is
+ * not shared. */
+namespace {
+std::mutex &fur_binding_mutex()
+{
+  static std::mutex m;
+  return m;
+}
+std::map<string, std::weak_ptr<FurBinding>> &fur_binding_cache()
+{
+  static std::map<string, std::weak_ptr<FurBinding>> cache;
+  return cache;
+}
+}  // namespace
+
+size_t fur_num_groom_reads()
+{
+  return fur_groom_reads.load();
+}
+
+string FurProcedural::binding_key(const SkinSurface &surface) const
+{
+#ifdef _WIN32
+  (void)surface;
+  return string();
+#else
+  struct stat st;
+  if (filepath.empty() || stat(filepath.c_str(), &st) != 0) {
+    return string();
+  }
+  const array<int> &triangles = *surface.triangles;
+  uint64_t h = 1469598103934665603ull;
+  for (size_t i = 0; i < triangles.size(); i++) {
+    h = (h ^ uint64_t(uint32_t(triangles[i]))) * 1099511628211ull;
+  }
+  return string_printf("%s\n%s\n%llu:%llu:%llu:%lld.%09ld\n%zu:%zu:%016llx",
+                       filepath.c_str(),
+                       prim_path.c_str(),
+                       (unsigned long long)st.st_dev,
+                       (unsigned long long)st.st_ino,
+                       (unsigned long long)st.st_size,
+                       (long long)st.st_mtim.tv_sec,
+                       long(st.st_mtim.tv_nsec),
+                       surface.num_verts,
+                       triangles.size() / 3,
+                       (unsigned long long)h);
+#endif
+}
+
+bool FurProcedural::take_shared_binding(const SkinSurface &surface)
+{
+  const string key = binding_key(surface);
+  if (key.empty()) {
+    return false;
+  }
+  const std::lock_guard lock(fur_binding_mutex());
+  auto it = fur_binding_cache().find(key);
+  if (it == fur_binding_cache().end()) {
+    return false;
+  }
+  std::shared_ptr<FurBinding> shared = it->second.lock();
+  if (!shared) {
+    fur_binding_cache().erase(it);
+    return false;
+  }
+  binding_ = std::move(shared);
+  groom_loaded_ = true;
+  groom_from_file_ = true;
+  bound_num_verts_ = binding_->num_verts;
+  bound_num_triangles_ = binding_->num_triangles;
+  num_strands_dropped_ = binding_->num_strands_dropped;
+  bound_ = true;
+  binding_shared_ = true;
+  LOG_INFO << "Fur " << name << ": shares the groom " << filepath
+                    << " read and bound once for every fur that reads it ("
+                    << binding_->groom.num_strands() << " strands, use count "
+                    << binding_.use_count() << ").";
+  return true;
+}
+
+void FurProcedural::share_binding(const SkinSurface &surface)
+{
+  /* Only a groom read from its file: one a host gave (set_groom) may not be
+   * what the file holds. */
+  if (!groom_from_file_ || binding_->groom.skin_rest.empty()) {
+    return;
+  }
+  const string key = binding_key(surface);
+  if (key.empty()) {
+    return;
+  }
+  const std::lock_guard lock(fur_binding_mutex());
+  fur_binding_cache()[key] = binding_;
 }
 
 void FurProcedural::clear_chunks(Scene *scene)
@@ -481,7 +595,7 @@ void FurProcedural::select_strands(Chunk &chunk, const int lod_level) const
 {
   const size_t stride = size_t(1) << lod_level;
   const size_t end = chunk.range_first + chunk.range_count;
-  /* Positions in `order_` that are multiples of the stride, so a level's
+  /* Positions in `binding_->order` that are multiples of the stride, so a level's
    * strands do not depend on the chunks and are among the previous level's. */
   const size_t first = (chunk.range_first + stride - 1) / stride * stride;
   chunk.stride = stride;
@@ -489,14 +603,14 @@ void FurProcedural::select_strands(Chunk &chunk, const int lod_level) const
   chunk.count = first < end ? (end - first + stride - 1) / stride : 0;
   chunk.num_cvs = 0;
   for (size_t i = 0; i < chunk.count; i++) {
-    chunk.num_cvs += size_t(groom_.strand_num_cvs[order_[first + i * stride]]);
+    chunk.num_cvs += size_t(binding_->groom.strand_num_cvs[binding_->order[first + i * stride]]);
   }
 }
 
 void FurProcedural::build_chunks(Scene *scene, const size_t num_placements)
 {
   const size_t per_chunk = size_t(max(strands_per_chunk, 1000));
-  const size_t num = order_.size();
+  const size_t num = binding_->order.size();
   const size_t num_chunks = (num + per_chunk - 1) / per_chunk;
   auto add_object = [&](Chunk &chunk) {
     Object *object = scene->create_node<Object>();
@@ -962,21 +1076,31 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       return;
     }
     groom_loaded_ = false;
-    groom_ = FurGroom();
+    binding_ = std::make_shared<FurBinding>();
   }
 
+  if (!bound_ && !groom_loaded_ && !take_shared_binding(surface)) {
+    /* A binding of its own: never one another fur shares. */
+    binding_shared_ = false;
+    if (binding_.use_count() > 1) {
+      binding_ = std::make_shared<FurBinding>();
+    }
+  }
   if (!load_groom(progress)) {
     clear_chunks(scene);
     return;
   }
-  if (groom_.num_strands() == 0) {
+  if (binding_->groom.num_strands() == 0) {
     LOG_BICYCLES_WARNING << "Fur " << name << ": the groom has no strands, rendering without fur.";
     clear_chunks(scene);
     return;
   }
-  if (!bound_ && !bind(surface, progress)) {
-    clear_chunks(scene);
-    return;
+  if (!bound_) {
+    if (!bind(surface, progress)) {
+      clear_chunks(scene);
+      return;
+    }
+    share_binding(surface);
   }
 
   build_chunks(scene, placements.size());
@@ -1074,11 +1198,11 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       for (size_t i = 0; i < chunk.count; i++) {
         first_key[i] = key;
         curve_shader[i] = 0;
-        key += groom_.strand_num_cvs[order_[chunk.first + i * chunk.stride]];
+        key += binding_->groom.strand_num_cvs[binding_->order[chunk.first + i * chunk.stride]];
       }
     }
 
-    if (!groom_.strand_color.empty()) {
+    if (!binding_->groom.strand_color.empty()) {
       static const ustring color_name("strand_color");
       Attribute *attr_color = hair->attributes.find(color_name);
       if (attr_color == nullptr) {
@@ -1086,7 +1210,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       }
       packed_float3 *color = attr_color->data_for_write<packed_float3>();
       for (size_t i = 0; i < chunk.count; i++) {
-        color[i] = groom_.strand_color[order_[chunk.first + i * chunk.stride]];
+        color[i] = binding_->groom.strand_color[binding_->order[chunk.first + i * chunk.stride]];
       }
       attr_color->modified = true;
     }
@@ -1113,12 +1237,12 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       }
       parallel_for(blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
         for (size_t i = r.begin(); i < r.end(); i++) {
-          const int s = order_[chunk.first + i * chunk.stride];
-          const size_t first = cv_offset_[s];
-          const size_t n = cv_offset_[s + 1] - first;
+          const int s = binding_->order[chunk.first + i * chunk.stride];
+          const size_t first = binding_->cv_offset[s];
+          const size_t n = binding_->cv_offset[s + 1] - first;
           float total = 0.0f;
           for (size_t k = 1; k < n; k++) {
-            total += len(local_[first + k] - local_[first + k - 1]);
+            total += len(binding_->local[first + k] - binding_->local[first + k - 1]);
           }
           if (length) {
             length[i] = total;
@@ -1128,7 +1252,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
             float along = 0.0f;
             dst[0] = 0.0f;
             for (size_t k = 1; k < n; k++) {
-              along += len(local_[first + k] - local_[first + k - 1]);
+              along += len(binding_->local[first + k] - binding_->local[first + k - 1]);
               dst[k] = total > 0.0f ? along / total : 0.0f;
             }
           }
@@ -1146,7 +1270,7 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       a = a ? a : hair->attributes.add(ATTR_STD_CURVE_RANDOM);
       float *random = a->data_for_write<float>();
       for (size_t i = 0; i < chunk.count; i++) {
-        random[i] = hash_uint2_to_float(uint(order_[chunk.first + i * chunk.stride]), 0u);
+        random[i] = hash_uint2_to_float(uint(binding_->order[chunk.first + i * chunk.stride]), 0u);
       }
       a->modified = true;
     }
@@ -1157,11 +1281,11 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
     float *radius = hair->get_radius_for_write();
     parallel_for(blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
       for (size_t i = r.begin(); i < r.end(); i++) {
-        const int s = order_[chunk.first + i * chunk.stride];
+        const int s = binding_->order[chunk.first + i * chunk.stride];
         const size_t dst = size_t(first_key[i]);
-        for (size_t k = cv_offset_[s]; k < cv_offset_[s + 1]; k++) {
-          const float rad = groom_.radius.empty() ? groom_.default_radius : groom_.radius[k];
-          radius[dst + (k - cv_offset_[s])] = rad * radius_scale * lod_width;
+        for (size_t k = binding_->cv_offset[s]; k < binding_->cv_offset[s + 1]; k++) {
+          const float rad = binding_->groom.radius.empty() ? binding_->groom.default_radius : binding_->groom.radius[k];
+          radius[dst + (k - binding_->cv_offset[s])] = rad * radius_scale * lod_width;
         }
       }
     });
@@ -1173,17 +1297,17 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
       parallel_for(
           blocked_range<size_t>(0, chunk.count, 4096), [&](const blocked_range<size_t> &r) {
             for (size_t i = r.begin(); i < r.end(); i++) {
-              const int s = order_[chunk.first + i * chunk.stride];
+              const int s = binding_->order[chunk.first + i * chunk.stride];
               const RootFrame f = root_frame(nullptr,
                                              skin_verts,
                                              normals,
                                              triangles,
-                                             groom_.root_triangle[s],
-                                             groom_.root_bary[s]);
+                                             binding_->groom.root_triangle[s],
+                                             binding_->groom.root_bary[s]);
               const size_t dst = size_t(first_key[i]);
-              for (size_t k = cv_offset_[s]; k < cv_offset_[s + 1]; k++) {
-                const float3 l = local_[k];
-                keys[dst + (k - cv_offset_[s])] = f.P + l.x * f.T + l.y * f.B + l.z * f.N;
+              for (size_t k = binding_->cv_offset[s]; k < binding_->cv_offset[s + 1]; k++) {
+                const float3 l = binding_->local[k];
+                keys[dst + (k - binding_->cv_offset[s])] = f.P + l.x * f.T + l.y * f.B + l.z * f.N;
               }
             }
           });
@@ -1267,7 +1391,7 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
   auto in_ram = [&](const size_t bytes) -> size_t {
     return (spill_usable && bytes >= spill_min) ? 0 : bytes;
   };
-  const bool has_color = !groom_.strand_color.empty();
+  const bool has_color = !binding_->groom.strand_color.empty();
   size_t total = 0;
   /* Keys and radii packed for the render (a float4 per key and step, in the
    * scene's one curve key table, see geometry_attributes.cpp), beyond what the
@@ -1967,8 +2091,8 @@ bool FurProcedural::read_back_points(const int step,
   if (!bound_ || chunks_.empty() || host_data_released_) {
     return false;
   }
-  const size_t num_strands = groom_.num_strands();
-  r_points.assign(cv_offset_[num_strands], zero_float3());
+  const size_t num_strands = binding_->groom.num_strands();
+  r_points.assign(binding_->cv_offset[num_strands], zero_float3());
   r_rendered.assign(num_strands, 0);
   for (const Chunk &chunk : chunks_) {
     const Hair *hair = chunk.hair;
@@ -1983,10 +2107,10 @@ bool FurProcedural::read_back_points(const int step,
     const packed_float3 *keys = attr->data<packed_float3>(step);
     const int *first_key = hair->get_curve_first_key().data();
     for (size_t i = 0; i < chunk.count; i++) {
-      const int s = order_[chunk.first + i * chunk.stride];
-      const size_t n = cv_offset_[s + 1] - cv_offset_[s];
+      const int s = binding_->order[chunk.first + i * chunk.stride];
+      const size_t n = binding_->cv_offset[s + 1] - binding_->cv_offset[s];
       for (size_t k = 0; k < n; k++) {
-        r_points[cv_offset_[s] + k] = keys[size_t(first_key[i]) + k];
+        r_points[binding_->cv_offset[s] + k] = keys[size_t(first_key[i]) + k];
       }
       r_rendered[s] = 1;
     }
