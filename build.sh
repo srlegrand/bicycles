@@ -117,6 +117,10 @@ cmake -G Ninja -S "$GAFFER_BICYCLES_SOURCE/src/GafferBicycles" -B "$PWD/build/ga
 cmake --build "$PWD/build/gafferBicycles-build"
 rm -rf "$PWD/build/gafferBicycles"
 cmake --install "$PWD/build/gafferBicycles-build" --prefix "$PWD/build/gafferBicycles"
+# Embree 4.4.0 with Bicycles patch, against Gaffer oneTBB and with its geometry types, to stand in for
+# the Embree Gaffer ships (gaffer.sh puts it first on the library path).
+EMBREE_CMAKE_ARGS="-DEMBREE_GEOMETRY_USER=ON -DEMBREE_GEOMETRY_INSTANCE_ARRAY=ON -DCMAKE_PREFIX_PATH=$GAFFER_ROOT -DTBB_ROOT=$GAFFER_ROOT" \
+  bash tools/bicycles/embree/build_embree.sh "$PWD/build/gafferBicycles/embree" "$PWD/build/embree-gaffer-src"
 '
   echo "GafferBicycles for Gaffer $GAFFER_VERSION in build/gafferBicycles. ./gaffer.sh opens it."
 fi

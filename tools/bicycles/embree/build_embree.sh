@@ -6,6 +6,9 @@
 # Builds Embree 4.4.0 (Apache 2.0, the version Blender 5.2.0 and Gaffer 1.7.7.0
 # ship) with Bicycles' patch, into PREFIX:
 #   tools/bicycles/embree/build_embree.sh PREFIX [SOURCE_DIR]
+# EMBREE_CMAKE_ARGS adds CMake arguments (GafferBicycles builds it against
+# Gaffer's oneTBB with -DCMAKE_PREFIX_PATH=$GAFFER_ROOT and Gaffer's geometry
+# types, so it can stand in for the Embree 4.4.0 Gaffer ships).
 # The patch (embree-4.4.0-bicycles.patch, Apache 2.0 like Embree) adds
 # rtcBicyclesSetHostAllocator: a host may hand Embree file-backed memory on a
 # scratch disk when RAM runs short (plan item 0), instead of refusing the
@@ -30,7 +33,8 @@ cmake -G Ninja -S "$S" -B "$S/b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREF
   -DEMBREE_RAY_MASK=ON -DEMBREE_FILTER_FUNCTION=ON -DEMBREE_BACKFACE_CULLING=OFF \
   -DEMBREE_TASKING_SYSTEM=TBB -DEMBREE_MAX_ISA=NONE -DEMBREE_ISA_SSE2=ON -DEMBREE_ISA_SSE42=ON \
   -DEMBREE_ISA_AVX=ON -DEMBREE_ISA_AVX2=ON -DEMBREE_ISA_AVX512=${EMBREE_ISA_AVX512:-ON} \
-  -DEMBREE_GEOMETRY_USER=OFF -DEMBREE_GEOMETRY_INSTANCE_ARRAY=OFF -DEMBREE_SYCL_SUPPORT=OFF >/dev/null
+  -DEMBREE_GEOMETRY_USER=OFF -DEMBREE_GEOMETRY_INSTANCE_ARRAY=OFF -DEMBREE_SYCL_SUPPORT=OFF \
+  ${EMBREE_CMAKE_ARGS:-} >/dev/null
 cmake --build "$S/b" -j"$J"
 cmake --install "$S/b" >/dev/null
 nm -D "$P"/lib*/libembree4.so | grep rtcBicyclesSetHostAllocator > /dev/null

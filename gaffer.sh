@@ -105,6 +105,13 @@ if [ ! -f "$GAFFER_BICYCLES/lib/libGafferBicycles.so" ]; then
 fi
 
 export GAFFER_EXTENSION_PATHS="$GAFFER_BICYCLES${GAFFER_EXTENSION_PATHS:+:$GAFFER_EXTENSION_PATHS}"
+# Plan item 0: Embree 4.4.0 with Bicycles' patch (./build.sh --gaffer builds it against Gaffer's oneTBB into
+# build/gafferBicycles/embree) stands in for the Embree 4.4.0 Gaffer ships, so Embree's own memory can go to
+# the scratch disk when RAM runs short. Gaffer's launcher leaves a library path that already names its lib
+# folder as it is, so this one comes first; Gaffer's own Cycles runs on it unchanged.
+if [ -f "$GAFFER_BICYCLES/embree/lib/libembree4.so.4" ]; then
+  export LD_LIBRARY_PATH="$GAFFER_BICYCLES/embree/lib:$GAFFER_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 # The ALab groom is a test-only .bfur file (alab_export.py --groom-output).
 export BICYCLES_TEST_GROOMS=1
 
