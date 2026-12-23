@@ -46,7 +46,7 @@ Status: done 23/12/2026 (this rewrite): see Parked below.
 
 ### 4. Custom Blender build
 Blender 5.2.0 from its `v5.2.0` tag with Bicycles in place of `intern/cycles`, so Blender's own Cycles integration (`intern/cycles/blender`) drives Bicycles. Supersedes the old fixed decision never to fork or change Blender.
-Status: in progress 23/12/2026 05:25 UTC. projects.blender.org answered (200) from this environment on 23/12/2026: Blender's source and its precompiled libraries for Linux were fetched from there.
+Status: in progress 23/12/2026 05:25 UTC. Slice 1 started 23/12/2026, not finished, nothing pushed (the rule: script and patch go in once what was built passes). What was found: projects.blender.org answered (200) from this environment on 23/12/2026, so Blender's v5.2.0 source (with `git lfs pull`, else CMake stops on the startup file) and its precompiled libraries (`lib-linux_x64` at tag v5.2.0, 2.8 GB with `git lfs pull --exclude=dpcpp/**,level-zero/**,hiprt/**`) came from there; Bicycles' changes (the difference between Cycles' v5.2.0 tag and `src/`, 45 files) apply to Blender's `intern/cycles` cleanly with `git apply`; the one patch Blender needs so far sets `CYCLES_NAMESPACE` to `ccl` at the top of `intern/cycles/CMakeLists.txt`; Blender 5.2.0 wants GCC 14 or newer (Ubuntu 24.04: gcc-14); CPU only with every GPU device and binary option off. The build configured and ran 735 of 8158 steps in about 30 minutes on the 2-core box, about 7 hours for the whole build at that pace, and was stopped because its compilers shared the box's memory with the herd renders (one herd render was OOM-killed by the session's memory group). Next: build on a quiet box or in the run's first hours, then the fur hook.
 - [ ] A script under `tools/blender/` fetches the tag and Blender's precompiled libraries, swaps Bicycles' sources into `intern/cycles` (keeping Blender's `intern/cycles/blender`), applies the smallest patch needed, and builds; the patch beside it. Script and patch say Bicycles stays Apache 2.0.
 - [ ] Fur through the smallest hook in Blender's Cycles sync matching the addon's Fur objects (groom file, skin mesh, FurProcedural); all fur work stays in `FurProcedural`.
 - [ ] `./blender.sh` uses the custom build when it is there.
@@ -56,13 +56,13 @@ Status: in progress 23/12/2026 05:25 UTC. projects.blender.org answered (200) fr
 - [ ] The `blender/` addon frozen (no new features, its tests keep passing) until then.
 
 ### 5. The herd: a heavier scene
-Status: in progress 23/12/2026 05:25 UTC.
-- [ ] Four or five ALab stoats side by side in one shot, each offset in time (skin read at frames 0, 7, 14, 21 and 28 apart), each with full fur and motion blur.
-- [ ] The groom read once and the binding made once; each copy's deformed fur made from them, the fur cache never read twice per copy.
-- [ ] Built in Gaffer (Duplicate or Instancer plus a TimeWarp per copy); `./gaffer.sh --herd` opens it.
+Status: in progress 23/12/2026 05:25 UTC. Slice 1 done 23/12/2026 (see Done): the herd through Gaffer, the groom read and bound once for every copy; memory per added stoat and the shared-fur case measured. Next: stock Cycles given the five baked fur caches (item 1), the herd in item 4's custom Blender.
+- [x] Four or five ALab stoats side by side in one shot, each offset in time (skin read at frames 0, 7, 14, 21 and 28 apart), each with full fur and motion blur: `./gaffer.sh --herd` (`HERD`, `HERD_STEP`).
+- [x] The groom read once and the binding made once; each copy's deformed fur made from them, the fur cache never read twice per copy: `FurBinding`, shared by every fur reading the same groom file with the same rest skin and skin topology (`bicycles:groom_reads` 1 for five stoats, `FurHerdTest`).
+- [x] Built in Gaffer (a TimeWarp, Prune, Rename and Transform per copy, merged).
 - [ ] Built in Blender once item 4's custom build renders.
-- [ ] Memory per added stoat and render time measured against stock Cycles given the same five baked fur caches, Bicycles spilling and keeping every strand; where each fails on this box.
-- [ ] The shared-fur case (copies at the same frame sharing one fur) kept as a second scene, its memory shown staying flat as copies are added.
+- [ ] Memory per added stoat and render time measured against stock Cycles given the same five baked fur caches, Bicycles spilling and keeping every strand; where each fails on this box. Bicycles' side measured (about 2.2 GB of Cycles' memory per added stoat, five render on a 5.8 GiB box with 7.2 GB on disk in 245 s; one stoat 29 s); stock Cycles' side not yet (it needs the five baked caches, the payloads of frames 1034 to 1059, and its test program given five skins).
+- [x] The shared-fur case (copies at the same frame sharing one fur) kept as a second scene, its memory flat as copies are added: `HERD_STEP=0`, 2667, 2635 and 2647 MB for 1, 3 and 5 stoats.
 - [ ] Both scenes used in item 1.
 
 ## Parked (Simon, 22/12/2026)
@@ -247,6 +247,8 @@ Status: open.
 9. Through Blender, Curves objects (hair curves, ALab's whiskers) and fur render as 3D curves, as the addon has always rendered fur; Blender's Cycles renders curves as Rounded Ribbons by default (Render > Curves > Shape, with Curve Subdivisions). Should the addon read Render > Curves for Curves objects and fur, as Blender's Cycles does (the fur would then render as ribbons in scenes that keep Blender's default), or keep 3D curves? Asked 20/12/2026 (item 7 slice 24).
 
 ## Done
+
+- 23/12/2026, item 5 slice 1 (the herd through Gaffer): `FurBinding` shares the groom read and binding between furs reading the same groom file with the same rest skin and skin topology; `./gaffer.sh --herd` (five stoats, copy k through a TimeWarp of 7k frames); GafferBicycles writes `bicycles:groom_reads` and `bicycles:fur:<name>:groomShared`; `FurHerdTest`. Five full-fur stoats render on the 5.8 GiB box with 7.2 GB on disk in 245 s, the groom read once; the shared-fur case stays at about 2.6 GB for 1, 3 and 5 stoats. Checked again after the change: `furtest_test.sh` (1013 checks; its `default_*` cases failed once while the box was short of free memory, the reference render now has a scratch disk and they pass), `alab_test.sh`, 185 of 187 Blender addon tests (the same 2 as in slice 1 of item 0, this box's own malloc), and the GafferBicycles tests (268, all passing once `FurTest`'s metadata check knew the new keys). A 3-stoat herd render was OOM-killed once while a Blender build shared the session's memory group: Bicycles cannot hold back another process in its memory group; on a farm each render has its own. Commits listed in the design doc.
 
 - 23/12/2026, item 0 slice 3 (Gaffer): `./build.sh --gaffer` builds Embree 4.4.0 with Bicycles' patch against Gaffer's oneTBB into `build/gafferBicycles/embree`, `./gaffer.sh` loads it in place of Gaffer's; GafferBicycles' tests opt in to the ladder's rungs, `FurTest.testDegradationLadderDefaultKeepsPicture` checks the defaults (a clean error without a scratch disk, the same pixels with one, Embree's memory on disk). GafferBicycles rebuilt natively against main: of 265 tests (6 skipped) every one passed but the new one, whose subprocess opted in again; fixed, it then passed alone. `build.sh --gaffer`'s container step for Embree was not run (no container engine on the test box); `./gaffer.sh --render` on the ALab stoat: mean brightness 152.15, 157.88, 167.18, as on 18/12/2026, no rung taken. Commits listed in the design doc.
 

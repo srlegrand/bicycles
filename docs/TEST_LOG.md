@@ -6,6 +6,12 @@ Test renders use Netflix Animation Studios' [ALab](https://dpel.aswf.io/alab/) p
 
 ## Test renders
 
+### The herd: five ALab stoats, each at its own frame, through Gaffer (23/12/2026)
+
+![Five ALab stoats side by side, each reading the animation 7 frames after the one before, each with its full fur and motion blur, rendered by Bicycles through Gaffer 1.7.7.0](herd_gaffer_5_stoats.png)
+
+`./gaffer.sh --herd --render` (`HERD=5`, 960 x 640 pixels, 16 samples, motion blur over a 0.5 frame shutter, 2-core box with 5.8 GiB for the whole session, `BICYCLES_MEMORY_HEADROOM_GB=0.5`, a scratch directory on the same disk): copy k of the stoat is read through a Gaffer TimeWarp of 7k frames (frames 1030, 1037, 1044, 1051 and 1058), so each skin deforms differently and each fur makes its own keys at its own motion steps, every one of its 3,936,441 strands. The five furs read the groom file once and bind it once (`bicycles:groom_reads` 1, four furs `groomShared`). Cycles' memory peak, in RAM and on the scratch disk, and the total time per number of stoats: 1, 2667 MB, 29 s; 2, 4572 MB (1703 MB on disk), 40 s; 3, 6852 MB (2554 MB), 93 s; 4, 9128 MB (4927 MB), 137 s; 5, 11404 MB (7189 MB), 245 s. About 2.2 GB more per stoat, every one rendered on a box with 5.8 GiB, no rung taken. The same five stoats at one frame (`HERD_STEP=0`) share one fur: 2647 MB, as one stoat (2635 MB for three). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### Head-to-head with stock Cycles 5.2.0 under farm memory limits (23/12/2026)
 
 ![The ALab stoat at frame 1030 with motion blur and half its fur: left stock Cycles 5.2.0 without a memory limit, right Bicycles under a 1.5 GiB cgroup limit](headtohead_stoat_half_fur.png)
