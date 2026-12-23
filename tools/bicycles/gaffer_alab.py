@@ -98,6 +98,12 @@ POSITIONS = {
 
 
 def layout(s):
+    # --herd: one column per copy to the right of the main chain.
+    POSITIONS.update({"Herd": (8, 16), "CameraPrune": (40, 26)})
+    for k in range(1, 9):
+        for row, part in enumerate(("TimeWarp", "Prune", "Rename", "Move")):
+            POSITIONS["Herd%s%d" % (part, k)] = (40 + 16 * k, 22 - 4 * row)
+        POSITIONS["HerdFilter%d" % k] = (48 + 16 * k, 12)
     for name, (x, y) in POSITIONS.items():
         if name in s:
             s[name].addChild(Gaffer.V2fPlug("__uiPosition", defaultValue=imath.V2f(0),
@@ -169,6 +175,15 @@ def main():
                          "(warm on the first, cool on the copy), which the fur's shader multiplies "
                          "strand_color by; the fur's own, unlike its skin's, taken at each placement, so the "
                          "copies still share one fur")
+    ap.add_argument("--herd", type=int, default=0, metavar="N",
+                    help="plan item 5: N stoats side by side (1 to 8), copy k's whole stoat read through a "
+                         "TimeWarp of k times --herd-step frames, so each deforms differently and has its own "
+                         "fur keys at its own motion steps, all from the one groom file (Bicycles reads and "
+                         "binds it once); the fur under /root/body_M_hrc with its skin relative to it, as "
+                         "--instance")
+    ap.add_argument("--herd-step", type=float, default=7.0,
+                    help="with --herd: frames between copies (0: every copy at the same frame, so the copies "
+                         "share one fur, the shared-fur case)")
     ap.add_argument("--move", type=float, default=None, metavar="FRACTION",
                     help="a Transform node MoveStoat on the first stoat's meshes, in world space, moving them "
                          "FRACTION times the skin's width to the right as the camera sees it (0 leaves them "
@@ -184,6 +199,20 @@ def main():
     a = ap.parse_args()
     if a.strands_per_chunk < 0:
         fail("--strands-per-chunk must be 0 or more")
+    if a.herd and not (1 <= a.herd <= 8):
+        fail("--herd takes 1 to 8 stoats")
+    if a.herd and a.instance:
+        fail("--herd and --instance do not go together")
+    if a.herd_step < 0:
+        fail("--herd-step must be 0 or more")
+    if a.herd:
+        # The fur placed as with --instance: under the stoat's body, its skin
+        # relative to it, so each copy's fur binds to the copy's skin.
+        a.instance = True
+        herd = a.herd
+        a.herd = 0
+    else:
+        herd = 0
     if a.instance_unseen and not a.instance:
         fail("--instance-unseen needs --instance")
     if a.instance_fur_unseen and not a.instance:
@@ -360,7 +389,73 @@ def main():
     stoat_out = s["FurSwitch"]["out"]
     fur_location = FUR_PARENT + "/fur" if a.instance else "/fur"
 
-    if a.instance:
+    if herd:
+        # Plan item 5: copy k of the stoat (its meshes and its fur) read
+        # through a TimeWarp of k * --herd-step frames, renamed and moved k
+        # times 0.9 skin widths to the right as the camera sees it.
+        with Gaffer.Context(s.context()):
+            parts = ["/root/" + str(c) for c in s["Geo"]["out"].childNames("/root")]
+            skin = s["Merge"]["out"].object(SKIN)
+            skin_world = s["Merge"]["out"].fullTransform(SKIN)
+            cam_world = s["Merge"]["out"].fullTransform(CAMERA)
+        if "P" not in skin:
+            fail("no skin mesh at %s" % SKIN)
+        # Side by side as the aimed camera sees them: across its line of
+        # sight from the shot camera's position to the skin.
+        skin_bound = imath.Box3f()
+        for point in skin["P"].data:
+            skin_bound.extendBy(point * skin_world)
+        forward = (skin_bound.center() - cam_world.translation()).normalized()
+        right = forward.cross(imath.V3f(0, 1, 0)).normalized()
+        along = [(point * skin_world).dot(right) for point in skin["P"].data]
+        offset_world = right * (0.9 * (max(along) - min(along)))
+        s["StoatFilter"] = GafferScene.PathFilter()
+        s["StoatFilter"]["paths"].setValue(IECore.StringVectorData(parts))
+        s["CameraPrune"] = GafferScene.PathFilter()
+        s["CameraPrune"]["paths"].setValue(IECore.StringVectorData(["/root/" + CAMERA.split("/")[2]]))
+        s["Herd"] = GafferScene.MergeScenes()
+        s["Herd"]["in"][0].setInput(stoat_out)
+        for k in range(1, herd):
+            tw = s["HerdTimeWarp%d" % k] = Gaffer.TimeWarp()
+            tw.setup(GafferScene.ScenePlug())
+            tw["in"].setInput(stoat_out)
+            tw["offset"].setValue(k * a.herd_step)
+            prune = s["HerdPrune%d" % k] = GafferScene.Prune()
+            prune["in"].setInput(tw["out"])
+            prune["filter"].setInput(s["CameraPrune"]["out"])
+            rename = s["HerdRename%d" % k] = GafferScene.Rename()
+            rename["in"].setInput(prune["out"])
+            rename["filter"].setInput(s["StoatFilter"]["out"])
+            rename["addSuffix"].setValue("_herd%d" % k)
+            copy_filter = s["HerdFilter%d" % k] = GafferScene.PathFilter()
+            copy_filter["paths"].setValue(IECore.StringVectorData([p + "_herd%d" % k for p in parts]))
+            move = s["HerdMove%d" % k] = GafferScene.Transform()
+            move["in"].setInput(rename["out"])
+            move["filter"].setInput(copy_filter["out"])
+            move["space"].setValue(GafferScene.Transform.Space.World)
+            # The stoat walks through the shot: the copy's skin is moved back to
+            # where the first stoat's is, then k steps to the right.
+            context = Gaffer.Context(s.context())
+            context.setFrame(s.context().getFrame() + k * a.herd_step)
+            with context:
+                copy_skin = s["Merge"]["out"].object(SKIN)
+                copy_world = s["Merge"]["out"].fullTransform(SKIN)
+            def centre(mesh, world):
+                b = imath.Box3f()
+                for point in mesh["P"].data:
+                    b.extendBy(point * world)
+                return b.center()
+            back = centre(skin, skin_world) - centre(copy_skin, copy_world)
+            # Copies alternate right and left of the first stoat (1, -1, 2, -2,
+            # ...), so the herd stays across the camera's line of sight.
+            slot = ((k + 1) // 2) * (1 if k % 2 else -1)
+            move["transform"]["translate"].setValue(back + offset_world * slot)
+            s["Herd"]["in"][k].setInput(move["out"])
+        stoat_out = s["Herd"]["out"]
+        # The camera aimed at the first stoat, in the middle of the herd (one
+        # more copy to the right than to the left when the herd is even).
+        offset_world = offset_world * (1 if herd % 2 == 0 else 0)
+    elif a.instance:
         # The stoat's meshes (every child of /root from the geocache) and its
         # fur, duplicated once to the right as the camera sees it, by 0.9
         # times the skin's width that way.
@@ -569,7 +664,8 @@ def main():
         s["AimCamera"]["perspectiveMode"].setValue(GafferScene.Camera.PerspectiveMode.ApertureFocalLength)
         s["AimCamera"]["aperture"].setValue(aperture)
         # With --instance, a wider lens and aimed between the two stoats.
-        s["AimCamera"]["focalLength"].setValue(camera.getFocalLength() * a.zoom * (0.6 if a.instance else 1.0))
+        s["AimCamera"]["focalLength"].setValue(camera.getFocalLength() * a.zoom *
+                                               ((0.6 * 1.9 / (0.55 * (herd - 1) + 1.0)) if herd else (0.6 if a.instance else 1.0)))
         s["AimCamera"]["clippingPlanes"].setValue(camera.getClippingPlanes())
         s["AimCamera"]["transform"]["translate"].setValue(imath.V3f(camera_world.translation()))
         s["Parent3"] = GafferScene.Parent()

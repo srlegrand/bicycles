@@ -29,6 +29,11 @@
 #                          the shading system to SVM (Cycles 5.2 renders AOVs in SVM only)
 #   --shadow-catcher       also put a shadow catcher ground under the stoat on a transparent film: the image
 #                          holds the stoat and the shadows its fur and skin cast, in colour and alpha
+#   --herd                 plan item 5: five stoats side by side, each reading the stoat's animation HERD_STEP
+#                          frames (7 unless set) after the one before it through a TimeWarp, so each deforms
+#                          differently and has fur keys of its own, all from the one groom Bicycles reads and
+#                          binds once (HERD=N for 1 to 8 stoats; HERD_STEP=0 puts them at the same frame, where
+#                          they share one fur)
 #   --instance             also render a second stoat beside the first: the stoat's meshes and its fur
 #                          copied by a Duplicate node, the fur's skin given relative to the fur ("../GEO/
 #                          body_M_geo"), so the copy's fur binds to the copy's skin; the two share one fur
@@ -78,6 +83,7 @@ for a in "$@"; do
     --aovs) EXTRA+=(--aovs) ;;
     --cryptomatte) EXTRA+=(--cryptomatte) ;;
     --shadow-catcher) EXTRA+=(--shadow-catcher) ;;
+    --herd) EXTRA+=(--herd "${HERD:-5}" --herd-step "${HERD_STEP:-7}") ;;
     --instance) EXTRA+=(--instance) ;;
     --instance-unseen) EXTRA+=(--instance-unseen) ;;
     --instance-fur-unseen) EXTRA+=(--instance-fur-unseen) ;;
