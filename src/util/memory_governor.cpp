@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <fstream>
 #include <map>
 #ifdef __GLIBC__
@@ -544,6 +545,118 @@ size_t MemoryGovernor::ram_shortfall(const size_t bytes) const
   return shortfall;
 }
 
+namespace {
+/* Plan item 0: the block the monitor just let through on this thread because
+ * it goes to disk. Embree calls the monitor and then allocates the block on the
+ * same thread (FastAllocator::Block::create, aligned_monitored_allocator). */
+thread_local size_t embree_block_to_disk = 0;
+std::atomic<int64_t> embree_disk_blocks{0};
+/* Smallest block mapped from a scratch file: smaller ones (Embree's per-thread
+ * allocations) stay in RAM, past the budget by at most this much each. */
+constexpr size_t EMBREE_DISK_MIN_BLOCK = size_t(256) << 10;
+
+void *embree_host_alloc(const size_t size, const size_t align)
+{
+  const size_t pending = embree_block_to_disk;
+  if (pending == 0) {
+    return nullptr;
+  }
+  /* The monitor saw the block's size plus its alignment (aligned blocks) or
+   * its committed size (blocks that reserve more than they commit). A smaller
+   * allocation made in between (Embree's own bookkeeping) stays in RAM and
+   * leaves the block to come. */
+  if (align > 4096 || size + 4096 < pending) {
+    return nullptr;
+  }
+  embree_block_to_disk = 0;
+  void *ptr = spill_alloc(size);
+  if (ptr != nullptr) {
+    embree_disk_blocks++;
+    MemoryGovernor::instance().add_embree_on_disk(int64_t(spill_size(ptr)));
+  }
+  return ptr;
+}
+
+bool embree_host_owns(const void *ptr)
+{
+  return embree_disk_blocks.load(std::memory_order_relaxed) > 0 && spill_owns(ptr);
+}
+
+bool embree_host_release(void *ptr)
+{
+  if (embree_disk_blocks.load(std::memory_order_relaxed) == 0) {
+    return false;
+  }
+  const size_t size = spill_size(ptr);
+  if (size == 0) {
+    return false;
+  }
+  spill_free(ptr);
+  embree_disk_blocks--;
+  MemoryGovernor::instance().add_embree_on_disk(-int64_t(size));
+  return true;
+}
+}  // namespace
+
+bool MemoryGovernor::embree_host_allocator_installed()
+{
+  static const bool installed = []() {
+    using SetFunc = void (*)(void *(*)(size_t, size_t), bool (*)(void *), bool (*)(const void *));
+    SetFunc set = reinterpret_cast<SetFunc>(dlsym(RTLD_DEFAULT, "rtcBicyclesSetHostAllocator"));
+    if (set == nullptr) {
+      return false;
+    }
+    set(embree_host_alloc, embree_host_release, embree_host_owns);
+    return true;
+  }();
+  return installed;
+}
+
+bool MemoryGovernor::embree_to_disk_possible(const size_t bytes) const
+{
+  return embree_to_disk_.load() > 0 && bytes >= EMBREE_DISK_MIN_BLOCK &&
+         embree_host_allocator_installed() && !scratch_dir().empty() &&
+         spill_scratch_usable(scratch_dir(), bytes, nullptr);
+}
+
+void MemoryGovernor::embree_to_disk_begin()
+{
+  embree_to_disk_++;
+}
+
+void MemoryGovernor::embree_to_disk_end()
+{
+  embree_to_disk_--;
+}
+
+bool MemoryGovernor::embree_to_disk_active() const
+{
+  return embree_to_disk_.load() > 0;
+}
+
+size_t MemoryGovernor::embree_on_disk_bytes() const
+{
+  return size_t(std::max<int64_t>(0, embree_on_disk_.load()));
+}
+
+size_t MemoryGovernor::embree_on_disk_peak() const
+{
+  return size_t(std::max<int64_t>(0, embree_on_disk_peak_.load()));
+}
+
+void MemoryGovernor::add_embree_on_disk(const int64_t bytes)
+{
+  const int64_t now = embree_on_disk_ += bytes;
+  int64_t peak = embree_on_disk_peak_.load();
+  while (now > peak && !embree_on_disk_peak_.compare_exchange_weak(peak, now)) {
+  }
+  /* The monitor counted the block in Embree's RAM since the last reading when
+   * it was freed (a negative amount): a block that was on disk never was. */
+  if (bytes < 0) {
+    embree_since_refresh_ -= bytes;
+  }
+}
+
 bool MemoryGovernor::embree_monitor(const int64_t bytes)
 {
   if (bytes <= 0) {
@@ -554,6 +667,13 @@ bool MemoryGovernor::embree_monitor(const int64_t bytes)
   /* Every block is checked: a BVH made of many small blocks can outgrow the
    * budget as surely as one made of large blocks. The check uses the cached
    * snapshot plus what Embree took since it was read, so it stays cheap. */
+  if (!fits_in_ram(size_t(bytes)) && embree_to_disk_possible(size_t(bytes))) {
+    /* Plan item 0: the block goes to a scratch file (embree_host_alloc), so
+     * it takes no RAM from the budget. */
+    embree_block_to_disk = size_t(bytes);
+    embree_bytes_ += bytes;
+    return true;
+  }
   if (!fits_in_ram(size_t(bytes))) {
     embree_last_refused_ = bytes;
     embree_held_at_refusal_ = embree_bytes_.load();
@@ -642,6 +762,10 @@ std::string MemoryGovernor::describe() const
      << string_human_readable_size(spilled_bytes()) << ", movable "
      << string_human_readable_size(spill_movable_bytes()) << ", embree "
      << string_human_readable_size(embree_bytes());
+  if (embree_on_disk_peak() > 0) {
+    ss << " (on disk " << string_human_readable_size(embree_on_disk_bytes()) << ", at most "
+       << string_human_readable_size(embree_on_disk_peak()) << ")";
+  }
   return ss.str();
 }
 

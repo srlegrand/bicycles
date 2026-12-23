@@ -40,6 +40,9 @@ bool spill_owns(const void *ptr);
  * `size`. For hot free paths that know the allocation size. */
 bool spill_owns_sized(const void *ptr, size_t size);
 
+/* Mapped size of a live file-backed allocation (spill_alloc), 0 for any other
+ * pointer. */
+size_t spill_size(const void *ptr);
 /* Release an allocation of either kind. Does nothing for pointers it does not own. */
 void spill_free(void *ptr);
 

@@ -131,6 +131,84 @@ check_embree_same() {
 }
 
 R=(--samples 4 --width 160 --height 120)
+
+# Plan item 0 (Simon, 22/12/2026): the picture never changes on its own. By
+# default running short of memory only moves data to the scratch disk; the
+# rungs that change the image (2 motion keys, linear curves, strand LOD) are
+# off unless opted in. These cases run at the defaults (no opt-in set).
+DEF=(env -u BICYCLES_LADDER_MOTION_KEYS -u BICYCLES_LADDER_LINEAR_CURVES -u BICYCLES_STRAND_LOD_KEEP)
+D0=(--strands 50000 --cvs 16 --motion-steps 33)
+check default_reference 0 "${DEF[@]}" BICYCLES_SCRATCH= "$BIN" "${D0[@]}" \
+  --output "$OUT/default_reference.png" "${R[@]}"
+check_log default_reference "^Degradation: none$"
+# Under the cap where the fur used to take 2 motion keys without a scratch
+# disk (ladder_motion_keys below), it now stops with a clean error saying why,
+# under the cap, and writes no image.
+rm -f "$OUT/default_no_scratch.png"
+check default_no_scratch 2 "${DEF[@]}" BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${D0[@]}" --output "$OUT/default_no_scratch.png" "${R[@]}"
+check_log default_no_scratch "The picture is kept: Bicycles does not drop motion keys"
+check_no_log default_no_scratch "degradation ladder: fur uses 2 motion keys"
+check_no_log default_no_scratch "^Degradation: .*(motion_keys|linear_curves|strand_lod)"
+check_peak default_no_scratch 0.5
+if [ -e "$OUT/default_no_scratch.png" ]; then
+  echo "FAIL  default_no_scratch wrote an image after its error"; FAILED=1
+else
+  echo "ok    default_no_scratch wrote no image"
+fi
+# With a scratch disk the same cap spills and renders every strand at every
+# motion key: the fur's keys go to disk first, then, when the BVH build still
+# does not fit, Embree's own blocks (Embree built with Bicycles' patch,
+# tools/bicycles/embree). The same pixels as the render without a cap.
+for cap in 0.4 0.5 0.6 0.8; do
+  n="default_spill_$cap"
+  check "$n" 0 "${DEF[@]}" BICYCLES_SCRATCH="$OUT" BICYCLES_SPILL_MIN_MB=8 BICYCLES_MEMORY_CAP_GB="$cap" \
+    BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${D0[@]}" --output "$OUT/$n.png" "${R[@]}"
+  check_log "$n" "^Degradation: (none|spill)$"
+  check_log "$n" "^Fur: 50000 strands rendered"
+  check_peak "$n" "$cap"
+  check_no_log "$n" "The picture is kept"
+  if command -v oiiotool >/dev/null; then
+    if "${RUN[@]}" oiiotool "$OUT/default_reference.png" "$OUT/$n.png" --diff --fail 0 --failpercent 0 \
+      > "$OUT/${n}_diff.log" 2>&1; then
+      echo "ok    $n same pixels as default_reference"
+    else
+      echo "FAIL  $n differs from default_reference (log in $OUT/${n}_diff.log)"; FAILED=1
+    fi
+  fi
+done
+# Under 0.4 GB Embree's own memory goes to disk; the log says how much.
+check_log default_spill_0.4 "Building the BVH again with Embree's memory that does not fit the budget on the scratch disk"
+check_log default_spill_0.4 "embree .* \(on disk .*, at most .*\)"
+# A scratch directory on a RAM file system is refused: nothing can move, a
+# clean error.
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+  check default_scratch_tmpfs 2 "${DEF[@]}" BICYCLES_SCRATCH=/dev/shm BICYCLES_SPILL_MIN_MB=8 \
+    BICYCLES_MEMORY_CAP_GB=0.4 BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${D0[@]}" --output "$OUT/x.png" "${R[@]}"
+  check_log default_scratch_tmpfs "The picture is kept"
+fi
+# A setting that is neither 0 nor 1 warns and keeps the picture.
+check default_bad_opt_in 2 "${DEF[@]}" BICYCLES_LADDER_MOTION_KEYS=yes BICYCLES_LADDER_LINEAR_CURVES=on \
+  BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+  "$BIN" "${D0[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log default_bad_opt_in "BICYCLES_LADDER_MOTION_KEYS=yes is neither 0 nor 1: the rung stays off"
+check_no_log default_bad_opt_in "degradation ladder: fur uses 2 motion keys"
+# Far too small a cap with a scratch disk: a clean error, never a crash.
+check default_tiny_cap 2 "${DEF[@]}" BICYCLES_SCRATCH="$OUT" BICYCLES_SPILL_MIN_MB=8 BICYCLES_MEMORY_CAP_GB=0.05 \
+  BICYCLES_MEMORY_HEADROOM_GB=0.01 "$BIN" "${D0[@]}" --output "$OUT/x.png" "${R[@]}"
+# A scratch directory that does not exist: nothing can move, a clean error, never a changed picture.
+check default_scratch_missing 2 "${DEF[@]}" BICYCLES_SCRATCH="$OUT/no/such/dir" BICYCLES_SPILL_MIN_MB=8 \
+  BICYCLES_MEMORY_CAP_GB=0.5 BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${D0[@]}" --output "$OUT/x.png" "${R[@]}"
+check_no_log default_scratch_missing "^Degradation: .*(motion_keys|linear_curves|strand_lod)"
+check default_cancelled 3 "${DEF[@]}" BICYCLES_SCRATCH="$OUT" BICYCLES_SPILL_MIN_MB=8 BICYCLES_MEMORY_CAP_GB=0.5 \
+  BICYCLES_MEMORY_HEADROOM_GB=0.05 "$BIN" "${D0[@]}" --samples 4096 --width 640 --height 480 --cancel-after 0.05 \
+  --output "$OUT/x.png"
+
+# The cases below were written for the degradation ladder before item 0 and
+# expect its rungs: they opt in, as an artist would to trade the picture for
+# memory.
+export BICYCLES_LADDER_MOTION_KEYS=1 BICYCLES_LADDER_LINEAR_CURVES=1
+
 check good 0 "$BIN" --strands 5000 --cvs 8 --output "$OUT/good.png" "${R[@]}"
 check_log good "^Fur: 5000 strands rendered"
 
@@ -259,7 +337,10 @@ check_log ladder_no_motion "^Degradation: none$"
 # the same build was tried 3 more times, each refused at the same point. The
 # first attempt may be retried once when the process held freed memory as it
 # started (Embree reuses it without the RSS growing); never more.
-check ladder_bvh_no_retry 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.2 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
+# 1.05 GB since Embree 4.4.0 with Bicycles' patch (23/12/2026): it builds this
+# BVH in less memory than Ubuntu's Embree 4.3, so under 1.2 GB the build fitted
+# (peak 1157 MiB); under 1.0, 1.05 and 1.1 GB it was refused once, 2 runs of 2.
+check ladder_bvh_no_retry 0 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=1.05 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   "$BIN" --strands 20000 --cvs 16 --motion-steps 33 --output "$OUT/ladder_bvh_no_retry.png" "${R[@]}"
 check_log ladder_bvh_no_retry "the failed BVH build grew this process by .* before it was refused; building it again needs .* more room"
 check_log ladder_bvh_no_retry "Stepping down the degradation ladder"
@@ -579,9 +660,12 @@ check share_ladder_spill 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.6 \
 check_log share_ladder_spill "Embree reads the keys of 20 curve geometries"
 check_log share_ladder_spill "^Degradation: spill,motion_keys,linear_curves$"
 check_peak share_ladder_spill 0.6
-check share_ladder_spill_copied 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_EMBREE_SHARE_KEYS=0 \
+# Copied keys under 0.75 GB: every rung the case allows is taken and the BVH
+# still does not fit. Before plan item 0 it stopped with an error; now Embree's
+# own memory goes to the scratch disk and it renders.
+check share_ladder_spill_copied 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.75 BICYCLES_EMBREE_SHARE_KEYS=0 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
-check_log share_ladder_spill_copied "^Error: Embree BVH build failed"
+check_log share_ladder_spill_copied "Building the BVH again with Embree's memory that does not fit the budget on the scratch disk"
 check_peak share_ladder_spill_copied 0.75
 check share_ladder_spill_copied_roomier 0 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.9 BICYCLES_EMBREE_SHARE_KEYS=0 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/share_ladder_spill_copied_roomier.png" "${R[@]}"
@@ -760,7 +844,7 @@ for t in 0.5 1 1.5; do
 done
 check ladder_lod_keep_one 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
   BICYCLES_STRAND_LOD_KEEP=1 "$BIN" "${L[@]}" --output "$OUT/x.png" "${R[@]}"
-check_no_log ladder_lod_keep_one "BICYCLES_STRAND_LOD_KEEP"
+check_no_log ladder_lod_keep_one "BICYCLES_STRAND_LOD_KEEP="
 check_log ladder_lod_keep_one "^Strand LOD: level 0, 0 strands left out$"
 for v in 0 -0.5 1.5 lots 0.5x; do
   check "ladder_lod_bad_env_$v" 2 env BICYCLES_SCRATCH= BICYCLES_MEMORY_CAP_GB=0.15 BICYCLES_MEMORY_HEADROOM_GB=0.05 \
@@ -1281,11 +1365,16 @@ check texture_missing_scratch 0 env "${TEXCAP[@]}" BICYCLES_SCRATCH="$OUT/no_suc
   --output "$OUT/texture_missing_scratch.png" "${R[@]}"
 check_log texture_missing_scratch "^Degradation: motion_keys$"
 check_peak texture_missing_scratch 1.1
-# A cap the fur's keys do not fit even with the texture moved and 2 keys: a
-# clean error. A texture larger than the budget is file-backed from the start.
-check texture_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.25 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 \
+# A cap the BVH does not fit even with the texture moved and the rungs taken:
+# a clean error before plan item 0; now Embree's own memory goes to disk and it
+# renders. Far too small a cap is still a clean error. A texture larger than
+# the budget is file-backed from the start.
+check texture_tiny_cap 0 env BICYCLES_MEMORY_CAP_GB=0.25 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 \
   BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" --output "$OUT/x.png" "${R[@]}"
-check_log texture_tiny_cap "^Error: "
+check_log texture_tiny_cap "Building the BVH again with Embree's memory that does not fit the budget on the scratch disk"
+check texture_far_too_small_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 BICYCLES_SPILL_MIN_MB=8 \
+  BICYCLES_SCRATCH="$OUT" "$BIN" "${TEX[@]}" --output "$OUT/x.png" "${R[@]}"
+check_log texture_far_too_small_cap "^Error: "
 check texture_over_budget 0 env BICYCLES_MEMORY_CAP_GB=0.4 BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_SPILL_MIN_MB=8 \
   BICYCLES_SCRATCH="$OUT" "$BIN" --strands 5000 --texture-mb 512 --output "$OUT/texture_over_budget.png" "${R[@]}"
 check_log texture_over_budget "^Movable RAM after render 0\.0 MiB, on disk 51[0-9]\.[0-9] MiB$"

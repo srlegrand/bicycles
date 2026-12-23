@@ -24,6 +24,7 @@
 
 #  include "bvh/embree.h"
 
+#  include "scene/fur.h"
 #  include "scene/hair.h"
 #  include "scene/mesh.h"
 #  include "scene/object.h"
@@ -147,6 +148,20 @@ void BVHEmbree::build(Progress &progress,
    * attempt failing at the same point (33 motion steps of fur on the 6 GB test
    * box: 3 retries of 20 s each before the ladder stepped down). */
   MemoryGovernor &governor = MemoryGovernor::instance();
+  /* Plan item 0: when nothing more can move and no rung the artist allowed is
+   * left, the build runs once more with Embree's own blocks that do not fit
+   * mapped from the scratch disk (Embree built with Bicycles' patch). Slower,
+   * the same picture. Ended when this build ends. */
+  struct DiskMode {
+    MemoryGovernor &governor;
+    bool on = false;
+    ~DiskMode()
+    {
+      if (on) {
+        governor.embree_to_disk_end();
+      }
+    }
+  } disk_mode{governor};
   constexpr int max_retries = 8;
   constexpr int max_trims = 3;
   size_t moved_total = 0;
@@ -270,6 +285,35 @@ void BVHEmbree::build(Progress &progress,
         progress.set_error(ladder_message);
         return;
       }
+      std::string scratch_reason;
+      if (!disk_mode.on && governor.embree_host_allocator_installed() &&
+          !governor.scratch_dir().empty() &&
+          spill_scratch_usable(governor.scratch_dir(), size_t(64) << 20, &scratch_reason))
+      {
+        disk_mode.on = true;
+        governor.embree_to_disk_begin();
+        if (scene) {
+          rtcReleaseScene(scene);
+          scene = nullptr;
+        }
+        governor.release_free_heap();
+        LOG_BICYCLES_WARNING << "Bicycles: " << message
+                             << " Building the BVH again with Embree's memory that does not fit "
+                                "the budget on the scratch disk (slower, the same picture).";
+        continue;
+      }
+      if (!governor.embree_host_allocator_installed()) {
+        message += " Embree's own memory cannot move to disk: this Embree lacks Bicycles' patch "
+                   "(tools/bicycles/embree).";
+      }
+      else if (governor.scratch_dir().empty()) {
+        message += " Embree's own memory cannot move to disk: no scratch directory "
+                   "(BICYCLES_SCRATCH is empty).";
+      }
+      else if (!disk_mode.on) {
+        message += " Embree's own memory cannot move to disk: " + scratch_reason + ".";
+      }
+      message += " " + fur_ladder_kept_picture_note();
     }
     LOG_ERROR << message;
     progress.set_error(message);

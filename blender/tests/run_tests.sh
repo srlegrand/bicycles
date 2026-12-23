@@ -206,12 +206,16 @@ run presets_bad
 run presets_cancel
 run presets_memory_cap BICYCLES_MEMORY_CAP_GB=0.05
 run presets_shipped
-run ladder_motion_keys
-run ladder_strand_lod
-run ladder_strand_lod_off
-run ladder_strand_lod_bad
-run ladder_strand_lod_cancel
-run ladder_vertex_buffer_refused
+# Plan item 0: the rungs that change the picture are off by default; the
+# ladder cases written before it opt in, ladder_default_keeps_picture does not.
+LADDER_OPT_IN=(BICYCLES_LADDER_MOTION_KEYS=1 BICYCLES_LADDER_LINEAR_CURVES=1)
+run ladder_default_keeps_picture BICYCLES_LADDER_MOTION_KEYS= BICYCLES_LADDER_LINEAR_CURVES= BICYCLES_STRAND_LOD_KEEP=
+run ladder_motion_keys "${LADDER_OPT_IN[@]}"
+run ladder_strand_lod "${LADDER_OPT_IN[@]}"
+run ladder_strand_lod_off "${LADDER_OPT_IN[@]}"
+run ladder_strand_lod_bad "${LADDER_OPT_IN[@]}"
+run ladder_strand_lod_cancel "${LADDER_OPT_IN[@]}"
+run ladder_vertex_buffer_refused "${LADDER_OPT_IN[@]}"
 run fur_heap_kept BICYCLES_KEEP_FUR_HOST_DATA=1
 run fur_heap_released
 run fur_heap_capped BICYCLES_MEMORY_CAP_GB=0.05

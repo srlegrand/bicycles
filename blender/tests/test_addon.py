@@ -539,6 +539,21 @@ def main():
             own = str(e)
         ok = bool(res["error"]) and not res.get("image") and "no pixels" in own
         note = "Blender: %s; addon: %s" % (res["error"].strip(), own)
+    elif case == "ladder_default_keeps_picture":
+        # Plan item 0: the ladder_motion_keys scene and cap without the
+        # opt-ins. The fur's keys at 33 steps do not fit and nothing can move
+        # (no scratch directory): the render stops with a clean error and the
+        # memory report, and writes no changed picture.
+        scene = setup(samples=4)
+        ladder_scene(scene, groom, 32)
+        ladder_cap(LADDER_CAP_MB)
+        res = render(scene, img)
+        meta = res.get("metadata") or {}
+        ok = bool(res["error"]) and "The picture is kept" in res["error"] and \
+            "Memory: process" in res["error"] and \
+            not has_warning(res, "fur uses 2 motion keys") and \
+            "motion_keys" not in meta.get("bicycles.ViewLayer.degradation", "")
+        note = "cap %s GB, %s" % (os.environ["BICYCLES_MEMORY_CAP_GB"], (res["error"] or "rendered")[:300])
     elif case == "ladder_motion_keys":
         # Degradation ladder: fur on a deforming skin with 33 motion steps,
         # under a memory cap a little above what Blender itself holds (set

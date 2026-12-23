@@ -225,6 +225,16 @@ bool spill_owns(const void *ptr)
   return spill_registry().count(ptr) != 0;
 }
 
+size_t spill_size(const void *ptr)
+{
+  if (ptr == nullptr || spill_live_count.load() == 0) {
+    return 0;
+  }
+  const std::lock_guard lock(spill_mutex());
+  auto it = spill_registry().find(ptr);
+  return (it == spill_registry().end() || !it->second.on_disk) ? 0 : it->second.size;
+}
+
 void spill_free(void *ptr)
 {
   if (ptr == nullptr || spill_live_count.load() == 0) {

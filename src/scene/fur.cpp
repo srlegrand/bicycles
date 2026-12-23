@@ -1334,7 +1334,8 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
                                        Progress &progress)
 {
   MemoryGovernor &governor = MemoryGovernor::instance();
-  const bool can_reduce = skin_time_steps > 2 && skin_attr_steps == skin_time_steps;
+  const bool can_reduce = fur_ladder_motion_keys_allowed() && skin_time_steps > 2 &&
+                          skin_attr_steps == skin_time_steps;
 
   /* After the ladder's strand LOD step, the chunks still hold their keys at
    * the previous level. Their buffers would be made again at the new size
@@ -1462,7 +1463,7 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
           "",
       (moved == 0 && !not_moved.empty()) ? (", and nothing could move to disk: " + not_moved).c_str() :
                                            "",
-      governor.describe().c_str());
+      (governor.describe() + " " + fur_ladder_kept_picture_note()).c_str());
   LOG_ERROR << message;
   progress.set_error(message);
   return false;
@@ -1470,7 +1471,8 @@ bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
 
 bool FurProcedural::can_reduce_motion_keys() const
 {
-  if (motion_keys_reduced_ || skin_object == nullptr || skin_object->get_geometry() == nullptr ||
+  if (!fur_ladder_motion_keys_allowed() || motion_keys_reduced_ || skin_object == nullptr ||
+      skin_object->get_geometry() == nullptr ||
       !skin_object->get_geometry()->is_mesh())
   {
     return false;
@@ -1503,8 +1505,42 @@ void FurProcedural::drop_chunk_bvhs()
   }
 }
 
+/* Plan item 0 (Simon, 22/12/2026): the picture never changes on its own. The
+ * degradation ladder's rungs that change the image (2 motion keys, linear
+ * curves) are off unless their setting is 1; strand LOD is off unless
+ * BICYCLES_STRAND_LOD_KEEP allows it. Unset, empty or 0 is off; any other
+ * value than 1 warns and stays off. */
+static bool ladder_opt_in(const char *variable)
+{
+  const char *v = getenv(variable);
+  if (v == nullptr || *v == '\0' || strcmp(v, "0") == 0) {
+    return false;
+  }
+  if (strcmp(v, "1") == 0) {
+    return true;
+  }
+  LOG_BICYCLES_WARNING << "Bicycles: " << variable << "=" << v
+                       << " is neither 0 nor 1: the rung stays off and the picture is kept.";
+  return false;
+}
+
+bool fur_ladder_motion_keys_allowed()
+{
+  static const bool allowed = ladder_opt_in("BICYCLES_LADDER_MOTION_KEYS");
+  return allowed;
+}
+
+bool fur_ladder_linear_curves_allowed()
+{
+  static const bool allowed = ladder_opt_in("BICYCLES_LADDER_LINEAR_CURVES");
+  return allowed;
+}
+
 float fur_linear_curve_pixels()
 {
+  if (!fur_ladder_linear_curves_allowed()) {
+    return 0.0f;
+  }
   static const float pixels = []() {
     const char *v = getenv("BICYCLES_LINEAR_CURVE_PIXELS");
     if (v == nullptr || *v == '\0') {
@@ -1797,6 +1833,14 @@ bool fur_linear_curves_used(const Scene *scene)
     }
   }
   return false;
+}
+
+std::string fur_ladder_kept_picture_note()
+{
+  return "The picture is kept: Bicycles does not drop motion keys, turn curves linear or drop "
+         "strands to save memory unless BICYCLES_LADDER_MOTION_KEYS=1, "
+         "BICYCLES_LADDER_LINEAR_CURVES=1 or BICYCLES_STRAND_LOD_KEEP allow it (each changes the "
+         "image).";
 }
 
 int fur_strand_lod_max_level()

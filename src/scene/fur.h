@@ -643,8 +643,17 @@ bool fur_motion_keys_reduced(const Scene *scene);
 bool fur_can_use_linear_curves(const Scene *scene);
 bool fur_use_linear_curves(Scene *scene);
 bool fur_linear_curves_used(const Scene *scene);
+/* Plan item 0: the rungs that change the picture are opt-in. 2 motion keys
+ * only with BICYCLES_LADDER_MOTION_KEYS=1, linear curves only with
+ * BICYCLES_LADDER_LINEAR_CURVES=1 (strand LOD only with
+ * BICYCLES_STRAND_LOD_KEEP below 1). */
+bool fur_ladder_motion_keys_allowed();
+bool fur_ladder_linear_curves_allowed();
+/* What a render that runs out of memory with no rung left adds to its error. */
+std::string fur_ladder_kept_picture_note();
 /* Most pixels linear curves may sit from the Catmull-Rom curves they replace:
- * BICYCLES_LINEAR_CURVE_PIXELS, 0.5 by default; 0 turns the rung off. */
+ * BICYCLES_LINEAR_CURVE_PIXELS, 0.5 by default; 0 turns the rung off. 0 unless
+ * BICYCLES_LADDER_LINEAR_CURVES=1. */
 float fur_linear_curve_pixels();
 /* The same for strand LOD. */
 bool fur_can_use_strand_lod(const Scene *scene);

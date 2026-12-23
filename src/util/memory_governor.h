@@ -71,6 +71,23 @@ class MemoryGovernor {
 
   /* Embree memory monitor hook. Returns false to make Embree fail the allocation. */
   bool embree_monitor(int64_t bytes);
+  /* Plan item 0: Embree's own memory on the scratch disk. With Embree built
+   * with Bicycles' patch (tools/bicycles/embree), Embree takes its blocks
+   * through the governor's allocator; while a BVH build is in disk mode
+   * (`EmbreeToDiskScope`), a block the budget would refuse is mapped from a
+   * scratch file instead, as large host buffers spill. Installed once per
+   * process; false when this Embree lacks the hook (a stock Embree). */
+  static bool embree_host_allocator_installed();
+  /* Whether a block of `bytes` the budget refuses can go to disk now: a build
+   * in disk mode, the hook installed, the scratch disk able to take it. */
+  bool embree_to_disk_possible(size_t bytes) const;
+  void embree_to_disk_begin();
+  void embree_to_disk_end();
+  bool embree_to_disk_active() const;
+  /* Bytes of Embree's memory on the scratch disk now, and at most at once. */
+  size_t embree_on_disk_bytes() const;
+  size_t embree_on_disk_peak() const;
+  void add_embree_on_disk(int64_t bytes);
   /* Bytes Embree currently holds, as reported through the monitor. */
   size_t embree_bytes() const;
   /* Set when the monitor refused an allocation since the last reset. */
@@ -129,6 +146,9 @@ class MemoryGovernor {
   std::atomic<int64_t> embree_refused_at_rss_{0};
   std::atomic<int64_t> embree_held_at_refusal_{0};
   std::atomic<int64_t> embree_heap_at_refusal_{0};
+  std::atomic<int> embree_to_disk_{0};
+  std::atomic<int64_t> embree_on_disk_{0};
+  std::atomic<int64_t> embree_on_disk_peak_{0};
   std::atomic<int64_t> spilled_bytes_{0};
   std::atomic<int64_t> spilled_peak_{0};
 };
