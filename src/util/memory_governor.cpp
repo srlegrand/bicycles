@@ -551,9 +551,98 @@ namespace {
  * same thread (FastAllocator::Block::create, aligned_monitored_allocator). */
 thread_local size_t embree_block_to_disk = 0;
 std::atomic<int64_t> embree_disk_blocks{0};
-/* Smallest block mapped from a scratch file: smaller ones (Embree's per-thread
- * allocations) stay in RAM, past the budget by at most this much each. */
-constexpr size_t EMBREE_DISK_MIN_BLOCK = size_t(256) << 10;
+/* Blocks under this size share scratch file arenas of EMBREE_DISK_ARENA bytes
+ * instead of a file each: Embree takes many small blocks (tens of KB, its
+ * per-thread allocations) once the large ones are on disk, and a build
+ * refused for one of them fails as surely as for a large one. */
+constexpr size_t EMBREE_DISK_SMALL_BLOCK = size_t(1) << 20;
+constexpr size_t EMBREE_DISK_ARENA = size_t(64) << 20;
+
+struct DiskArena {
+  char *base = nullptr;
+  size_t size = 0;
+  size_t used = 0;
+  int64_t live = 0;
+};
+std::mutex &arena_mutex()
+{
+  static std::mutex m;
+  return m;
+}
+std::map<const char *, DiskArena> &arenas()
+{
+  static std::map<const char *, DiskArena> a;
+  return a;
+}
+DiskArena *current_arena = nullptr;
+
+/* The arena holding `ptr`, under arena_mutex. */
+DiskArena *find_arena(const void *ptr)
+{
+  std::map<const char *, DiskArena> &all = arenas();
+  auto it = all.upper_bound(static_cast<const char *>(ptr));
+  if (it == all.begin()) {
+    return nullptr;
+  }
+  --it;
+  DiskArena &arena = it->second;
+  return (static_cast<const char *>(ptr) < arena.base + arena.size) ? &arena : nullptr;
+}
+
+void *arena_alloc(const size_t size, size_t align)
+{
+  align = std::max<size_t>(align, 16);
+  const std::lock_guard lock(arena_mutex());
+  auto offset = [&](const DiskArena *a) { return (a->used + align - 1) & ~(align - 1); };
+  if (current_arena == nullptr || offset(current_arena) + size > current_arena->size) {
+    char *base = static_cast<char *>(spill_alloc(EMBREE_DISK_ARENA));
+    if (base == nullptr) {
+      return nullptr;
+    }
+    DiskArena &arena = arenas()[base];
+    arena.base = base;
+    arena.size = EMBREE_DISK_ARENA;
+    /* The arena it replaces is freed once its last block is. */
+    if (current_arena != nullptr && current_arena->live == 0) {
+      const char *old = current_arena->base;
+      spill_free(current_arena->base);
+      MemoryGovernor::instance().add_embree_on_disk(-int64_t(current_arena->size));
+      embree_disk_blocks--;
+      arenas().erase(old);
+    }
+    current_arena = &arena;
+    embree_disk_blocks++;
+    MemoryGovernor::instance().add_embree_on_disk(int64_t(EMBREE_DISK_ARENA));
+  }
+  const size_t off = offset(current_arena);
+  current_arena->used = off + size;
+  current_arena->live++;
+  return current_arena->base + off;
+}
+
+/* Frees a block of an arena; the arena goes once its last block does. */
+bool arena_release(const void *ptr)
+{
+  const std::lock_guard lock(arena_mutex());
+  DiskArena *arena = find_arena(ptr);
+  if (arena == nullptr) {
+    return false;
+  }
+  if (--arena->live == 0) {
+    if (arena == current_arena) {
+      arena->used = 0;
+    }
+    else {
+      const char *base = arena->base;
+      const size_t size = arena->size;
+      spill_free(arena->base);
+      arenas().erase(base);
+      MemoryGovernor::instance().add_embree_on_disk(-int64_t(size));
+      embree_disk_blocks--;
+    }
+  }
+  return true;
+}
 
 void *embree_host_alloc(const size_t size, const size_t align)
 {
@@ -569,6 +658,9 @@ void *embree_host_alloc(const size_t size, const size_t align)
     return nullptr;
   }
   embree_block_to_disk = 0;
+  if (size < EMBREE_DISK_SMALL_BLOCK) {
+    return arena_alloc(size, align);
+  }
   void *ptr = spill_alloc(size);
   if (ptr != nullptr) {
     embree_disk_blocks++;
@@ -579,13 +671,25 @@ void *embree_host_alloc(const size_t size, const size_t align)
 
 bool embree_host_owns(const void *ptr)
 {
-  return embree_disk_blocks.load(std::memory_order_relaxed) > 0 && spill_owns(ptr);
+  if (embree_disk_blocks.load(std::memory_order_relaxed) == 0) {
+    return false;
+  }
+  {
+    const std::lock_guard lock(arena_mutex());
+    if (find_arena(ptr) != nullptr) {
+      return true;
+    }
+  }
+  return spill_owns(ptr);
 }
 
 bool embree_host_release(void *ptr)
 {
   if (embree_disk_blocks.load(std::memory_order_relaxed) == 0) {
     return false;
+  }
+  if (arena_release(ptr)) {
+    return true;
   }
   const size_t size = spill_size(ptr);
   if (size == 0) {
@@ -614,8 +718,7 @@ bool MemoryGovernor::embree_host_allocator_installed()
 
 bool MemoryGovernor::embree_to_disk_possible(const size_t bytes) const
 {
-  return embree_to_disk_.load() > 0 && bytes >= EMBREE_DISK_MIN_BLOCK &&
-         embree_host_allocator_installed() && !scratch_dir().empty() &&
+  return embree_to_disk_.load() > 0 && bytes > 0 && embree_host_allocator_installed() && !scratch_dir().empty() &&
          spill_scratch_usable(scratch_dir(), bytes, nullptr);
 }
 
