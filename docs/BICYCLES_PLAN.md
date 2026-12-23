@@ -24,7 +24,7 @@ Status: in progress 23/12/2026 02:20 UTC. Slice 1 done 23/12/2026 (see Done): th
 - [ ] Item 2's ladder, the existing tests (those expecting a rung now set the opt-in), `BICYCLES.md` and the test log updated; the caps that now end in an error where they used to render a changed picture listed. Done: fur item 2's text, `furtest_test.sh` and the Blender tests opt in, `BICYCLES.md`'s new section lists the caps. Open: GafferBicycles' tests (written, not run), the test log (item 2).
 
 ### 1. Head-to-head against stock Cycles
-Status: open.
+Status: in progress 23/12/2026 04:25 UTC.
 - [ ] Unmodified Cycles 5.2.0 (the fork's base commit, the same flags) built beside Bicycles.
 - [ ] The same ALab scenes with motion blur rendered through both on the same box, under the same memory limits set the way a farm sets them (a cgroup memory limit, not only `BICYCLES_MEMORY_CAP_GB`): the single stoat first, then item 5's herd and shared-fur scenes.
 - [ ] Bicycles at its defaults (item 0: spill only).
