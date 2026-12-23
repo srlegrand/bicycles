@@ -1,0 +1,132 @@
+diff --git a/common/sys/alloc.cpp b/common/sys/alloc.cpp
+index c92bb99..a60e36f 100644
+--- a/common/sys/alloc.cpp
++++ b/common/sys/alloc.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ #include "alloc.h"
++#include <atomic>
+ #include "intrinsics.h"
+ #include "sysinfo.h"
+ #include "mutex.h"
+@@ -12,11 +13,49 @@
+   
+ namespace embree
+ {
++  /* Bicycles: an optional host allocator for Embree's own memory, so a host
++   * that runs short of RAM can give Embree file-backed memory on a scratch
++   * disk instead of refusing it. `alloc` returns nullptr to leave an
++   * allocation to Embree; `release` returns true when it owned the pointer and
++   * freed it; `owns` says whether it owns a pointer. Unset by default: Embree
++   * behaves as stock. SPDX-License-Identifier: Apache-2.0 (as Embree). */
++  static std::atomic<void* (*)(size_t, size_t)> bicycles_host_alloc{nullptr};
++  static std::atomic<bool (*)(void*)> bicycles_host_release{nullptr};
++  static std::atomic<bool (*)(const void*)> bicycles_host_owns{nullptr};
++
++  void bicyclesSetHostAllocator(void* (*alloc)(size_t, size_t), bool (*release)(void*), bool (*owns)(const void*))
++  {
++    bicycles_host_owns = owns;
++    bicycles_host_release = release;
++    bicycles_host_alloc = alloc;
++  }
++
++  static __forceinline void* bicyclesHostAlloc(size_t size, size_t align)
++  {
++    void* (*f)(size_t, size_t) = bicycles_host_alloc.load(std::memory_order_acquire);
++    return f ? f(size, align) : nullptr;
++  }
++
++  static __forceinline bool bicyclesHostRelease(void* ptr)
++  {
++    bool (*f)(void*) = bicycles_host_release.load(std::memory_order_acquire);
++    return f && f(ptr);
++  }
++
++  static __forceinline bool bicyclesHostOwns(const void* ptr)
++  {
++    bool (*f)(const void*) = bicycles_host_owns.load(std::memory_order_acquire);
++    return f && f(ptr);
++  }
++
+   void* alignedMalloc(size_t size, size_t align)
+   {
+     if (size == 0)
+       return nullptr;
+ 
++    if (void* host = bicyclesHostAlloc(size, align))
++      return host;
++
+     assert((align & (align-1)) == 0);
+     void* ptr = _mm_malloc(size,align);
+     if (size != 0 && ptr == nullptr)
+@@ -27,6 +66,8 @@ namespace embree
+   void alignedFree(void* ptr)
+   {
+     if (ptr) {
++      if (bicyclesHostRelease(ptr))
++        return;
+       _mm_free(ptr);
+     }
+   }
+@@ -311,6 +352,11 @@ namespace embree
+       return nullptr;
+     }
+ 
++    if (void* host = bicyclesHostAlloc(bytes, PAGE_SIZE_4K)) {
++      hugepages = false;
++      return host;
++    }
++
+     /* try direct huge page allocation first */
+     if (isHugePageCandidate(bytes)) 
+     {
+@@ -341,6 +387,9 @@ namespace embree
+ 
+   size_t os_shrink(void* ptr, size_t bytesNew, size_t bytesOld, bool hugepages) 
+   {
++    if (bicyclesHostOwns(ptr))
++      return bytesOld;
++
+     const size_t pageSize = hugepages ? PAGE_SIZE_2M : PAGE_SIZE_4K;
+     bytesNew = (bytesNew+pageSize-1) & ~(pageSize-1);
+     bytesOld = (bytesOld+pageSize-1) & ~(pageSize-1);
+@@ -355,6 +404,9 @@ namespace embree
+ 
+   void os_free(void* ptr, size_t bytes, bool hugepages) 
+   {
++    if (ptr && bicyclesHostRelease(ptr))
++      return;
++
+     if (bytes == 0)
+       return;
+ 
+diff --git a/common/sys/alloc.h b/common/sys/alloc.h
+index 5c63d0b..b578f0a 100644
+--- a/common/sys/alloc.h
++++ b/common/sys/alloc.h
+@@ -21,6 +21,7 @@ namespace embree
+  private:
+ 
+   /*! aligned allocation */
++  void bicyclesSetHostAllocator(void* (*alloc)(size_t, size_t), bool (*release)(void*), bool (*owns)(const void*));
+   void* alignedMalloc(size_t size, size_t align);
+   void alignedFree(void* ptr);
+ 
+diff --git a/kernels/common/rtcore.cpp b/kernels/common/rtcore.cpp
+index 8da5c9d..1af68b9 100644
+--- a/kernels/common/rtcore.cpp
++++ b/kernels/common/rtcore.cpp
+@@ -2413,3 +2413,12 @@ RTC_API void rtcSetGeometryTransform(RTCGeometry hgeometry, unsigned int timeSte
+ 
+ 
+ RTC_NAMESPACE_END
++
++/* Bicycles: lets a host give Embree file-backed memory when RAM runs short
++ * (see embree::bicyclesSetHostAllocator in common/sys/alloc.cpp). Found by the
++ * host with dlsym, so a host built against stock Embree still runs. */
++extern "C" __attribute__((visibility("default"))) void rtcBicyclesSetHostAllocator(
++    void* (*alloc)(size_t, size_t), bool (*release)(void*), bool (*owns)(const void*))
++{
++  embree::bicyclesSetHostAllocator(alloc, release, owns);
++}

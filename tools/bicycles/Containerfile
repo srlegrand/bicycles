@@ -21,6 +21,12 @@ RUN git clone --depth 1 --branch v${OCIO_VERSION} \
     && cmake --install /tmp/ocio/build \
     && rm -rf /tmp/ocio
 
+# Embree 4.4.0 (Apache 2.0) with Bicycles' patch, so Embree's own memory can go
+# to the scratch disk when RAM runs short (plan item 0).
+COPY embree /tmp/embree-bicycles
+RUN JOBS=$(nproc) bash /tmp/embree-bicycles/build_embree.sh /opt/embree-bicycles /tmp/embree-src \
+    && rm -rf /tmp/embree-src /tmp/embree-bicycles
+
 # Imath, OpenEXR and OpenImageIO at Blender 5.2.0's versions and library names.
 COPY build_blender_libs.sh /tmp/build_blender_libs.sh
 RUN JOBS=$(nproc) bash /tmp/build_blender_libs.sh /opt/blibs /tmp/blibs-src && rm -rf /tmp/blibs-src

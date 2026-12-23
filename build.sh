@@ -52,7 +52,7 @@ fi
 ENGINE=$(command -v podman || command -v docker || true)
 [ -n "$ENGINE" ] || { echo "podman or docker is missing (./build.sh --deps installs podman)"; exit 1; }
 
-IMAGE=bicycles-dev:ubuntu24.04-blender5.2.0-libs
+IMAGE=bicycles-dev:ubuntu24.04-blender5.2.0-libs-embree4.4.0-bicycles
 if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
   "$ENGINE" build -t "$IMAGE" -f tools/bicycles/Containerfile tools/bicycles
 fi
@@ -72,7 +72,7 @@ cmake -G Ninja -S /src -B /src/build/linux \
   -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
   -DWITH_CYCLES_DEVICE_HIP=OFF -DWITH_CYCLES_DEVICE_HIPRT=OFF -DWITH_CYCLES_DEVICE_METAL=OFF \
   -DWITH_CYCLES_DEVICE_ONEAPI=OFF -DWITH_CYCLES_NATIVE_ONLY=ON -DWITH_CYCLES_PATH_GUIDING=OFF \
-  -DWITH_GTESTS=OFF -DCMAKE_PREFIX_PATH="/opt/blibs;/opt/ocio" \
+  -DWITH_GTESTS=OFF -DCMAKE_PREFIX_PATH="/opt/blibs;/opt/ocio" -DEMBREE_ROOT_DIR=/opt/embree-bicycles \
   -DWITH_BICYCLES_BLENDER_ADDON=ON -DBICYCLES_PYTHON_INCLUDE_DIRS=/opt/python3.13/include/python3.13
 cmake --build /src/build/linux
 mkdir -p /src/blender/bicycles/lib
