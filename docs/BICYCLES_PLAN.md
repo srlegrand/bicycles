@@ -46,7 +46,7 @@ Status: done 23/12/2026 (this rewrite): see Parked below.
 
 ### 4. Custom Blender build
 Blender 5.2.0 from its `v5.2.0` tag with Bicycles in place of `intern/cycles`, so Blender's own Cycles integration (`intern/cycles/blender`) drives Bicycles. Supersedes the old fixed decision never to fork or change Blender.
-Status: open.
+Status: in progress 23/12/2026 05:25 UTC. projects.blender.org answered (200) from this environment on 23/12/2026: Blender's source and its precompiled libraries for Linux were fetched from there.
 - [ ] A script under `tools/blender/` fetches the tag and Blender's precompiled libraries, swaps Bicycles' sources into `intern/cycles` (keeping Blender's `intern/cycles/blender`), applies the smallest patch needed, and builds; the patch beside it. Script and patch say Bicycles stays Apache 2.0.
 - [ ] Fur through the smallest hook in Blender's Cycles sync matching the addon's Fur objects (groom file, skin mesh, FurProcedural); all fur work stays in `FurProcedural`.
 - [ ] `./blender.sh` uses the custom build when it is there.
@@ -56,7 +56,7 @@ Status: open.
 - [ ] The `blender/` addon frozen (no new features, its tests keep passing) until then.
 
 ### 5. The herd: a heavier scene
-Status: open.
+Status: in progress 23/12/2026 05:25 UTC.
 - [ ] Four or five ALab stoats side by side in one shot, each offset in time (skin read at frames 0, 7, 14, 21 and 28 apart), each with full fur and motion blur.
 - [ ] The groom read once and the binding made once; each copy's deformed fur made from them, the fur cache never read twice per copy.
 - [ ] Built in Gaffer (Duplicate or Instancer plus a TimeWarp per copy); `./gaffer.sh --herd` opens it.
