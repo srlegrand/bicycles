@@ -16,10 +16,18 @@
  * reads a USD or Alembic fur cache. The fur is one Hair node holding its keys at
  * every motion step, as stock Cycles keeps it.
  *
+ * Plan item 5, the herd: each --herd-input FILE (alab_export.py --no-fur, the
+ * stoat at another frame) with its --herd-baked FILE (bake_fur.py at that
+ * frame) adds a copy of the stoat with its own baked fur, as a host gives
+ * stock Cycles one fur cache per copy. --copies N adds N - 1 instances of the
+ * first at the same frame, sharing its meshes and its fur, as Cycles instances
+ * geometry. Copies are placed as bicycles_alabtest places them.
+ *
  * Exit codes as bicycles_alabtest: 0 rendered, 1 bad arguments, 2 error. */
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -47,6 +55,7 @@
 #include "session/buffers.h"
 #include "session/session.h"
 
+#include "util/boundbox.h"
 #include "util/log.h"
 #include "util/path.h"
 #include "util/string.h"
@@ -285,9 +294,13 @@ static Shader *make_fur_shader(Scene *scene)
 static bool make_baked_fur(Scene *scene,
                            const string &path,
                            const Scene_ &s,
+                           const uint32_t frame,
+                           const Transform &place,
+                           const string &suffix,
                            const bool use_motion,
                            const int strand_step,
                            Shader *shader,
+                           Hair *&r_hair,
                            string &err)
 {
   Reader r(path);
@@ -325,7 +338,7 @@ static bool make_baked_fur(Scene *scene,
   }
 
   Hair *hair = scene->create_node<Hair>();
-  hair->name = ustring("stoat_fur");
+  hair->name = ustring("stoat_fur" + suffix);
   array<Node *> shaders;
   shaders.push_back_slow(shader);
   hair->set_used_shaders(shaders);
@@ -371,8 +384,8 @@ static bool make_baked_fur(Scene *scene,
   };
   for (int t = 0; t < steps; t++) {
     const double time = use_motion ?
-                            double(s.frame) + double(s.shutter) * (double(t) / (steps - 1) - 0.5) :
-                            double(s.frame);
+                            double(frame) + double(s.shutter) * (double(t) / (steps - 1) - 0.5) :
+                            double(frame);
     int fi = 0;
     while (fi + 1 < int(nframes) - 1 && double(frames[fi + 1]) <= time) {
       fi++;
@@ -438,13 +451,55 @@ static bool make_baked_fur(Scene *scene,
   Object *object = scene->create_node<Object>();
   object->name = hair->name;
   object->set_geometry(hair);
-  object->set_tfm(transform_identity());
-  printf("Baked fur: %u strands, %llu points, %d motion step(s) from %u cache frames\n",
+  object->set_tfm(place);
+  r_hair = hair;
+  printf("Baked fur%s: %u strands, %llu points, %d motion step(s) from %u cache frames\n",
+         suffix.c_str(),
          kept,
          (unsigned long long)kept_points,
          steps,
          nframes);
   return true;
+}
+
+/* The skin mesh of `s`, or null. */
+static const Mesh_ *scene_skin(const Scene_ &s)
+{
+  for (const Mesh_ &m : s.meshes) {
+    if (m.flags & 1) {
+      return &m;
+    }
+  }
+  return nullptr;
+}
+
+static BoundBox mesh_bounds(const Mesh_ &m)
+{
+  BoundBox b = BoundBox::empty;
+  for (size_t i = 0; i + 2 < m.P.size(); i += 3) {
+    b.grow(make_float3(m.P[i], m.P[i + 1], m.P[i + 2]));
+  }
+  return b;
+}
+
+/* Plan item 5: where copy `k` (1 and up) goes, exactly as bicycles_alabtest's
+ * herd_offset places it: its skin moved back onto the first skin's centre, then
+ * `slot` steps of 0.9 skin widths across the camera's line of sight (slots 1,
+ * -1, 2, -2, ...). */
+static float3 herd_offset(const Mesh_ &skin0, const BoundBox &bounds_k, const double *cam_m, const int k)
+{
+  const BoundBox b0 = mesh_bounds(skin0);
+  const float3 cam_pos = make_float3(float(cam_m[12]), float(cam_m[13]), float(cam_m[14]));
+  const float3 forward = normalize(b0.center() - cam_pos);
+  const float3 right = normalize(cross(forward, make_float3(0.0f, 1.0f, 0.0f)));
+  float lo = FLT_MAX, hi = -FLT_MAX;
+  for (size_t i = 0; i + 2 < skin0.P.size(); i += 3) {
+    const float d = dot(make_float3(skin0.P[i], skin0.P[i + 1], skin0.P[i + 2]), right);
+    lo = min(lo, d);
+    hi = max(hi, d);
+  }
+  const int slot = ((k + 1) / 2) * ((k % 2) ? 1 : -1);
+  return (b0.center() - bounds_k.center()) + right * (0.9f * (hi - lo) * float(slot));
 }
 
 int main(const int argc, const char **argv)
@@ -455,6 +510,8 @@ int main(const int argc, const char **argv)
   int samples = 16, width = 960, strand_step = 1;
   float aim_skin = 0.0f;
   bool motion = true;
+  vector<string> herd_inputs, herd_baked;
+  int copies = 1;
   for (int i = 1; i + 1 < argc; i += 2) {
     const string k = argv[i];
     const char *v = argv[i + 1];
@@ -482,17 +539,29 @@ int main(const int argc, const char **argv)
     else if (k == "--motion") {
       motion = atoi(v) != 0;
     }
+    else if (k == "--herd-input") {
+      herd_inputs.push_back(v);
+    }
+    else if (k == "--herd-baked") {
+      herd_baked.push_back(v);
+    }
+    else if (k == "--copies") {
+      copies = atoi(v);
+    }
     else {
       fprintf(stderr, "Unknown option %s\n", k.c_str());
       return 1;
     }
   }
   if ((argc - 1) % 2 != 0 || input.empty() || baked.empty() || samples < 1 || width < 16 ||
-      width > 16384 || strand_step < 1 || !(aim_skin >= 0.0f && aim_skin <= 1000.0f))
+      width > 16384 || strand_step < 1 || !(aim_skin >= 0.0f && aim_skin <= 1000.0f) ||
+      herd_inputs.size() != herd_baked.size() || herd_inputs.size() > 7 || copies < 1 || copies > 8 ||
+      (copies > 1 && !herd_inputs.empty()))
   {
     fprintf(stderr,
             "stock_alabtest --input FILE.balb --baked-fur FILE.bfrb [--output out.png] [--samples N]\n"
-            "               [--width N] [--aim-skin ZOOM] [--motion 0|1] [--strand-step N]\n");
+            "               [--width N] [--aim-skin ZOOM] [--motion 0|1] [--strand-step N]\n"
+            "               [--herd-input FILE.balb --herd-baked FILE.bfrb]... | [--copies N]\n");
     return 1;
   }
   PeakSampler peak;
@@ -501,6 +570,52 @@ int main(const int argc, const char **argv)
   if (!read_scene(input, e, error)) {
     fprintf(stderr, "Error: %s\n", error.c_str());
     return 2;
+  }
+  /* Plan item 5: the copies at other frames, checked against the first. */
+  const Mesh_ *skin0 = scene_skin(e);
+  const bool herd = !herd_inputs.empty() || copies > 1;
+  if (herd && skin0 == nullptr) {
+    fprintf(stderr, "Error: --herd-input and --copies need a skin mesh in %s\n", input.c_str());
+    return 2;
+  }
+  vector<Scene_> herd_files(herd_inputs.size());
+  for (size_t h = 0; h < herd_inputs.size(); h++) {
+    Scene_ &c = herd_files[h];
+    if (!read_scene(herd_inputs[h], c, error)) {
+      fprintf(stderr, "Error: %s\n", error.c_str());
+      return 2;
+    }
+    const Mesh_ *skin_c = scene_skin(c);
+    bool same = skin_c != nullptr && skin_c->P.size() == skin0->P.size() && skin_c->tris == skin0->tris &&
+                c.meshes.size() == e.meshes.size() && c.motion_steps == e.motion_steps;
+    for (size_t mi = 0; same && mi < c.meshes.size(); mi++) {
+      same = c.meshes[mi].P.size() == e.meshes[mi].P.size();
+    }
+    if (!same) {
+      fprintf(stderr,
+              "Error: %s is not a copy of %s: it needs the same meshes, skin topology and motion steps\n",
+              herd_inputs[h].c_str(),
+              input.c_str());
+      return 2;
+    }
+    printf("Herd copy %zu: %s, frame %u, baked fur %s\n",
+           h + 1,
+           herd_inputs[h].c_str(),
+           c.frame,
+           herd_baked[h].c_str());
+  }
+  const int num_copies = herd ? (herd_inputs.empty() ? copies : int(herd_files.size()) + 1) : 1;
+  vector<float3> herd_offsets(size_t(num_copies), zero_float3());
+  for (int k = 1; k < num_copies; k++) {
+    const BoundBox bk = herd_inputs.empty() ? mesh_bounds(*skin0) :
+                                              mesh_bounds(*scene_skin(herd_files[size_t(k - 1)]));
+    herd_offsets[size_t(k)] = herd_offset(*skin0, bk, e.cam_m, k);
+  }
+  if (herd) {
+    printf("Herd: %d stoats, %s\n",
+           num_copies,
+           herd_inputs.empty() ? "instances at the same frame sharing one fur" :
+                                 "each at its own frame with its own baked fur");
   }
 
   SessionParams session_params;
@@ -538,6 +653,13 @@ int main(const int argc, const char **argv)
       if (!bounds.valid()) {
         fprintf(stderr, "Error: --aim-skin needs a skin mesh in the file\n");
         return 2;
+      }
+      /* With copies, aimed at the middle of the whole herd. */
+      for (int k = 1; k < num_copies; k++) {
+        const Mesh_ &mk = herd_inputs.empty() ? *skin0 : *scene_skin(herd_files[size_t(k - 1)]);
+        const BoundBox bk = mesh_bounds(mk);
+        bounds.grow(bk.min + herd_offsets[size_t(k)]);
+        bounds.grow(bk.max + herd_offsets[size_t(k)]);
       }
       focal *= aim_skin;
     }
@@ -615,55 +737,109 @@ int main(const int argc, const char **argv)
     tfm.z = make_float4(x.z, y.z, z.z, 0.0f);
     light_object->set_tfm(tfm);
   }
-  for (Mesh_ &m : e.meshes) {
-    Mesh *mesh = scene->create_node<Mesh>();
-    mesh->name = ustring(m.name);
-    array<Node *> shaders;
-    shaders.push_back_slow(make_diffuse(
-        scene,
-        m.name,
-        (m.flags & 1) ? make_float3(0.35f, 0.3f, 0.27f) :
-                        make_float3(m.colour[0], m.colour[1], m.colour[2])));
-    mesh->set_used_shaders(shaders);
-    const size_t nverts = m.P.size() / 3, ntris = m.tris.size() / 3;
-    mesh->resize_mesh(int(nverts), int(ntris));
-    packed_float3 *P = mesh->get_position_for_write();
-    for (size_t i = 0; i < nverts; i++) {
-      P[i] = make_float3(m.P[i * 3 + 0], m.P[i * 3 + 1], m.P[i * 3 + 2]);
-    }
-    std::copy(m.tris.begin(), m.tris.end(), mesh->get_triangles().data());
-    std::fill(mesh->get_smooth().begin(), mesh->get_smooth().end(), true);
-    std::fill(mesh->get_shader().begin(), mesh->get_shader().end(), 0);
-    mesh->tag_triangles_modified();
-    mesh->tag_smooth_modified();
-    mesh->tag_shader_modified();
-    mesh->tag_position_modified();
-    if (use_motion) {
-      mesh->set_use_motion_blur(true);
-      mesh->set_motion_steps(e.motion_steps);
-      Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
-      attr_P->add_motion(mesh);
-      for (int t = 0; t < int(e.motion_steps); t++) {
-        const int step = attr_P->time_step_to_attr_step(t, int(e.motion_steps));
-        if (step == 0) {
-          continue;
+  /* The first stoat's meshes and baked fur, then each copy's at its own frame
+   * (plan item 5), each copy's objects moved to its place. */
+  Shader *fur_shader = make_fur_shader(scene);
+  vector<Object *> first_objects;
+  for (int copy = 0; copy < int(herd_files.size()) + 1; copy++) {
+    Scene_ &sc = copy == 0 ? e : herd_files[size_t(copy - 1)];
+    const string suffix = copy == 0 ? string() : string_printf("_herd%d", copy);
+    const Transform place = transform_translate(herd_offsets[size_t(copy)]);
+    for (Mesh_ &m : sc.meshes) {
+      Mesh *mesh = scene->create_node<Mesh>();
+      mesh->name = ustring(m.name + suffix);
+      array<Node *> shaders;
+      shaders.push_back_slow(make_diffuse(
+          scene,
+          m.name,
+          (m.flags & 1) ? make_float3(0.35f, 0.3f, 0.27f) :
+                          make_float3(m.colour[0], m.colour[1], m.colour[2])));
+      mesh->set_used_shaders(shaders);
+      const size_t nverts = m.P.size() / 3, ntris = m.tris.size() / 3;
+      mesh->resize_mesh(int(nverts), int(ntris));
+      packed_float3 *P = mesh->get_position_for_write();
+      for (size_t i = 0; i < nverts; i++) {
+        P[i] = make_float3(m.P[i * 3 + 0], m.P[i * 3 + 1], m.P[i * 3 + 2]);
+      }
+      std::copy(m.tris.begin(), m.tris.end(), mesh->get_triangles().data());
+      std::fill(mesh->get_smooth().begin(), mesh->get_smooth().end(), true);
+      std::fill(mesh->get_shader().begin(), mesh->get_shader().end(), 0);
+      mesh->tag_triangles_modified();
+      mesh->tag_smooth_modified();
+      mesh->tag_shader_modified();
+      mesh->tag_position_modified();
+      if (use_motion) {
+        mesh->set_use_motion_blur(true);
+        mesh->set_motion_steps(sc.motion_steps);
+        Attribute *attr_P = mesh->attributes.find(ATTR_STD_POSITION);
+        attr_P->add_motion(mesh);
+        for (int t = 0; t < int(sc.motion_steps); t++) {
+          const int step = attr_P->time_step_to_attr_step(t, int(sc.motion_steps));
+          if (step == 0) {
+            continue;
+          }
+          packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
+          const float *src = m.motion.data() + size_t(t) * nverts * 3;
+          for (size_t i = 0; i < nverts; i++) {
+            dst[i] = make_float3(src[i * 3 + 0], src[i * 3 + 1], src[i * 3 + 2]);
+          }
         }
-        packed_float3 *dst = attr_P->data_for_write<packed_float3>(step);
-        const float *src = m.motion.data() + size_t(t) * nverts * 3;
-        for (size_t i = 0; i < nverts; i++) {
-          dst[i] = make_float3(src[i * 3 + 0], src[i * 3 + 1], src[i * 3 + 2]);
+      }
+      vector<float>().swap(m.motion);
+      Object *object = scene->create_node<Object>();
+      object->name = mesh->name;
+      object->set_geometry(mesh);
+      object->set_tfm(place);
+      if (copy == 0) {
+        first_objects.push_back(object);
+      }
+    }
+    Hair *hair = nullptr;
+    const size_t rss_before_fur = read_anon_rss();
+    if (!make_baked_fur(scene,
+                        copy == 0 ? baked : herd_baked[size_t(copy - 1)],
+                        e,
+                        sc.frame,
+                        place,
+                        suffix,
+                        use_motion,
+                        strand_step,
+                        fur_shader,
+                        hair,
+                        error))
+    {
+      fprintf(stderr, "Error: %s\n", error.c_str());
+      return 2;
+    }
+    /* The motion blur cache (plan item 1): the fur's keys at every motion step
+     * as stock Cycles holds them on the host until the scene update, and the
+     * peak while two cache frames were in memory to make them. */
+    const size_t rss_after_fur = read_anon_rss();
+    printf("Fur cache%s: keys held %.1f MiB, peak so far %.1f MiB (anonymous RSS %.1f before)\n",
+           suffix.c_str(),
+           double(rss_after_fur - min(rss_after_fur, rss_before_fur)) / double(1 << 20),
+           double(peak.peak) / double(1 << 20),
+           double(rss_before_fur) / double(1 << 20));
+    if (copy == 0) {
+      for (Object *object : scene->objects) {
+        if (object->get_geometry() == hair) {
+          first_objects.push_back(object);
         }
       }
     }
-    vector<float>().swap(m.motion);
-    Object *object = scene->create_node<Object>();
-    object->name = mesh->name;
-    object->set_geometry(mesh);
-    object->set_tfm(transform_identity());
+    else {
+      sc = Scene_();
+    }
   }
-  if (!make_baked_fur(scene, baked, e, use_motion, strand_step, make_fur_shader(scene), error)) {
-    fprintf(stderr, "Error: %s\n", error.c_str());
-    return 2;
+  /* Plan item 5, --copies: instances of the first stoat at the same frame, its
+   * meshes and its fur shared, as Cycles instances geometry. */
+  for (int k = 1; herd_inputs.empty() && k < num_copies; k++) {
+    for (Object *source : first_objects) {
+      Object *object = scene->create_node<Object>();
+      object->name = ustring(string(source->name.c_str()) + string_printf("_copy%d", k));
+      object->set_geometry(source->get_geometry());
+      object->set_tfm(transform_translate(herd_offsets[size_t(k)]));
+    }
   }
 
   Pass *pass = scene->create_node<Pass>();

@@ -210,6 +210,50 @@ fi
 check release_empty 0 "$BIN" --input "$OUT/empty.balb" --output "$OUT/x.png" "${R[@]}"
 check_log release_empty "^Fur host data released: no, 0.0 MiB$"
 
+# Plan item 5, the herd: copies at other frames, each with its own fur from
+# the one groom (read and bound once), and instances sharing one fur; the right
+# way and the wrong way.
+synth herd_copy --moved --motion-steps 3 --strands 0
+synth herd_copy_big --moved --motion-steps 9 --strands 0
+head -c 1000 "$OUT/herd_copy.balb" > "$OUT/herd_copy_truncated.balb"
+check herd 0 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/herd_copy.balb" \
+  --herd-input "$OUT/motion.balb" --output "$OUT/herd.png" "${R[@]}"
+check_log herd "^Herd: 3 stoats, each at its own frame"
+check_log herd "^Herd fur: 6000 strands rendered in 3 furs over 3 stoats, groom reads 1, 2 furs sharing"
+check_log herd "holds fur of its own, left out"
+check herd_aimed 0 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/herd_copy.balb" --aim-skin 1 \
+  --output "$OUT/herd_aimed.png" "${R[@]}"
+check copies 0 "$BIN" --input "$OUT/motion.balb" --copies 3 --output "$OUT/copies.png" "${R[@]}"
+check_log copies "^Herd fur: 6000 strands rendered in 1 furs over 3 stoats, groom reads 0"
+if command -v oiiotool >/dev/null; then
+  # The copies show: the herd's picture is not the single character's.
+  check herd_shows_copies 1 "${RUN[@]}" oiiotool "$OUT/motion.png" "$OUT/herd.png" --fail 0.02 --diff
+  check copies_show 1 "${RUN[@]}" oiiotool "$OUT/motion.png" "$OUT/copies.png" --fail 0.02 --diff
+fi
+check herd_missing_copy 2 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/does_not_exist.balb" \
+  --output "$OUT/x.png" "${R[@]}"
+check herd_truncated_copy 2 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/herd_copy_truncated.balb" \
+  --output "$OUT/x.png" "${R[@]}"
+check herd_not_a_copy 2 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/motion_moved.balb" \
+  --output "$OUT/x.png" "${R[@]}"
+check_log herd_not_a_copy "is not a copy of"
+check herd_without_fur 2 "$BIN" --input "$OUT/motion_empty.balb" --herd-input "$OUT/herd_copy.balb" \
+  --output "$OUT/x.png" "${R[@]}"
+check herd_no_fur_option 2 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/herd_copy.balb" --no-fur 1 \
+  --output "$OUT/x.png" "${R[@]}"
+check herd_without_skin 2 "$BIN" --input "$OUT/motion_no_skin_flag.balb" --copies 2 --output "$OUT/x.png" "${R[@]}"
+check herd_and_copies 1 "$BIN" --input "$OUT/motion.balb" --herd-input "$OUT/herd_copy.balb" --copies 2
+check copies_too_many 1 "$BIN" --input "$OUT/motion.balb" --copies 9
+check copies_zero 1 "$BIN" --input "$OUT/motion.balb" --copies 0
+check herd_compare 1 "$BIN" --input "$OUT/motion_moved.balb" --copies 2 --compare 1
+check herd_cancelled 3 "$BIN" --input "$OUT/motion_big.balb" --herd-input "$OUT/herd_copy_big.balb" \
+  --output "$OUT/x.png" --cancel-after 0.05 --samples 4096 --width 640
+check herd_tiny_cap 2 env BICYCLES_MEMORY_CAP_GB=0.05 BICYCLES_MEMORY_HEADROOM_GB=0.01 \
+  "$BIN" --input "$OUT/motion_big.balb" --herd-input "$OUT/herd_copy_big.balb" --output "$OUT/x.png" "${R[@]}"
+for c in herd copies herd_cancelled herd_tiny_cap; do
+  check_log "$c" "^Embree after the session ended 0 bytes$"
+done
+
 if [ "$FAILED" = 0 ]; then
   echo "All alabtest cases passed."
 fi
