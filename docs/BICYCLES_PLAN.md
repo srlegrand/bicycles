@@ -24,7 +24,7 @@ Status: in progress 23/12/2026 02:20 UTC. Slice 1 done 23/12/2026 (see Done): th
 - [ ] Item 2's ladder, the existing tests (those expecting a rung now set the opt-in), `BICYCLES.md` and the test log updated; the caps that now end in an error where they used to render a changed picture listed. Done: fur item 2's text, `furtest_test.sh` and the Blender tests opt in, `BICYCLES.md`'s new section lists the caps. GafferBicycles' tests opt in (slice 3). Open: none of the test log's earlier pictures were rendered again at the defaults; new ones go there.
 
 ### 1. Head-to-head against stock Cycles
-Status: in progress 23/12/2026 03:53 UTC. Slice 1 done 23/12/2026 (see Done): the single stoat, whole and with half its fur, through both under cgroup limits; `tools/bicycles/headtohead/run.sh`. Next: item 5's scenes.
+Status: in progress 24/12/2026 02:58 UTC (slice 2: the herd and shared-fur scenes through both test programs). Slice 1 done 23/12/2026 (see Done): the single stoat, whole and with half its fur, through both under cgroup limits; `tools/bicycles/headtohead/run.sh`. Next: item 5's scenes.
 - [x] Unmodified Cycles 5.2.0 (the fork's base commit 3b97e190c5, the same flags and Embree) built beside Bicycles: `tools/bicycles/headtohead/build_stock.sh`, with Bicycles' own test program `stock_alabtest` added beside Cycles' sources.
 - [ ] The same ALab scenes with motion blur rendered through both on the same box, under the same memory limits set the way a farm sets them (a cgroup memory limit, not only `BICYCLES_MEMORY_CAP_GB`): the single stoat first, then item 5's herd and shared-fur scenes. Done for the single stoat (cgroup v1 limits, 23/12/2026); the herd and shared-fur scenes wait for item 5.
 - [x] Bicycles at its defaults (item 0: spill only).
@@ -56,7 +56,7 @@ Status: in progress 23/12/2026 05:25 UTC. Slice 1 started 23/12/2026, not finish
 - [ ] The `blender/` addon frozen (no new features, its tests keep passing) until then.
 
 ### 5. The herd: a heavier scene
-Status: in progress 23/12/2026 05:25 UTC. Slice 1 done 23/12/2026 (see Done): the herd through Gaffer, the groom read and bound once for every copy; memory per added stoat and the shared-fur case measured. Next: stock Cycles given the five baked fur caches (item 1), the herd in item 4's custom Blender.
+Status: in progress 24/12/2026 02:58 UTC (slice 2: the herd through bicycles_alabtest and stock Cycles). Slice 1 done 23/12/2026 (see Done): the herd through Gaffer, the groom read and bound once for every copy; memory per added stoat and the shared-fur case measured. Next: stock Cycles given the five baked fur caches (item 1), the herd in item 4's custom Blender.
 - [x] Four or five ALab stoats side by side in one shot, each offset in time (skin read at frames 0, 7, 14, 21 and 28 apart), each with full fur and motion blur: `./gaffer.sh --herd` (`HERD`, `HERD_STEP`).
 - [x] The groom read once and the binding made once; each copy's deformed fur made from them, the fur cache never read twice per copy: `FurBinding`, shared by every fur reading the same groom file with the same rest skin and skin topology (`bicycles:groom_reads` 1 for five stoats, `FurHerdTest`).
 - [x] Built in Gaffer (a TimeWarp, Prune, Rename and Transform per copy, merged).

@@ -374,7 +374,13 @@ def main():
                     help="also write the groom alone (.bfur) for hosts that bring their own skin, such as "
                          "Gaffer: in the skin's object space, bound to the triangles in the order Gaffer "
                          "renders them")
+    ap.add_argument("--no-fur", action="store_true",
+                    help="write the camera and the meshes (with their motion steps) without fur: a copy of "
+                         "the character at another frame for bicycles_alabtest --herd-input, whose fur is "
+                         "made from the main file's groom (plan item 5)")
     a = ap.parse_args()
+    if a.no_fur and a.groom_output:
+        ap.error("--no-fur writes no groom: leave out --groom-output")
     frame = a.frame
     if a.motion_steps != 0 and (a.motion_steps < 3 or a.motion_steps > 129 or a.motion_steps % 2 == 0):
         ap.error("--motion-steps must be 0, or odd from 3 to 129")
@@ -384,7 +390,8 @@ def main():
     for name, value in (("--frame", frame), ("--bind-frame", a.bind_frame)):
         if value is not None and not (math.isfinite(value) and value >= 0 and value == int(value)):
             ap.error("%s must be a whole frame number, 0 or more" % name)
-    check_fur_frames(a.fur, sorted({frame, frame if a.bind_frame is None else a.bind_frame}))
+    if not a.no_fur:
+        check_fur_frames(a.fur, sorted({frame, frame if a.bind_frame is None else a.bind_frame}))
 
     cam_stage = Usd.Stage.Open(a.camera)
     cam_prim = cam_stage.GetPrimAtPath(CAMERA)
@@ -462,6 +469,12 @@ def main():
 
     bind_frame = frame if a.bind_frame is None else a.bind_frame
     bind_m = skin_m
+    if a.no_fur:
+        write_scene(a.output, frame, bind_frame, cam_m, cam, meshes, times, a.shutter, cam_motion, mesh_motion,
+                    np.zeros(0, np.int32), np.zeros((0, 3), np.float32), np.zeros(0, np.float32),
+                    np.zeros((0, 3), np.float32), np.zeros(0, np.int32), np.zeros((0, 2), np.float32), None, None)
+        print("meshes %d, no fur -> %s" % (len(meshes), a.output))
+        return
     if bind_frame == frame:
         out_counts, world_pts, cr_w = read_fur(a.fur, frame, skin_m, a.strand_step)
         reference = None
@@ -523,7 +536,26 @@ def main():
             root_colour = sample_udim(a.texture, uv, tmp)
         print("strand colour mean", root_colour.mean(0))
 
-    with open(a.output, "wb") as f:
+    write_scene(a.output, frame, bind_frame, cam_m, cam, meshes, times, a.shutter, cam_motion, mesh_motion,
+                out_counts, world_pts, radii, root_colour, root_tri, root_bary, skin_rest, reference)
+    print("meshes %d, strands %d, points %d -> %s" % (len(meshes), len(out_counts), len(world_pts), a.output))
+
+    if a.groom_output:
+        if skin_orientation == "leftHanded":
+            sys.exit("--groom-output: left-handed skins are not handled")
+        # Back from world space to the skin's object space at the bind frame.
+        inv = np.linalg.inv(bind_m)
+        local_pts = to_world(world_pts, inv)
+        local_rest = to_world(skin_P, inv)
+        cortex_tri = cortex_triangle_order(skin_counts)[root_tri]
+        write_bfur(a.groom_output, out_counts, local_pts, radii, root_colour, cortex_tri, root_bary, local_rest)
+        print("groom: strands %d, points %d -> %s" % (len(out_counts), len(local_pts), a.groom_output))
+
+
+def write_scene(path, frame, bind_frame, cam_m, cam, meshes, times, shutter, cam_motion, mesh_motion,
+                out_counts, world_pts, radii, root_colour, root_tri, root_bary, skin_rest, reference):
+    """Writes the .balb file (version 3 with motion steps, else 2)."""
+    with open(path, "wb") as f:
         f.write(b"BALB")
         f.write(struct.pack("<II", 3 if times else 2, int(frame)))
         f.write(struct.pack("<16d", *cam_m.flatten()))
@@ -559,24 +591,12 @@ def main():
             f.write(struct.pack("<Q", len(reference)))
             f.write(np.ascontiguousarray(reference, dtype="<f4").tobytes())
         if times:
-            f.write(struct.pack("<If", len(times), a.shutter))
+            f.write(struct.pack("<If", len(times), shutter))
             for cm in cam_motion:
                 f.write(struct.pack("<16d", *cm.flatten()))
             for steps in mesh_motion:
                 for st in steps:
                     f.write(np.ascontiguousarray(st, dtype="<f4").tobytes())
-    print("meshes %d, strands %d, points %d -> %s" % (len(meshes), len(out_counts), len(world_pts), a.output))
-
-    if a.groom_output:
-        if skin_orientation == "leftHanded":
-            sys.exit("--groom-output: left-handed skins are not handled")
-        # Back from world space to the skin's object space at the bind frame.
-        inv = np.linalg.inv(bind_m)
-        local_pts = to_world(world_pts, inv)
-        local_rest = to_world(skin_P, inv)
-        cortex_tri = cortex_triangle_order(skin_counts)[root_tri]
-        write_bfur(a.groom_output, out_counts, local_pts, radii, root_colour, cortex_tri, root_bary, local_rest)
-        print("groom: strands %d, points %d -> %s" % (len(out_counts), len(local_pts), a.groom_output))
 
 
 def write_bfur(path, counts, pts, radii, colour, tri, bary, skin_rest):
