@@ -46,6 +46,28 @@ size_t spill_size(const void *ptr);
 /* Release an allocation of either kind. Does nothing for pointers it does not own. */
 void spill_free(void *ptr);
 
+/* Plan item 0: while one of these is alive on a thread, allocations made on
+ * that thread through GuardedAllocator (util_spill_try_alloc) from `min_size`
+ * bytes up, rather than from the governor's spill size, are their own
+ * mappings: file-backed when they do not fit the budget, else movable to disk
+ * later. FurProcedural holds one while it makes a fur's keys, so a fur's many
+ * chunk buffers, each below the spill size, can go to disk when the next fur
+ * (a herd's next copy) needs the room. Nests; the smallest size wins. */
+class SpillMinSizeScope {
+ public:
+  explicit SpillMinSizeScope(size_t min_size);
+  ~SpillMinSizeScope();
+  SpillMinSizeScope(const SpillMinSizeScope &) = delete;
+  SpillMinSizeScope &operator=(const SpillMinSizeScope &) = delete;
+
+ private:
+  size_t previous_;
+};
+
+/* The size from which allocations on this thread are their own mappings: the
+ * governor's spill size, or a smaller one a SpillMinSizeScope set. */
+size_t spill_min_size_on_this_thread();
+
 /* Bytes of movable allocations still in RAM. */
 size_t spill_movable_bytes();
 

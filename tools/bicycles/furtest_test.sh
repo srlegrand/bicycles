@@ -677,10 +677,14 @@ if command -v oiiotool >/dev/null; then
   check share_ladder_spill_same_picture 0 "${RUN[@]}" oiiotool "$OUT/share_ladder_spill.png" \
     "$OUT/share_ladder_spill_copied_roomier.png" --fail 0 --diff
 fi
-check share_ladder_spill_tiny 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.4 \
+# 0.35 GB: at 0.4 GB whether the linear curves rung still fits after 2 motion
+# keys depended on timing on a 2-core box (it rendered in 4 of 6 runs with the
+# build before 24/12/2026 and in 1 of 3 after); at 0.35 GB it stops after 2
+# motion keys in every run (6 of 6, 24/12/2026).
+check share_ladder_spill_tiny 2 "${SCRATCHED[@]}" BICYCLES_MEMORY_CAP_GB=0.35 \
   "$BIN" "${LIN20[@]}" --hair-shape ribbon --output "$OUT/x.png" "${R[@]}"
 check_log share_ladder_spill_tiny "^Error: "
-check_peak share_ladder_spill_tiny 0.4
+check_peak share_ladder_spill_tiny 0.35
 # 0.85 GB: since the keys are freed before the BVH build (plan item 4 slice 2)
 # the fur fits 0.9 GB with 7 of 20 chunks linear (3 of 3 runs, 19/12/2026).
 check share_ladder_few_linear 2 "${NOSCRATCH[@]}" BICYCLES_MEMORY_CAP_GB=0.85 \

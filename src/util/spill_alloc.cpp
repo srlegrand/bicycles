@@ -484,10 +484,30 @@ size_t spill_migrate(const size_t want, std::string *r_reason)
 
 #endif
 
+/* 0: no SpillMinSizeScope on this thread. */
+static thread_local size_t spill_min_size_override = 0;
+
+SpillMinSizeScope::SpillMinSizeScope(const size_t min_size) : previous_(spill_min_size_override)
+{
+  const size_t size = std::max(min_size, size_t(1));
+  spill_min_size_override = previous_ == 0 ? size : std::min(previous_, size);
+}
+
+SpillMinSizeScope::~SpillMinSizeScope()
+{
+  spill_min_size_override = previous_;
+}
+
+size_t spill_min_size_on_this_thread()
+{
+  const size_t governor_min = MemoryGovernor::instance().spill_min_size();
+  return spill_min_size_override == 0 ? governor_min : std::min(governor_min, spill_min_size_override);
+}
+
 void *util_spill_try_alloc(const size_t size)
 {
   MemoryGovernor &governor = MemoryGovernor::instance();
-  if (size < governor.spill_min_size()) {
+  if (size < spill_min_size_on_this_thread()) {
     return nullptr;
   }
   if (!governor.fits_in_ram(size)) {

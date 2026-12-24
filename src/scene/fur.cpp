@@ -49,6 +49,15 @@ static FurGroomLoader &fur_groom_loader()
 /* Groom files read (plan item 5, fur_num_groom_reads). */
 static std::atomic<size_t> fur_groom_reads{0};
 
+/* Plan item 0: the size from which a fur's chunk buffers are their own
+ * mappings (file-backed or movable to disk), below the governor's spill size:
+ * a chunk's buffer at one motion step is tens of MB, under the 64 MB a buffer
+ * needs to move by default, and a herd holds many of them at once. */
+static size_t fur_key_spill_min_size()
+{
+  return std::min(MemoryGovernor::instance().spill_min_size(), size_t(4) << 20);
+}
+
 void fur_register_groom_loader(FurGroomLoader loader)
 {
   fur_groom_loader() = loader;
@@ -1163,6 +1172,10 @@ void FurProcedural::generate(Scene *scene, Progress &progress)
   num_strands_rendered_ = 0;
   num_chunks_linear_ = 0;
   num_strands_linear_ = 0;
+  /* Plan item 0: the chunks' buffers are their own mappings from a few MB up,
+   * not only from the spill size: file-backed when they do not fit, else
+   * movable, so the next fur (a herd's next copy) can move them to disk. */
+  const SpillMinSizeScope chunk_buffers_movable(fur_key_spill_min_size());
   for (Chunk &chunk : chunks_) {
     Hair *hair = chunk.hair;
     chunk.measured = false;
@@ -1385,7 +1398,11 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
                                          const bool spill_usable,
                                          const int lod_level) const
 {
-  const size_t spill_min = MemoryGovernor::instance().spill_min_size();
+  /* The chunks' own buffers are their own mappings from fur_key_spill_min_size()
+   * up (generate holds a SpillMinSizeScope while it makes them); the scene's
+   * curve key table from the governor's spill size. */
+  const size_t spill_min = fur_key_spill_min_size();
+  const size_t table_spill_min = MemoryGovernor::instance().spill_min_size();
   /* Bytes of one buffer that stay in RAM. Attribute buffers carry 4 bytes of
    * padding for Embree (see attribute_alloc_bytes in scene/attribute.cpp). */
   auto in_ram = [&](const size_t bytes) -> size_t {
@@ -1450,7 +1467,7 @@ size_t FurProcedural::ram_bytes_for_keys(const int attr_steps,
   if (!curve_key_table_dropped_) {
     table_bytes = table_bytes > table_bytes_freed_ ? table_bytes - table_bytes_freed_ : 0;
   }
-  return total + in_ram(table_bytes);
+  return total + ((spill_usable && table_bytes >= table_spill_min) ? 0 : table_bytes);
 }
 
 bool FurProcedural::fit_keys_in_budget(const int skin_time_steps,
