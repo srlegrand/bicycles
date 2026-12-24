@@ -6,6 +6,12 @@ Test renders use Netflix Animation Studios' [ALab](https://dpel.aswf.io/alab/) p
 
 ## Test renders
 
+### The herd under a 2 GiB limit, standalone, against stock Cycles 5.2.0 (24/12/2026)
+
+![Five ALab stoats side by side, each reading the walk 7 frames after the one before, each with its full fur and motion blur, rendered by Bicycles under a 2 GiB cgroup memory limit](herd_bicycles_5_stoats_2gib.png)
+
+`bicycles_alabtest` with `--herd-input` four times (the stoat at frames 1037, 1044, 1051 and 1031 without fur, beside the main file at frame 1030 bound at 1024), 960 x 640 pixels, 16 samples, 3 motion steps over a 0.5 frame shutter, under a 2 GiB cgroup v1 memory limit, `BICYCLES_MEMORY_HEADROOM_GB=0.5`, a scratch directory on the same disk, Bicycles' defaults (spill only). Frame 1031 stands for 1058, 28 frames after 1030: the walk repeats every 27 frames and ALab's fur cache ends at 1057. 19,682,205 strands, every one rendered, the groom read and bound once for the five furs (`groom reads 1, 4 furs sharing`). Peak anonymous memory 1708 MiB, `Degradation: spill`, 1655 s on the 2-core box while a GafferBicycles build shared it. Stock Cycles 5.2.0, given one baked fur cache per stoat, is killed for lack of memory without a limit (the box's 5.8 GiB) and under 4, 3 and 2 GiB, while it loads the fur caches, so there is no stock picture to show. At 480 x 320 and 8 samples Bicycles renders the herd without a limit and under 4, 3, 2 and 1.5 GiB with the same pixels each time (`oiiotool --diff`), and stops with a clean error under 1 GiB. Before 24/12/2026 the same herd stopped with a clean error under 5, 4, 3 and 2 GiB: a fur's chunk buffers stayed in RAM (see `BICYCLES.md`). Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The herd: five ALab stoats, each at its own frame, through Gaffer (23/12/2026)
 
 ![Five ALab stoats side by side, each reading the animation 7 frames after the one before, each with its full fur and motion blur, rendered by Bicycles through Gaffer 1.7.7.0](herd_gaffer_5_stoats.png)
