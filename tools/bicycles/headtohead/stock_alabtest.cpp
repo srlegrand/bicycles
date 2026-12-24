@@ -820,6 +820,8 @@ int main(const int argc, const char **argv)
            double(rss_after_fur - min(rss_after_fur, rss_before_fur)) / double(1 << 20),
            double(peak.peak) / double(1 << 20),
            double(rss_before_fur) / double(1 << 20));
+    /* Written now, so a run killed for lack of memory shows how far it got. */
+    fflush(stdout);
     if (copy == 0) {
       for (Object *object : scene->objects) {
         if (object->get_geometry() == hair) {
