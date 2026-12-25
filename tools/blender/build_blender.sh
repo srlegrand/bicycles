@@ -114,4 +114,14 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja "${OPTS[@]}"
 [ $CONFIGURE_ONLY = 0 ] || { echo "Configured: $BUILD (build it with: ninja -C $BUILD install)"; exit 0; }
 JOBS=${JOBS:-$(nproc)}
 ninja -C "$BUILD" -j "$JOBS" install
+# Embree 4.4.1 (Blender's) with Bicycles' patch (plan item 0), built against
+# Blender's oneTBB without SYCL, in place of Blender's own libembree4: Embree's
+# blocks can then move to the scratch disk when RAM runs short. Blender's
+# precompiled SYCL part is left unused (CPU only).
+if ! nm -D "$BUILD/bin/lib/libembree4.so.4" 2>/dev/null | grep -q rtcBicyclesSetHostAllocator; then
+  TBB=$SRC/lib/linux_x64/tbb
+  JOBS=$JOBS EMBREE_VERSION=4.4.1 EMBREE_CMAKE_ARGS="-DEMBREE_GEOMETRY_INSTANCE_ARRAY=ON -DCMAKE_PREFIX_PATH=$TBB -DTBB_ROOT=$TBB" \
+    "$REPO/tools/bicycles/embree/build_embree.sh" "$WORK/embree" "$WORK/embree-4.4.1"
+  cp -P "$WORK"/embree/lib*/libembree4.so* "$BUILD/bin/lib/"
+fi
 echo "Built: $BUILD/bin/blender"

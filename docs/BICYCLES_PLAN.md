@@ -47,7 +47,8 @@ Status: in progress 25/12/2026 02:30 UTC. Slice 1 done 25/12/2026: `tools/blende
 - [x] Licence noted in `BICYCLES.md`: the custom Blender is GPL and used in-house; whoever gets a binary gets its source.
 - [x] projects.blender.org reachable from here on 25/12/2026: built from it.
 - [ ] The `blender/` addon frozen (no new features, its tests keep passing) until then.
-Open: the full build (without `--lite`) was not built here; instanced Fur objects are skipped with a warning; the viewport binds a `.balb` groom only at its bind frame; Blender's own Embree cannot move its blocks to disk, so under a 1.5 GB cap the stoat at every 8th strand stops with the memory report (the patched Embree of item 0 is not in this build yet).
+Slice 2 done 25/12/2026: the script builds Embree 4.4.1 with Bicycles' patch against Blender's oneTBB and puts it in place of Blender's Embree; the stoat at every 8th strand renders the same pixels under 1, 1.5 and 2.5 GB caps, every strand under 1.5 GB.
+Open: the full build (without `--lite`) was not built here; instanced Fur objects are skipped with a warning; the viewport binds a `.balb` groom only at its bind frame; under a 2.5 GB cap the full stoat stops with the memory report (an Embree block refused while that build was already putting blocks on disk, not yet understood), where under 1.5 GB it renders.
 
 ### 5. The herd: a heavier scene
 Status: in progress 24/12/2026 02:58 UTC. Slice 1 done 23/12/2026 (see Done): the herd through Gaffer. Slice 2 done 24/12/2026 (see Done): the herd and the shared-fur scene through `bicycles_alabtest` and stock Cycles given five baked fur caches, used in item 1. Left: the herd in item 4's custom Blender.

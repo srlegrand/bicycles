@@ -17,7 +17,8 @@
 # ALAB_DIR (default ~/Software/alab), from tools/bicycles/alab_prepare.sh.
 # SIZE (default 320), SAMPLES (default 4) and STRAND_STEP (default 8) set the
 # wrong-way renders; the full render is at FULL_SIZE (default 640) and
-# FULL_SAMPLES (default 16) with every strand.
+# FULL_SAMPLES (default 16) with every strand, then under FULL_CAPS (GB,
+# default 2.5); CAPS (default 1 1.5 2.5) are the caps of the quick render.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tools/bicycles/blender_env.sh"
@@ -91,7 +92,7 @@ render empty_groom empty_groom "$SIZE" "$SAMPLES" "$STRAND_STEP"; check empty_gr
 
 # Spilling under a memory cap keeps the picture: the same pixels as without it.
 mkdir -p "$OUT/scratch"
-for cap in ${CAPS:-1.5 2.5 3.5}; do
+for cap in ${CAPS:-1 1.5 2.5}; do
   render "cap_$cap" full "$SIZE" "$SAMPLES" "$STRAND_STEP" BICYCLES_MEMORY_CAP_GB=$cap BICYCLES_SCRATCH="$OUT/scratch" \
     BICYCLES_MEMORY_HEADROOM_GB=${BICYCLES_MEMORY_HEADROOM_GB:-0.5}
   code=$(cat "$OUT/cap_$cap.code")
@@ -129,5 +130,24 @@ fi
 
 # The full stoat, every strand, with motion blur: the picture.
 render full full "$FULL_SIZE" "$FULL_SAMPLES" 1; check full ""
+# Every strand under memory caps: the same pixels as without one, or the memory report.
+for cap in ${FULL_CAPS:-2.5}; do
+  render "full_cap_$cap" full "$FULL_SIZE" "$FULL_SAMPLES" 1 BICYCLES_MEMORY_CAP_GB=$cap BICYCLES_SCRATCH="$OUT/scratch" \
+    BICYCLES_MEMORY_HEADROOM_GB=${BICYCLES_MEMORY_HEADROOM_GB:-0.5}
+  code=$(cat "$OUT/full_cap_$cap.code")
+  if [ "$code" = 0 ] && [ -f "$OUT/full_cap_$cap.png" ]; then
+    if oiiotool "$OUT/full.png" "$OUT/full_cap_$cap.png" --diff >/dev/null 2>&1; then
+      echo "ok   full_cap_$cap: every strand, same pixels as without the cap"
+    else
+      echo "FAIL full_cap_$cap: pixels differ from the render without the cap"
+      FAILED=1
+    fi
+  elif grep -q "The picture is kept" "$OUT/full_cap_$cap.log"; then
+    echo "ok   full_cap_$cap: stopped with the memory report, no picture changed"
+  else
+    echo "FAIL full_cap_$cap: exit $code without the memory report (log: $OUT/full_cap_$cap.log)"
+    FAILED=1
+  fi
+done
 [ $FAILED = 0 ] && echo "All custom Blender tests passed: $OUT" || echo "Some custom Blender tests failed: $OUT"
 exit $FAILED
