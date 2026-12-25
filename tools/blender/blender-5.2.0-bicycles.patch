@@ -1,0 +1,561 @@
+Bicycles: Blender 5.2.0's Cycles integration driving Bicycles (plan item 4).
+Applies to Blender's v5.2.0 tag after Bicycles' changes to Cycles (src/ here)
+are applied to intern/cycles; tools/blender/build_blender.sh does both.
+Fur objects (Empties with Fur settings) become FurProcedurals in Cycles' sync
+(intern/cycles/blender/fur.cpp), and Bicycles' C++ namespace is ccl.
+SPDX-License-Identifier: Apache-2.0 (this patch, as Bicycles; the Blender it
+builds is GPL).
+
+--- a/intern/cycles/CMakeLists.txt
++++ b/intern/cycles/CMakeLists.txt
+@@ -2,6 +2,12 @@
+ #
+ # SPDX-License-Identifier: Apache-2.0
+ 
++# Bicycles: its C++ namespace (CYCLES_NAMESPACE in Bicycles' own CMakeLists.txt)
++# is ccl inside Blender, as Blender's Cycles.
++if(NOT DEFINED CYCLES_NAMESPACE)
++  set(CYCLES_NAMESPACE ccl)
++endif()
++
+ # Standalone or with Blender
+ if(NOT WITH_BLENDER)
+   set(CYCLES_INSTALL_PATH ${CMAKE_INSTALL_PREFIX})
+--- a/intern/cycles/blender/CMakeLists.txt
++++ b/intern/cycles/blender/CMakeLists.txt
+@@ -16,6 +16,7 @@
+   camera.cpp
+   device.cpp
+   display_driver.cpp
++  fur.cpp
+   image.cpp
+   implicit_sharing.cpp
+   geometry.cpp
+@@ -65,6 +66,7 @@
+   PRIVATE bf::nodes
+   PRIVATE bf::nodes::shader
+   PRIVATE bf::render
++  PRIVATE bicycles_alabfile
+   PRIVATE cycles_bvh
+   PRIVATE cycles_device
+   PRIVATE cycles_graph
+@@ -85,6 +87,7 @@
+   addon/__init__.py
+   addon/camera.py
+   addon/engine.py
++  addon/fur.py
+   addon/maketx.py
+   addon/operators.py
+   addon/osl.py
+--- a/intern/cycles/blender/addon/__init__.py
++++ b/intern/cycles/blender/addon/__init__.py
+@@ -154,6 +154,9 @@
+     ui.register()
+     operators.register()
+     presets.register()
++    # Bicycles: Fur objects.
++    from . import fur
++    fur.register()
+ 
+     for cls in classes:
+         register_class(cls)
+@@ -170,6 +173,8 @@
+     from . import properties
+     from . import presets
+ 
++    from . import fur
++    fur.unregister()
+     bpy.app.handlers.version_update.remove(version_update.do_versions)
+ 
+     for cmd in cli_commands:
+Binary files ref/intern/cycles/blender/addon/__pycache__/fur.cpython-313.pyc and blender-src/intern/cycles/blender/addon/__pycache__/fur.cpython-313.pyc differ
+--- /dev/null
++++ b/intern/cycles/blender/addon/fur.py
+@@ -0,0 +1,93 @@
++# SPDX-FileCopyrightText: 2026 Bicycles authors
++#
++# SPDX-License-Identifier: Apache-2.0
++
++"""Bicycles: Fur objects in Blender's own Cycles. An Empty whose Fur settings
++are enabled renders a groom bound to its skin mesh; Cycles' sync makes it a
++FurProcedural (intern/cycles/blender/fur.cpp). The settings are the Bicycles
++Blender addon's, with the same names, so its scenes open here unchanged."""
++
++import bpy
++from bpy.props import (
++    BoolProperty,
++    FloatProperty,
++    FloatVectorProperty,
++    IntProperty,
++    PointerProperty,
++    StringProperty,
++)
++from bpy.types import Panel
++
++
++def _poll_skin(self, obj):
++    return obj.type == 'MESH'
++
++
++class BicyclesFurSettings(bpy.types.PropertyGroup):
++    enabled: BoolProperty(name="Fur", default=False,
++                          description="This Empty is a Bicycles Fur object: a groom bound to a skin mesh at "
++                                      "render time")
++    filepath: StringProperty(
++        name="Groom", subtype='FILE_PATH',
++        description="Groom file. Test grooms from tools/bicycles/alab_export.py (.balb) are bound here with "
++                    "the test-only closest-point binding; the USD groom reader waits for the binding schema")
++    prim_path: StringProperty(name="Prim Path", description="Groom prim in a USD groom file")
++    skin: PointerProperty(name="Skin", type=bpy.types.Object, poll=_poll_skin,
++                          description="Mesh the groom is bound to. Without one the fur is left out with a "
++                                      "warning")
++    strand_step: IntProperty(name="Strand Step", default=1, min=1, max=1 << 20,
++                             description="Keep every Nth strand, for quick looks")
++    radius_scale: FloatProperty(name="Radius Scale", default=1.0, min=0.0)
++    chunk: IntProperty(name="Strands per Chunk", default=500000, min=1000,
++                       description="Strands per Bicycles hair node; each chunk has its own BVH")
++    color: FloatVectorProperty(name="Colour", subtype='COLOR', size=3, default=(1.0, 1.0, 1.0), min=0.0,
++                               description="Fur colour, times the groom's strand colours when it has them")
++    roughness: FloatProperty(name="Roughness", default=1.0, min=0.0, max=1.0)
++    material: PointerProperty(name="Material", type=bpy.types.Material,
++                              description="Material of the fur, from its node tree (Principled Hair BSDF, "
++                                          "Attribute strand_color, Hair Info and so on). Without one the fur "
++                                          "takes Colour and Roughness")
++
++
++class CYCLES_OBJECT_PT_bicycles_fur(Panel):
++    bl_label = "Fur"
++    bl_space_type = "PROPERTIES"
++    bl_region_type = "WINDOW"
++    bl_context = "object"
++    COMPAT_ENGINES = {'CYCLES'}
++
++    @classmethod
++    def poll(cls, context):
++        return context.engine in cls.COMPAT_ENGINES and context.object and context.object.type == 'EMPTY'
++
++    def draw_header(self, context):
++        self.layout.prop(context.object.bicycles_fur, "enabled", text="")
++
++    def draw(self, context):
++        layout = self.layout
++        layout.use_property_split = True
++        fur = context.object.bicycles_fur
++        layout.active = fur.enabled
++        layout.prop(fur, "filepath")
++        layout.prop(fur, "prim_path")
++        layout.prop(fur, "skin")
++        layout.prop(fur, "material")
++        col = layout.column()
++        col.active = fur.material is None
++        col.prop(fur, "color")
++        col.prop(fur, "roughness")
++        layout.prop(fur, "strand_step")
++        layout.prop(fur, "radius_scale")
++        layout.prop(fur, "chunk")
++
++
++def register():
++    bpy.utils.register_class(BicyclesFurSettings)
++    bpy.utils.register_class(CYCLES_OBJECT_PT_bicycles_fur)
++    bpy.types.Object.bicycles_fur = PointerProperty(type=BicyclesFurSettings)
++
++
++def unregister():
++    del bpy.types.Object.bicycles_fur
++    bpy.utils.unregister_class(CYCLES_OBJECT_PT_bicycles_fur)
++    bpy.utils.unregister_class(BicyclesFurSettings)
+--- /dev/null
++++ b/intern/cycles/blender/fur.cpp
+@@ -0,0 +1,302 @@
++/* SPDX-FileCopyrightText: 2026 Bicycles authors
++ *
++ * SPDX-License-Identifier: Apache-2.0 */
++
++/* Bicycles: Fur objects in Blender's own Cycles sync (plan item 4).
++ *
++ * A Fur object is an Empty whose `bicycles_fur` settings (registered by the
++ * Cycles addon, the same settings as the Bicycles Blender addon's Fur objects)
++ * name a groom file, a skin mesh and a material. Each one becomes a
++ * FurProcedural placed on the skin's Cycles object; all fur work (binding,
++ * deforming at every motion step, chunks, spilling to disk) happens there, as
++ * from Gaffer and standalone.
++ *
++ * Test grooms written by tools/bicycles/alab_export.py (.balb) are bound here
++ * to the skin with the test-only closest-point binding, from the skin at the
++ * groom's bind frame; it is not the production binding schema. Other files go
++ * through the groom loader FurProcedural has registered. A Fur object without
++ * a skin, or with an empty groom, renders without fur and logs a warning, as
++ * FurProcedural does from every host. */
++
++#include "blender/sync.h"
++#include "blender/util.h"
++
++#include "app/alab_file.h"
++
++#include "scene/fur.h"
++#include "scene/mesh.h"
++#include "scene/object.h"
++#include "scene/scene.h"
++#include "scene/shader.h"
++#include "scene/shader_graph.h"
++#include "scene/shader_nodes.h"
++
++#include "util/log.h"
++#include "util/string.h"
++
++#include "BKE_lib_id.hh"
++#include "BKE_object.hh"
++
++#include "DEG_depsgraph_query.hh"
++
++#include "DNA_material_types.h"
++#include "DNA_mesh_types.h"
++#include "DNA_object_types.h"
++
++#include "RE_engine.h"
++#include "RNA_access.hh"
++
++CCL_NAMESPACE_BEGIN
++
++/* A Fur object that cannot be bound renders without fur, with a warning in
++ * the log and in Blender's status bar, as a missing skin does. */
++static void fur_report(blender::RenderEngine *b_engine, const string &message)
++{
++  LOG_BICYCLES_WARNING << message << ", rendering without fur";
++  RE_engine_report(b_engine, 1 << 4 /* RPT_WARNING */, (message + ", rendering without fur").c_str());
++}
++
++static bool fur_settings(blender::Object &b_ob, blender::PointerRNA &r_fur)
++{
++  if (b_ob.type != blender::OB_EMPTY) {
++    return false;
++  }
++  blender::PointerRNA ptr = RNA_id_pointer_create(&b_ob.id);
++  blender::PropertyRNA *prop = RNA_struct_find_property(&ptr, "bicycles_fur");
++  if (prop == nullptr) {
++    return false;
++  }
++  r_fur = RNA_property_pointer_get(&ptr, prop);
++  return r_fur.data != nullptr && RNA_boolean_get(&r_fur, "enabled");
++}
++
++void BlenderSync::sync_fur_object(blender::Object &b_ob, const bool is_instance)
++{
++  blender::PointerRNA fur;
++  if (!fur_settings(b_ob, fur)) {
++    return;
++  }
++  if (is_instance) {
++    /* Instanced Fur objects (a furred character as a collection instance)
++     * are not followed yet: the fur of the original object renders. */
++    LOG_BICYCLES_WARNING << "Fur " << BKE_id_name(b_ob.id)
++                << ": instances of Fur objects are not rendered by this build yet";
++    return;
++  }
++  fur_objects.push_back(&b_ob);
++}
++
++/* The fur's material when the Fur object names none: the groom's strand
++ * colour times the Fur object's colour into a Principled BSDF, as the
++ * Bicycles addon. */
++static Shader *fur_default_shader(Scene *scene,
++                                  const string &name,
++                                  const float3 color,
++                                  const float roughness)
++{
++  Shader *shader = scene->create_node<Shader>();
++  shader->name = ustring(name);
++  unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
++  AttributeNode *attr = graph->create_node<AttributeNode>();
++  attr->set_attribute(ustring("strand_color"));
++  VectorMathNode *mul = graph->create_node<VectorMathNode>();
++  mul->set_math_type(NODE_VECTOR_MATH_MULTIPLY);
++  mul->set_vector2(color);
++  PrincipledBsdfNode *bsdf = graph->create_node<PrincipledBsdfNode>();
++  bsdf->set_roughness(roughness);
++  graph->connect(attr->output("Color"), mul->input("Vector1"));
++  graph->connect(mul->output("Vector"), bsdf->input("Base Color"));
++  graph->connect(bsdf->output("BSDF"), graph->output()->input("Surface"));
++  shader->set_graph(std::move(graph));
++  shader->tag_update(scene);
++  return shader;
++}
++
++void BlenderSync::sync_furs(blender::View3D *b_v3d)
++{
++  fur_rests.clear();
++  for (blender::Object *b_ob : fur_objects) {
++    blender::PointerRNA s;
++    fur_settings(*b_ob, s);
++    const string name = BKE_id_name(b_ob->id);
++    const string path = blender_absolute_path(*b_data, &b_ob->id, get_string(s, "filepath"));
++    blender::PointerRNA skin_ptr = RNA_pointer_get(&s, "skin");
++    blender::Object *b_skin = static_cast<blender::Object *>(skin_ptr.data);
++    blender::PointerRNA mat_ptr = RNA_pointer_get(&s, "material");
++    blender::Material *b_mat = static_cast<blender::Material *>(mat_ptr.data);
++
++    void *key = b_ob;
++    Procedural *existing = procedural_map.find(key);
++    const bool recalc = existing == nullptr || object_map.check_recalc(&b_ob->id) ||
++                        (b_skin && object_map.check_recalc(&b_skin->id)) ||
++                        (b_mat && shader_map.check_recalc(&b_mat->id));
++    if (existing != nullptr && !recalc) {
++      procedural_map.used(existing);
++      continue;
++    }
++    /* New, or its settings, skin or material changed: set again from the
++     * settings as they are now. */
++    FurProcedural *fur;
++    if (existing != nullptr) {
++      fur = static_cast<FurProcedural *>(existing);
++      procedural_map.used(existing);
++    }
++    else {
++      fur = scene->create_node<FurProcedural>();
++      procedural_map.add(key, fur);
++    }
++    fur->name = ustring(name);
++    fur->set_strands_per_chunk(max(1000, get_int(s, "chunk")));
++    fur->set_radius_scale(get_float(s, "radius_scale"));
++
++    /* The skin's Cycles object, synced above. */
++    Object *skin_object = nullptr;
++    if (b_skin != nullptr) {
++      skin_object = object_map.find(ObjectKey(b_skin, nullptr, b_skin, false));
++    }
++    if (skin_object != nullptr && skin_object->get_geometry() != nullptr &&
++        skin_object->get_geometry()->is_mesh())
++    {
++      fur->set_skin_object(skin_object);
++    }
++    else if (b_skin != nullptr) {
++      LOG_BICYCLES_WARNING << "Fur " << name << ": its skin " << BKE_id_name(b_skin->id)
++                  << " is not a rendered mesh";
++      skin_object = nullptr;
++    }
++
++    /* Material. */
++    Shader *shader = (b_mat != nullptr) ? shader_map.find(&b_mat->id) : nullptr;
++    if (shader == nullptr) {
++      const float3 color = get_float3(s, "color");
++      const float roughness = get_float(s, "roughness");
++      auto it = fur_shaders.find(key);
++      if (it == fur_shaders.end()) {
++        shader = fur_default_shader(scene, name, color, roughness);
++        fur_shaders[key] = shader;
++      }
++      else {
++        shader = it->second;
++      }
++    }
++    fur->set_shader(shader);
++
++    if (!path.empty() && !string_endswith(string_to_lower(path), ".balb")) {
++      /* Through the loader FurProcedural has registered. */
++      fur->set_filepath(ustring(path));
++      fur->set_prim_path(ustring(get_string(s, "prim_path")));
++      continue;
++    }
++    /* No groom until one is bound: a Fur object without a groom file, or one
++     * that cannot be bound, renders without fur and FurProcedural warns, as
++     * default Cycles does with missing data. */
++    fur->set_groom(FurGroom());
++    if (path.empty()) {
++      continue;
++    }
++    if (skin_object == nullptr) {
++      /* Nothing to bind to: FurProcedural warns and renders without fur. */
++      continue;
++    }
++    ExportFile header;
++    string error;
++    if (!read_file(path, header, error, true)) {
++      fur_report(b_engine, "Fur " + name + ": " + error);
++      continue;
++    }
++    FurRest r;
++    r.fur = fur;
++    r.b_skin = b_skin;
++    r.skin_mesh = static_cast<Mesh *>(skin_object->get_geometry());
++    r.path = path;
++    r.name = name;
++    r.strand_step = max(1, get_int(s, "strand_step"));
++    r.bind_frame = int(header.bind_frame ? header.bind_frame : header.frame);
++    if (b_v3d != nullptr) {
++      /* The viewport cannot change frame: it binds at the current frame
++       * only. */
++      if (r.bind_frame != b_scene->r.cfra) {
++        LOG_BICYCLES_WARNING << "Fur " << name << ": its groom is bound at frame " << r.bind_frame
++                    << "; the viewport shows its fur at that frame only";
++        continue;
++      }
++      vector<float3> rest;
++      const packed_float3 *P = r.skin_mesh->get_position();
++      rest.assign(P, P + r.skin_mesh->num_verts());
++      bind_fur(r, rest);
++    }
++    else {
++      fur_rests.push_back(std::move(r));
++    }
++  }
++  fur_objects.clear();
++}
++
++void BlenderSync::bind_fur(FurRest &r, const vector<float3> &rest)
++{
++  ExportFile e;
++  FurGroom groom;
++  string error;
++  const array<int> &t = r.skin_mesh->get_triangles();
++  const vector<int> tris(t.begin(), t.end());
++  if (!read_file(r.path, e, error) || !groom_for_skin(e, rest, tris, r.strand_step, groom, error))
++  {
++    fur_report(b_engine, "Fur " + r.name + ": " + error);
++    return;
++  }
++  r.fur->set_groom(std::move(groom));
++}
++
++void BlenderSync::sync_fur_rests(blender::Depsgraph &b_depsgraph,
++                                 void **python_thread_state,
++                                 const float centre_time)
++{
++  if (fur_rests.empty()) {
++    return;
++  }
++  /* Rest pose: each skin at its groom's bind frame, in its own space, read
++   * as the motion steps are, by changing frame. */
++  set<int> frames;
++  for (const FurRest &r : fur_rests) {
++    frames.insert(r.bind_frame);
++  }
++  for (const int frame : frames) {
++    python_thread_state_restore(python_thread_state);
++    RE_engine_frame_set(b_engine, frame, 0.0f);
++    python_thread_state_save(python_thread_state);
++    for (FurRest &r : fur_rests) {
++      if (r.bind_frame != frame || progress.get_cancel()) {
++        continue;
++      }
++      const blender::Object *b_eval = DEG_get_evaluated(&b_depsgraph, DEG_get_original(r.b_skin));
++      const blender::Mesh *b_mesh = b_eval ? BKE_object_get_evaluated_mesh(b_eval) : nullptr;
++      if (b_mesh == nullptr) {
++        fur_report(b_engine,
++                   string_printf("Fur %s: its skin has no mesh at frame %d", r.name.c_str(), frame));
++        continue;
++      }
++      const blender::Span<blender::float3> positions = b_mesh->vert_positions();
++      if (size_t(positions.size()) != r.skin_mesh->num_verts()) {
++        fur_report(b_engine, string_printf(
++            "Fur %s: its skin has %zu vertices at frame %d and %zu at the frame rendered",
++            r.name.c_str(),
++            size_t(positions.size()),
++            frame,
++            r.skin_mesh->num_verts()));
++        continue;
++      }
++      vector<float3> rest(positions.size());
++      for (size_t i = 0; i < rest.size(); i++) {
++        rest[i] = make_float3(positions[i].x, positions[i].y, positions[i].z);
++      }
++      bind_fur(r, rest);
++    }
++  }
++  fur_rests.clear();
++  const int frame = int(floorf(centre_time));
++  python_thread_state_restore(python_thread_state);
++  RE_engine_frame_set(b_engine, frame, centre_time - float(frame));
++  python_thread_state_save(python_thread_state);
++}
++
++CCL_NAMESPACE_END
+--- a/intern/cycles/blender/object.cpp
++++ b/intern/cycles/blender/object.cpp
+@@ -478,6 +478,7 @@
+     procedural_map.pre_sync();
+     particle_system_map.pre_sync();
+     motion_times.clear();
++    fur_objects.clear();
+   }
+   else {
+     geometry_motion_synced.clear();
+@@ -535,6 +536,10 @@
+ 
+     /* Object itself. */
+     if ((ob_visibility & blender::OB_VISIBLE_SELF) != 0) {
++      /* Bicycles: Fur objects, made once their skins are synced. */
++      if (!motion) {
++        sync_fur_object(*b_ob, deg_iter_data.dupli_object_current != nullptr);
++      }
+       sync_object(b_view_layer,
+                   *b_ob,
+                   deg_iter_data,
+@@ -572,6 +577,9 @@
+     /* After object for world_use_portal. */
+     sync_background_light(b_screen, b_v3d);
+ 
++    /* Bicycles: Fur objects on the skins synced above. */
++    sync_furs(b_v3d);
++
+     /* Handle removed data and modified pointers, as this may free memory, delete Nodes in the
+      * right order to ensure that dependent data is freed after their users. Objects should be
+      * freed before particle systems and geometries. */
+@@ -635,6 +643,11 @@
+     return;
+   }
+ 
++  /* Bicycles: Fur objects bound to their skins at their grooms' bind frames. */
++  sync_fur_rests(b_depsgraph,
++                 python_thread_state,
++                 float(frame_center) + subframe_center + frame_center_delta);
++
+   if (scene->need_motion() == Scene::MOTION_NONE) {
+     return;
+   }
+--- a/intern/cycles/blender/sync.h
++++ b/intern/cycles/blender/sync.h
+@@ -29,6 +29,7 @@
+ class BlenderViewportParameters;
+ class Camera;
+ class Film;
++class FurProcedural;
+ class Hair;
+ class Light;
+ class Mesh;
+@@ -168,6 +169,23 @@
+                       bool show_lights,
+                       BlenderObjectCulling &culling,
+                       TaskPool *geom_task_pool);
++  /* Bicycles: Fur objects (fur.cpp). */
++  struct FurRest {
++    FurProcedural *fur = nullptr;
++    blender::Object *b_skin = nullptr;
++    Mesh *skin_mesh = nullptr;
++    string path;
++    string name;
++    int strand_step = 1;
++    int bind_frame = 0;
++  };
++  void sync_fur_object(blender::Object &b_ob, bool is_instance);
++  void sync_furs(blender::View3D *b_v3d);
++  void sync_fur_rests(blender::Depsgraph &b_depsgraph,
++                      void **python_thread_state,
++                      float centre_time);
++  void bind_fur(FurRest &r, const vector<float3> &rest);
++
+   void sync_object_motion_init(blender::Object &b_parent, blender::Object &b_ob, Object *object);
+ 
+   void sync_procedural(blender::Object &b_ob,
+@@ -260,6 +278,11 @@
+   blender::Vector<std::pair<std::string, int>> shader_view_layer_aovs;
+   id_map<ObjectKey, Object> object_map;
+   id_map<void *, Procedural> procedural_map;
++  /* Bicycles: Fur objects found in this sync, furs waiting for their skin's
++   * rest pose, and the default material of each Fur object without one. */
++  vector<blender::Object *> fur_objects;
++  vector<FurRest> fur_rests;
++  map<void *, Shader *> fur_shaders;
+   id_map<GeometryKey, Geometry> geometry_map;
+   id_map<ParticleSystemKey, ParticleSystem> particle_system_map;
+   set<Geometry *> geometry_synced;

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Opens stock Blender 5.2.0 with the Bicycles addon from blender/ and the ALab stoat
-# fur scene (frame 1030, fur bound at 1024, motion blur), ready to render (F12):
+# Opens Blender 5.2.0 with Bicycles and the ALab stoat fur scene (frame 1030, fur bound
+# at 1024, motion blur), ready to render (F12): the custom Blender build of plan item 4
+# (tools/blender/build_blender.sh: Bicycles in place of Blender's Cycles) when it is
+# there, else stock Blender 5.2.0 with the Bicycles addon from blender/:
 #   ./blender.sh [--render OUT.png] [--zoom Z] [--samples N] [--width N] [--percentage N] [--strand-step N]
 #                [--border MIN_X MAX_X MIN_Y MAX_Y [--crop]] [--tile-size N] [--fur-shader principled|hair] [--fur-grade]
 #                [--passes] [--cryptomatte] [--lightgroups] [--aovs] [--shadow-catcher] [--fast-gi] [--clay]
@@ -35,18 +37,27 @@
 #              (blender/tests/viewport_ui.sh: the test sphere, then the ALab stoat)
 # --render renders without the UI and quits; the other options go to blender/alab_scene.py.
 # ALab data: ALAB_DIR, default ~/Software/alab, filled by tools/bicycles/alab_prepare.sh.
-# Blender: BLENDER, build/blender-5.2.0-linux-x64 (./build.sh --blender), ~/Software/blender-5.2.0-linux-x64
-# or blender on the PATH.
+# Custom Blender: BICYCLES_BLENDER, ~/Software/blender-bicycles/build/bin/blender (build_blender.sh's default)
+# or build/blender-bicycles/build/bin/blender; --stock uses stock Blender with the addon even when it is there.
+# Stock Blender: BLENDER, build/blender-5.2.0-linux-x64 (./build.sh --blender), ~/Software/blender-5.2.0-linux-x64
+# or blender on the PATH. --test and --test-viewport run the addon's tests in stock Blender.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 . "$ROOT/tools/bicycles/blender_env.sh"
 ALAB_DIR=${ALAB_DIR:-$HOME/Software/alab}
 
-if ! find_blender "$ROOT"; then
+CUSTOM=0
+if [ "${1:-}" = --stock ]; then
+  shift
+elif [ "${1:-}" != --test ] && [ "${1:-}" != --test-viewport ] && find_custom_blender "$ROOT"; then
+  CUSTOM=1
+fi
+if [ $CUSTOM = 0 ] && ! find_blender "$ROOT"; then
   echo "Error: $(blender_missing_message)"
+  echo "Or build the custom Blender with Bicycles in place of Cycles: tools/blender/build_blender.sh"
   exit 1
 fi
-if ! ls "$ROOT"/blender/bicycles/lib/_bicycles.cpython-313*.so >/dev/null 2>&1; then
+if [ $CUSTOM = 0 ] && ! ls "$ROOT"/blender/bicycles/lib/_bicycles.cpython-313*.so >/dev/null 2>&1; then
   echo "Error: the Bicycles module is not built. Run ./build.sh, which builds it into blender/bicycles/lib."
   exit 1
 fi
@@ -82,5 +93,10 @@ BACKGROUND=()
 for a in "$@"; do
   [ "$a" = --render ] && BACKGROUND=(-b)
 done
+EXTRA=()
+if [ $CUSTOM = 1 ]; then
+  echo "Custom Blender build (Bicycles in place of Cycles): $BLENDER"
+  EXTRA=(--custom-blender)
+fi
 exec "$BLENDER" "${BACKGROUND[@]}" --factory-startup --python "$ROOT/blender/alab_scene.py" -- \
-  --alab "$ALAB_DIR" --groom "$GROOM" --frame 1030 "$@"
+  --alab "$ALAB_DIR" --groom "$GROOM" --frame 1030 "${EXTRA[@]}" "$@"

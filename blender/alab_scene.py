@@ -7,6 +7,10 @@ Bicycles addon from this folder. Run by ./blender.sh:
 
   blender --python blender/alab_scene.py -- --alab DIR --groom FILE.balb [--render OUT.png]
 
+With --custom-blender it sets up the same scene in the custom Blender build of plan
+item 4 (tools/blender/build_blender.sh): Blender's own Cycles is Bicycles there
+and renders the Fur object itself, without the addon.
+
 The skin, the props of the stoat's geocache and the shot camera come from the
 ALab USD files through Blender's own USD importer, animated. The fur is a
 Bicycles Fur object reading the groom alab_export.py wrote, bound to the skin
@@ -115,6 +119,9 @@ def main():
     ap.add_argument("--light-paths", metavar="PRESET",
                     help="apply one of Render > Light Paths' presets (Direct Light, Limited Global Illumination, "
                          "Fast Global Illumination, Full Global Illumination, Default), as its menu does")
+    ap.add_argument("--custom-blender", action="store_true",
+                    help="the custom Blender build (tools/blender/build_blender.sh): render with its own Cycles, "
+                         "which is Bicycles, instead of the addon")
     ap.add_argument("--viewport", action="store_true",
                     help="open with the 3D viewport in Rendered shading, looking through the camera: Bicycles "
                          "renders the viewport, fur included (no motion blur there, as in Cycles' viewport)")
@@ -146,10 +153,29 @@ def main():
     if not os.path.isfile(a.groom):
         fail("groom missing: %s" % a.groom)
 
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import bicycles
-    if not hasattr(bpy.types.Scene, "bicycles"):
-        bicycles.register()
+    if a.custom_blender:
+        if "bicycles_fur" not in bpy.types.Object.bl_rna.properties:
+            fail("--custom-blender needs the custom Blender build (tools/blender/build_blender.sh); this Blender's "
+                 "Cycles has no Fur objects")
+        if a.instance:
+            fail("--instance is not in the custom Blender build yet: instanced Fur objects are not followed there")
+        steps = a.motion_steps - 1
+        if steps < 2 or steps & (steps - 1):
+            fail("--motion-steps with --custom-blender takes 3, 5, 9, 17, 33, 65 or 129 (Cycles' motion steps)")
+        if a.light_paths:
+            folder = None
+            for p in bpy.utils.preset_paths("cycles/integrator"):
+                folder = p
+            names = {f[:-3].replace("_", " ").lower(): os.path.join(folder, f)
+                     for f in sorted(os.listdir(folder)) if f.endswith(".py")} if folder else {}
+            a.light_paths_file = names.get(a.light_paths.replace("_", " ").lower())
+            if a.light_paths_file is None:
+                fail("--light-paths takes one of: %s" % ", ".join(n.title() for n in sorted(names)))
+    else:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import bicycles
+        if not hasattr(bpy.types.Scene, "bicycles"):
+            bicycles.register()
 
     if bpy.app.background:
         setup(a)
@@ -354,17 +380,28 @@ def setup(a):
     fur.bicycles_fur.material = fur_mat
 
     r = scene.render
-    r.engine = 'BICYCLES'
+    r.engine = 'CYCLES' if a.custom_blender else 'BICYCLES'
+    # The custom build's Cycles settings carry the names the addon's took from them.
+    settings = scene.cycles if a.custom_blender else scene.bicycles
+    if a.custom_blender:
+        scene.cycles.device = 'CPU'
     sensor_ratio = shot.data.sensor_height / shot.data.sensor_width if shot.data.sensor_width > 0 else 9 / 16
     r.resolution_x = a.width
     r.resolution_y = max(16, int(round(a.width * sensor_ratio)))
     r.resolution_percentage = a.percentage
     r.use_motion_blur = not a.no_motion_blur
     r.motion_blur_shutter = 0.5
-    scene.bicycles.motion_steps = a.motion_steps
-    scene.bicycles.samples = a.samples
+    if a.custom_blender:
+        # Cycles' motion steps are per object: 2^(steps - 1) + 1.
+        level = (a.motion_steps - 1).bit_length()
+        for o in scene.objects:
+            if o.type == 'MESH':
+                o.cycles.motion_steps = level
+    else:
+        scene.bicycles.motion_steps = a.motion_steps
+    settings.samples = a.samples
     # The Rendered viewport's samples, the same.
-    scene.bicycles.preview_samples = a.samples
+    settings.preview_samples = a.samples
     if a.border:
         x0, x1, y0, y1 = a.border
         if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
@@ -375,8 +412,8 @@ def setup(a):
     if a.tile_size:
         if a.tile_size < 8:
             fail("--tile-size must be 8 or more")
-        scene.bicycles.use_auto_tile = True
-        scene.bicycles.tile_size = a.tile_size
+        settings.use_auto_tile = True
+        settings.tile_size = a.tile_size
     scene.view_settings.view_transform = 'Standard'
     r.use_stamp = True
     for flag in ("use_stamp_date", "use_stamp_time", "use_stamp_render_time", "use_stamp_frame",
@@ -432,12 +469,13 @@ def setup(a):
 
     if a.light_paths_file:
         bpy.ops.script.execute_preset(filepath=a.light_paths_file,
-                                      menu_idname="RENDER_PT_bicycles_integrator_presets")
+                                      menu_idname="CYCLES_PT_integrator_presets" if a.custom_blender else
+                                      "RENDER_PT_bicycles_integrator_presets")
 
     if a.fast_gi:
-        scene.bicycles.use_fast_gi = True
-        scene.bicycles.fast_gi_method = 'REPLACE'
-        scene.bicycles.ao_bounces_render = 1
+        settings.use_fast_gi = True
+        settings.fast_gi_method = 'REPLACE'
+        settings.ao_bounces_render = 1
         scene.world.light_settings.ao_factor = 1.0
         scene.world.light_settings.distance = 30.0
         sun_data.use_temperature = True
@@ -454,7 +492,7 @@ def setup(a):
         scene.view_layers[0].material_override = clay
 
     if a.shadow_catcher and a.render and a.render.lower().endswith(".exr"):
-        scene.view_layers[0].bicycles.use_pass_shadow_catcher = True
+        (scene.view_layers[0].cycles if a.custom_blender else scene.view_layers[0].bicycles).use_pass_shadow_catcher = True
 
     if a.cryptomatte:
         vl = scene.view_layers[0]
@@ -536,6 +574,10 @@ def setup(a):
             # Blender raises the render's error here; it is printed below,
             # from the engine, without a Python traceback.
             pass
+        if a.custom_blender:
+            ok = os.path.isfile(r.filepath)
+            print("ALab render (custom Blender build): %s" % ("written " + r.filepath if ok else "no image written"))
+            sys.exit(0 if ok else 2)
         from bicycles import engine
         last = engine.LAST
         print("ALab render: error %r, cancelled %s, fur %s, time %.1f s" % (

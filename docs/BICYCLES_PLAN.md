@@ -39,14 +39,15 @@ Status: done 23/12/2026 (this rewrite): see Parked below.
 
 ### 4. Custom Blender build
 Blender 5.2.0 from its `v5.2.0` tag with Bicycles in place of `intern/cycles`, so Blender's own Cycles integration (`intern/cycles/blender`) drives Bicycles. Supersedes the old fixed decision never to fork or change Blender.
-Status: in progress 25/12/2026 02:30 UTC. Slice 1 started 23/12/2026, not finished, nothing pushed (the rule: script and patch go in once what was built passes). What was found: projects.blender.org answered (200) from this environment on 23/12/2026, so Blender's v5.2.0 source (with `git lfs pull`, else CMake stops on the startup file) and its precompiled libraries (`lib-linux_x64` at tag v5.2.0, 2.8 GB with `git lfs pull --exclude=dpcpp/**,level-zero/**,hiprt/**`) came from there; Bicycles' changes (the difference between Cycles' v5.2.0 tag and `src/`, 45 files) apply to Blender's `intern/cycles` cleanly with `git apply`; the one patch Blender needs so far sets `CYCLES_NAMESPACE` to `ccl` at the top of `intern/cycles/CMakeLists.txt`; Blender 5.2.0 wants GCC 14 or newer (Ubuntu 24.04: gcc-14); CPU only with every GPU device and binary option off. The build configured and ran 735 of 8158 steps in about 30 minutes on the 2-core box, about 7 hours for the whole build at that pace, and was stopped because its compilers shared the box's memory with the herd renders (one herd render was OOM-killed by the session's memory group). Next: build on a quiet box or in the run's first hours, then the fur hook.
-- [ ] A script under `tools/blender/` fetches the tag and Blender's precompiled libraries, swaps Bicycles' sources into `intern/cycles` (keeping Blender's `intern/cycles/blender`), applies the smallest patch needed, and builds; the patch beside it. Script and patch say Bicycles stays Apache 2.0.
-- [ ] Fur through the smallest hook in Blender's Cycles sync matching the addon's Fur objects (groom file, skin mesh, FurProcedural); all fur work stays in `FurProcedural`.
-- [ ] `./blender.sh` uses the custom build when it is there.
-- [ ] The custom build renders the ALab stoat end to end with fur and motion blur; then removing the addon is listed as a question for Simon.
-- [ ] Licence noted in `BICYCLES.md`: the custom Blender is GPL and used in-house; whoever gets a binary gets its source.
-- [ ] If projects.blender.org stays blocked from here (403 on 22/12/2026), what was built from reachable sources said plainly, with the one command to build it on Simon's machine.
+Status: in progress 25/12/2026 02:30 UTC. Slice 1 done 25/12/2026: `tools/blender/build_blender.sh` and `tools/blender/blender-5.2.0-bicycles.patch`; built with `--lite` on the 2-core test box (6966 steps, about 2.5 hours) and the ALab stoat rendered through it with fur and motion blur. projects.blender.org answered from this environment on 25/12/2026 (source, LFS and precompiled libraries). Blender's precompiled Embree is built with SYCL and links `dpcpp/lib/libsycl.so`, so the script fetches the SYCL runtime libraries (about 25 MB) besides the rest.
+- [x] A script under `tools/blender/` fetches the tag and Blender's precompiled libraries, swaps Bicycles' sources into `intern/cycles` (keeping Blender's `intern/cycles/blender`), applies the smallest patch needed, and builds; the patch beside it. Script and patch say Bicycles stays Apache 2.0. Checked: the script run again on a copy of the sources configures and gives the same `intern/cycles` as the tree built.
+- [x] Fur through the smallest hook in Blender's Cycles sync matching the addon's Fur objects (groom file, skin mesh, FurProcedural); all fur work stays in `FurProcedural`: `intern/cycles/blender/fur.cpp` (sync of Fur objects after the objects, the `.balb` test binding at the groom's bind frame), three calls in `object.cpp`, the `bicycles_fur` settings and an Object > Fur panel in Cycles' addon (`addon/fur.py`).
+- [x] `./blender.sh` uses the custom build when it is there (`BICYCLES_BLENDER`, `~/Software/blender-bicycles/build/bin/blender`, `build/blender-bicycles/build/bin/blender`; `--stock` for stock Blender with the addon).
+- [x] The custom build renders the ALab stoat end to end with fur and motion blur (`tools/blender/test_custom_blender.sh`: every strand at 640 pixels and 16 samples, 2.08 GB moved to disk to fit the box); removing the addon is listed as a question for Simon.
+- [x] Licence noted in `BICYCLES.md`: the custom Blender is GPL and used in-house; whoever gets a binary gets its source.
+- [x] projects.blender.org reachable from here on 25/12/2026: built from it.
 - [ ] The `blender/` addon frozen (no new features, its tests keep passing) until then.
+Open: the full build (without `--lite`) was not built here; instanced Fur objects are skipped with a warning; the viewport binds a `.balb` groom only at its bind frame; Blender's own Embree cannot move its blocks to disk, so under a 1.5 GB cap the stoat at every 8th strand stops with the memory report (the patched Embree of item 0 is not in this build yet).
 
 ### 5. The herd: a heavier scene
 Status: in progress 24/12/2026 02:58 UTC. Slice 1 done 23/12/2026 (see Done): the herd through Gaffer. Slice 2 done 24/12/2026 (see Done): the herd and the shared-fur scene through `bicycles_alabtest` and stock Cycles given five baked fur caches, used in item 1. Left: the herd in item 4's custom Blender.
@@ -220,6 +221,8 @@ Rocky Linux 9 container with gcc-toolset-14, against Blender 5.2.0's and Gaffer'
 Status: open.
 
 ## Questions for srlegrand
+
+- Removing the Blender addon (`blender/`), now that the custom Blender build renders the ALab stoat end to end with fur and motion blur (25/12/2026): yours to decide; the addon stays frozen until then.
 
 1. Which USD schema or primvars hold the binding? A sample groom file would settle it.
 2. Where does the skin rest pose come from: a rest primvar on the skin prim, a rest time sample, or the groom file?
