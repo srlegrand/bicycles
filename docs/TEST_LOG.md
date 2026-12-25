@@ -6,6 +6,12 @@ Test renders use Netflix Animation Studios' [ALab](https://dpel.aswf.io/alab/) p
 
 ## Test renders
 
+### The ALab stoat through the custom Blender build (25/12/2026)
+
+![The ALab stoat at frame 1030 with motion blur, its fur rendered by Blender 5.2.0's own Cycles with Bicycles in its place](custom_blender_alab_stoat_1030.png)
+
+The same scene as the stock Blender render further down (`blender/alab_scene.py`, frame 1030, fur bound at 1024, 1280 pixels, 32 samples, 3 motion steps over a 0.5 frame shutter, every strand), rendered by the custom Blender build of plan item 4 (`tools/blender/build_blender.sh --lite`): Blender's own Cycles integration drives Bicycles, and the Fur object becomes a FurProcedural in Blender's Cycles sync, without the addon. Mean brightness 152.38, 157.51, 167.35 (8-bit), against 152.37, 157.49, 167.33 for the addon's render of 18/12/2026; the mean absolute difference per pixel is 0.3 %, sampling noise. Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+
 ### The herd under a 2 GiB limit, standalone, against stock Cycles 5.2.0 (24/12/2026)
 
 ![Five ALab stoats side by side, each reading the walk 7 frames after the one before, each with its full fur and motion blur, rendered by Bicycles under a 2 GiB cgroup memory limit](herd_bicycles_5_stoats_2gib.png)
