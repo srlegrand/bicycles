@@ -144,6 +144,7 @@ struct Args {
   double rerender_camera_distance = 0.0;
   int make_texture_tile = 0;
   string output = "furtest.png";
+  string log_level;
 };
 
 /* Whole-string integer, so "--strands 1e6" or "--strands lots" is refused
@@ -235,6 +236,7 @@ static void usage()
           "                        [--make-texture SIZE,TILE] [--rerender-camera-distance D]\n"
           "                        [--rerender-samples N]\n"
           "                        [--rerender-cancel-after SECONDS]\n"
+          "                        [--log-level error|warning|info|debug]\n"
           "                        [--output FILE]\n");
 }
 
@@ -272,6 +274,12 @@ static bool parse(const int argc, const char **argv, Args &a)
     else if (k == "--motion-steps") {
       ok &= parse_int(v, a.motion_steps) && a.motion_steps >= 3 && a.motion_steps <= 129 &&
             a.motion_steps % 2 == 1;
+    }
+    else if (k == "--log-level") {
+      /* Cycles' own levels; debug names every device buffer as it is made. */
+      const string level = v;
+      ok &= level == "error" || level == "warning" || level == "info" || level == "debug";
+      a.log_level = level;
     }
     else if (k == "--output") {
       a.output = v;
@@ -647,6 +655,9 @@ int main(const int argc, const char **argv)
   Args args;
   if (!parse(argc, argv, args)) {
     return 1;
+  }
+  if (!args.log_level.empty()) {
+    log_level_set(args.log_level);
   }
   if (args.make_texture_size > 0) {
     const bool written = make_texture_file(

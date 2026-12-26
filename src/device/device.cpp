@@ -554,14 +554,18 @@ void *Device::host_alloc(const MemoryType type, const size_t size)
       return ptr;
     }
   }
-  /* Large buffers that fit stay in RAM, movable: image textures and the scene's
-   * tables, which sit idle while BVHs build (an interactive edit, the scene
-   * update after a step down of the degradation ladder), can then move to the
-   * scratch disk at the same address when a build or a fur's keys run out of
-   * budget. Buffers the render writes (render buffers, MEM_READ_WRITE) and
-   * device-only memory stay where they are. Pages are page aligned, more than
+  /* Large buffers that fit stay in RAM, movable: image textures, the scene's
+   * tables and the render buffers, which sit idle while BVHs build (an
+   * interactive edit, a render made again, the scene update after a step down
+   * of the degradation ladder), can then move to the scratch disk at the same
+   * address when a build or a fur's keys run out of budget. Nothing writes the
+   * render buffers then: the render thread is the one updating the scene, and a
+   * display reading them meanwhile finds the same values. Device-only memory
+   * stays where it is. Pages are page aligned, more than
    * MIN_ALIGNMENT_DEVICE_MEMORY. */
-  if (large && (type == MEM_READ_ONLY || type == MEM_GLOBAL || type == MEM_IMAGE_TEXTURE)) {
+  if (large && (type == MEM_READ_ONLY || type == MEM_GLOBAL || type == MEM_IMAGE_TEXTURE ||
+                type == MEM_READ_WRITE))
+  {
     if (void *ptr = spill_alloc_movable(size)) {
       return ptr;
     }

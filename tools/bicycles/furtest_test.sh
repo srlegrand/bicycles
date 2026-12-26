@@ -1546,6 +1546,22 @@ check rerender_bad 1 "$BIN" --rerender yes
 check skin_offset_bad 1 "$BIN" --skin-offset far
 check skin_offset_huge 1 "$BIN" --skin-offset 1e9
 
+# Render buffers move to the scratch disk (plan item 0): at 2560 x 1440 they
+# take 126.56 MiB (nine floats a pixel) and are in RAM when a second render's
+# BVH build is refused. The same picture as without a cap, both times.
+RBM=(--strands 100000 --cvs 16 --rerender 1 --width 2560 --height 1440 --samples 1 --motion 1)
+check render_buffers_uncapped 0 env BICYCLES_SCRATCH="$OUT" "$BIN" "${RBM[@]}" --output "$OUT/render_buffers_uncapped.png"
+check render_buffers_move 0 env BICYCLES_SCRATCH="$OUT" BICYCLES_MEMORY_HEADROOM_GB=0.05 BICYCLES_MEMORY_CAP_GB=0.45 \
+  "$BIN" "${RBM[@]}" --output "$OUT/render_buffers_move.png"
+check_log render_buffers_move "BVH build fitted after moving 126\.56M to disk"
+check_log render_buffers_move "^Degradation: spill$"
+if command -v oiiotool >/dev/null || [ -n "${RUNNER:-}" ]; then
+  check render_buffers_move_same 0 "${RUN[@]}" oiiotool "$OUT/render_buffers_move.png" \
+    "$OUT/render_buffers_uncapped.png" --fail 0 --diff
+  check render_buffers_move_same_again 0 "${RUN[@]}" oiiotool "$OUT/render_buffers_move_rerender.png" \
+    "$OUT/render_buffers_uncapped_rerender.png" --fail 0 --diff
+fi
+
 if [ "$FAILED" = 0 ]; then
   echo "All furtest cases passed."
 fi
