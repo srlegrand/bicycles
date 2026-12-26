@@ -770,14 +770,17 @@ bool MemoryGovernor::embree_monitor(const int64_t bytes)
   /* Every block is checked: a BVH made of many small blocks can outgrow the
    * budget as surely as one made of large blocks. The check uses the cached
    * snapshot plus what Embree took since it was read, so it stays cheap. */
-  if (!fits_in_ram(size_t(bytes)) && embree_to_disk_possible(size_t(bytes))) {
-    /* Plan item 0: the block goes to a scratch file (embree_host_alloc), so
-     * it takes no RAM from the budget. */
-    embree_block_to_disk = size_t(bytes);
-    embree_bytes_ += bytes;
-    return true;
-  }
   if (!fits_in_ram(size_t(bytes))) {
+    /* Asked once: other threads take and free memory all the time, so near the
+     * budget the same question asked twice can be answered yes, then no, and a
+     * build with its blocks on disk was then refused all the same. */
+    if (embree_to_disk_possible(size_t(bytes))) {
+      /* Plan item 0: the block goes to a scratch file (embree_host_alloc), so
+       * it takes no RAM from the budget. */
+      embree_block_to_disk = size_t(bytes);
+      embree_bytes_ += bytes;
+      return true;
+    }
     embree_last_refused_ = bytes;
     embree_held_at_refusal_ = embree_bytes_.load();
     embree_refused_at_rss_ = int64_t(snapshot().process_rss) +

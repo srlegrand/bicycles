@@ -15,6 +15,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifndef _WIN32
 #  include <sys/resource.h>
@@ -335,6 +336,79 @@ static void test_concurrent(const std::string &scratch)
   SPILL_CHECK(spill_movable_bytes() == 0);
 }
 
+#ifndef _WIN32
+/* Stands in for an Embree with Bicycles' patch (tools/bicycles/embree): keeps
+ * the allocator the governor installs. */
+static void *(*embree_alloc)(size_t, size_t) = nullptr;
+static bool (*embree_release)(void *) = nullptr;
+extern "C" __attribute__((visibility("default"), used)) void rtcBicyclesSetHostAllocator(
+    void *(*alloc)(size_t, size_t), bool (*release)(void *), bool (* /*owns*/)(const void *))
+{
+  embree_alloc = alloc;
+  embree_release = release;
+}
+
+/* Several builds take blocks at once right at the budget with Embree's memory
+ * allowed on disk: no block may be refused, whatever the other threads take or
+ * free meanwhile. */
+static void test_embree_to_disk(const std::string &scratch)
+{
+  printf("Embree blocks at the budget from several threads\n");
+  MemoryGovernor &governor = MemoryGovernor::instance();
+  governor.set_scratch_dir(scratch);
+  SPILL_CHECK(MemoryGovernor::embree_host_allocator_installed());
+  if (embree_alloc == nullptr) {
+    return;
+  }
+  governor.set_user_cap(governor.snapshot(true).process_rss + 48 * MiB);
+  governor.embree_to_disk_begin();
+  constexpr int num_threads = 8;
+  constexpr int num_blocks = 4;
+  constexpr size_t block = 2 * MiB;
+  std::atomic<int> refused{0}, on_disk{0}, in_ram{0};
+  auto build = [&]() {
+    for (int round = 0; round < 1500; round++) {
+      void *blocks[num_blocks] = {};
+      for (void *&ptr : blocks) {
+        if (!governor.embree_monitor(int64_t(block))) {
+          refused++;
+          continue;
+        }
+        ptr = embree_alloc(block, 64);
+        ptr ? on_disk++ : in_ram++;
+        if (ptr == nullptr) {
+          ptr = malloc(block);
+        }
+        memset(ptr, 1, block);
+      }
+      for (void *ptr : blocks) {
+        if (ptr != nullptr) {
+          if (!embree_release(ptr)) {
+            free(ptr);
+          }
+          governor.embree_monitor(-int64_t(block));
+        }
+      }
+    }
+  };
+  std::vector<std::thread> threads;
+  for (int i = 0; i < num_threads; i++) {
+    threads.emplace_back(build);
+  }
+  for (std::thread &t : threads) {
+    t.join();
+  }
+  governor.embree_to_disk_end();
+  governor.set_user_cap(0);
+  printf("  %d blocks in RAM, %d on disk, %d refused\n",
+         in_ram.load(), on_disk.load(), refused.load());
+  SPILL_CHECK(on_disk.load() > 0);
+  SPILL_CHECK(in_ram.load() > 0);
+  SPILL_CHECK(refused.load() == 0);
+  SPILL_CHECK(governor.embree_on_disk_bytes() == 0);
+}
+#endif
+
 /* The degradation ladder's scopes and the error it clears again. */
 static void test_ladder()
 {
@@ -520,6 +594,7 @@ int main(int argc, const char **argv)
     test_bad_scratch("/dev/shm", "a scratch directory in RAM");
   }
   test_disk_full(scratch);
+  test_embree_to_disk(scratch);
 #endif
   test_guarded_allocator(scratch);
   test_concurrent(scratch);

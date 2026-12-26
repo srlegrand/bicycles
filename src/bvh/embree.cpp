@@ -313,6 +313,11 @@ void BVHEmbree::build(Progress &progress,
       else if (!disk_mode.on) {
         message += " Embree's own memory cannot move to disk: " + scratch_reason + ".";
       }
+      else if (!spill_scratch_usable(
+                   governor.scratch_dir(), governor.embree_last_refused_bytes(), &scratch_reason))
+      {
+        message += " Embree's own memory was moving to disk: " + scratch_reason + ".";
+      }
       message += " " + fur_ladder_kept_picture_note();
     }
     LOG_ERROR << message;

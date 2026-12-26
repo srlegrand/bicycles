@@ -74,6 +74,9 @@ endif()
 if(NOT WITH_BLENDER)
   add_executable(bicycles_spilltest bicycles_spill_test.cpp)
   target_link_libraries(bicycles_spilltest PRIVATE cycles_util)
+  # The test stands in for an Embree with Bicycles' patch, whose hook the
+  # governor finds with dlsym.
+  set_target_properties(bicycles_spilltest PROPERTIES ENABLE_EXPORTS ON)
   set(_bicycles_test_libs)
   cycles_external_libraries_append(_bicycles_test_libs)
   target_link_libraries(bicycles_spilltest PRIVATE ${_bicycles_test_libs})
